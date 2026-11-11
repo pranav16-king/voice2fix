@@ -1,0 +1,2696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#7C3AED">
+  <title>SWAG - Autonomous Multi-Agent Grievance Redressal Ecosystem</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary: #7C3AED;
+      --primary-dark: #6D28D9;
+      --primary-light: #8B5CF6;
+      --primary-50: #F5F3FF;
+      --primary-100: #EDE9FE;
+      --primary-200: #DDD6FE;
+      --accent: #6366F1;
+      --accent-light: #818CF8;
+      --surface: #FFFFFF;
+      --bg: #F8FAFC;
+      --canvas: #0F172A;
+      --text: #0F172A;
+      --text-muted: #64748B;
+      --text-light: #94A3B8;
+      --border: #E2E8F0;
+      --border-light: #F1F5F9;
+      --success: #10B981;
+      --success-bg: #ECFDF5;
+      --warning: #F59E0B;
+      --warning-bg: #FFFBEB;
+      --danger: #EF4444;
+      --danger-bg: #FEF2F2;
+      --info: #0284C7;
+      --info-bg: #F0F9FF;
+      --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+      --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -1px rgba(0, 0, 0, 0.04);
+      --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -2px rgba(0, 0, 0, 0.04);
+      --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+      --shadow-glow: 0 0 25px rgba(124, 58, 237, 0.35);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    
+    html, body {
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0B0F19;
+      color: var(--text);
+      min-height: 100vh;
+      overflow-x: hidden;
+      margin: 0;
+      padding: 0;
+    }
+
+    /* Top Global Studio Navigation Bar */
+    .studio-bar {
+      height: 56px;
+      background: #111827;
+      border-bottom: 1px solid #1F2937;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      position: sticky;
+      top: 0;
+      z-index: 1000;
+      color: #F9FAFB;
+    }
+
+    .studio-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: -0.3px;
+    }
+
+    .studio-logo {
+      width: 32px;
+      height: 32px;
+      background: linear-gradient(135deg, #7C3AED, #6366F1);
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      box-shadow: 0 2px 8px rgba(124, 58, 237, 0.4);
+    }
+
+    .studio-logo svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.5;
+    }
+
+    .hack-badge {
+      font-size: 10px;
+      font-weight: 700;
+      background: rgba(124, 58, 237, 0.2);
+      color: #A78BFA;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(124, 58, 237, 0.3);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .studio-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .scroll-hint-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #1F2937;
+      border: 1px solid #374151;
+      padding: 5px 12px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #38BDF8;
+    }
+
+    .scroll-hint-pill svg {
+      animation: bounceDown 1.5s infinite;
+    }
+
+    @keyframes bounceDown {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(3px); }
+    }
+
+    .screen-selector-dropdown {
+      background: #1F2937;
+      border: 1px solid #374151;
+      color: #F3F4F6;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .figma-share-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #2563EB;
+      color: white;
+      text-decoration: none;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 8px;
+      transition: background 0.2s;
+    }
+
+    .figma-share-btn:hover {
+      background: #1D4ED8;
+    }
+
+    /* Studio Main Canvas Container */
+    .studio-canvas {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px 40px 16px;
+      background: radial-gradient(circle at 50% 20%, #1E1B4B 0%, #0B0F19 70%);
+      position: relative;
+      min-height: calc(100vh - 56px);
+    }
+
+    /* ======================================================== */
+    /* REALISTIC IPHONE 16 PRO MOBILE FRAME                      */
+    /* ======================================================== */
+    .phone-wrapper {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+    }
+
+    .phone-chassis {
+      width: 400px;
+      height: 840px;
+      background: #18191E;
+      border-radius: 54px;
+      padding: 12px;
+      box-shadow: 
+        0 0 0 2px #3D4251,
+        0 0 0 6px #1A1C23,
+        0 25px 60px -15px rgba(0, 0, 0, 0.7),
+        0 0 40px rgba(124, 58, 237, 0.2);
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Side hardware buttons */
+    .phone-btn-action {
+      position: absolute;
+      left: -9px;
+      top: 115px;
+      width: 4px;
+      height: 28px;
+      background: #343743;
+      border-radius: 2px 0 0 2px;
+    }
+    .phone-btn-volup {
+      position: absolute;
+      left: -9px;
+      top: 160px;
+      width: 4px;
+      height: 52px;
+      background: #343743;
+      border-radius: 2px 0 0 2px;
+    }
+    .phone-btn-voldn {
+      position: absolute;
+      left: -9px;
+      top: 225px;
+      width: 4px;
+      height: 52px;
+      background: #343743;
+      border-radius: 2px 0 0 2px;
+    }
+    .phone-btn-power {
+      position: absolute;
+      right: -9px;
+      top: 180px;
+      width: 4px;
+      height: 72px;
+      background: #343743;
+      border-radius: 0 2px 2px 0;
+    }
+
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      border-radius: 44px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+    }
+
+    /* Dynamic Island */
+    .dynamic-island-container {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 200;
+      cursor: pointer;
+    }
+
+    .dynamic-island {
+      height: 28px;
+      min-width: 108px;
+      background: #000000;
+      border-radius: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 9px;
+      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+    }
+
+    .dynamic-island.expanded {
+      min-width: 240px;
+      height: 38px;
+      padding: 0 14px;
+      background: #000000;
+    }
+
+    .island-camera {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #12162A;
+      box-shadow: inset 0 0 2px #3B82F6;
+    }
+
+    .island-indicator {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      color: #10B981;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+    }
+
+    .island-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #10B981;
+      animation: pulse 1.5s infinite;
+    }
+
+    /* iOS Status Bar (Sticky Overlay) */
+    .ios-status-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 44px;
+      padding: 0 24px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      color: #0F172A;
+      z-index: 150;
+      user-select: none;
+      padding-bottom: 4px;
+      pointer-events: none;
+      transition: color 0.3s;
+    }
+
+    .ios-status-bar.white-text {
+      color: #FFFFFF;
+    }
+
+    .status-icons {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+    }
+
+    /* Home Indicator */
+    .home-indicator-bar {
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 180;
+      pointer-events: none;
+    }
+
+    .home-indicator {
+      width: 134px;
+      height: 4.5px;
+      background: #0F172A;
+      border-radius: 10px;
+      opacity: 0.7;
+      transition: background 0.3s;
+    }
+
+    .home-indicator.white {
+      background: #FFFFFF;
+      opacity: 0.8;
+    }
+
+    /* ======================================================== */
+    /* ONE AT A TIME VERTICAL SCROLL SNAP CONTAINER             */
+    /* ======================================================== */
+    .screen-host {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      overflow-y: scroll;
+      scroll-snap-type: y mandatory;
+      scroll-behavior: smooth;
+      position: relative;
+    }
+
+    .screen-host::-webkit-scrollbar {
+      display: none;
+    }
+
+    /* Each screen occupies exactly 100% height and snaps */
+    .mobile-screen {
+      width: 100%;
+      height: 100%;
+      min-height: 100%;
+      scroll-snap-align: start;
+      scroll-snap-stop: always;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 48px 20px 68px 20px;
+      box-sizing: border-box;
+      flex-shrink: 0;
+    }
+
+    .mobile-screen::-webkit-scrollbar {
+      display: none;
+    }
+
+    /* Floating Snap Page Indicator Dots on side */
+    .side-page-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: rgba(31, 41, 55, 0.75);
+      backdrop-filter: blur(8px);
+      padding: 10px 6px;
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .side-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #4B5563;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .side-dot.active {
+      height: 20px;
+      border-radius: 10px;
+      background: #7C3AED;
+      box-shadow: 0 0 10px #7C3AED;
+    }
+
+    /* Scroll Down Prompt Arrow at bottom of each screen */
+    .scroll-down-cue {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--text-light);
+      margin-top: 14px;
+      cursor: pointer;
+      user-select: none;
+      padding: 6px 0;
+      transition: color 0.2s;
+    }
+
+    .scroll-down-cue:hover {
+      color: var(--primary);
+    }
+
+    .scroll-down-cue svg {
+      animation: bounceDown 1.5s infinite;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 01: FLASH / SPLASH SCREEN                          */
+    /* ======================================================== */
+    #screen-splash {
+      background: radial-gradient(circle at 50% 25%, #8B5CF6 0%, #6D28D9 45%, #4C1D95 100%);
+      color: white;
+      justify-content: space-between;
+      align-items: center;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .splash-decor-circle {
+      position: absolute;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0) 70%);
+      pointer-events: none;
+    }
+
+    .splash-center {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      margin-top: 20px;
+      z-index: 2;
+    }
+
+    .splash-logo-box {
+      width: 88px;
+      height: 88px;
+      background: rgba(255, 255, 255, 0.15);
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      border-radius: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 15px 35px rgba(0,0,0,0.25), 0 0 35px rgba(255,255,255,0.2);
+      margin-bottom: 20px;
+      animation: floatLogo 3s ease-in-out infinite;
+    }
+
+    @keyframes floatLogo {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-8px); }
+    }
+
+    .splash-logo-box svg {
+      width: 48px;
+      height: 48px;
+      fill: none;
+      stroke: #FFFFFF;
+      stroke-width: 2.3;
+    }
+
+    .splash-brand-title {
+      font-size: 38px;
+      font-weight: 800;
+      letter-spacing: -1px;
+      line-height: 1;
+      background: linear-gradient(180deg, #FFFFFF 30%, #DDD6FE 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .splash-subtitle {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: #DDD6FE;
+      margin-top: 6px;
+    }
+
+    .splash-pill {
+      margin-top: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      padding: 5px 14px;
+      border-radius: 20px;
+      font-size: 10px;
+      font-weight: 700;
+      color: #F5F3FF;
+      letter-spacing: 0.5px;
+    }
+
+    .splash-tagline {
+      margin-top: 20px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: rgba(255, 255, 255, 0.88);
+      max-width: 270px;
+      font-weight: 500;
+    }
+
+    .btn-splash-primary {
+      width: 100%;
+      height: 50px;
+      background: #FFFFFF;
+      color: #5B21B6;
+      border: none;
+      border-radius: 16px;
+      font-size: 14.5px;
+      font-weight: 750;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .btn-splash-primary:active {
+      transform: scale(0.97);
+    }
+
+    .splash-skip-link {
+      margin-top: 12px;
+      font-size: 12px;
+      color: #DDD6FE;
+      cursor: pointer;
+      font-weight: 600;
+      text-align: center;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 02: ONBOARDING FLOW                                */
+    /* ======================================================== */
+    #screen-onboarding {
+      background: #FFFFFF;
+      justify-content: space-between;
+    }
+
+    .onboard-top-nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .skip-btn {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-muted);
+      background: none;
+      border: none;
+      cursor: pointer;
+    }
+
+    .onboard-illustration-card {
+      background: radial-gradient(circle at 50% 30%, #F5F3FF 0%, #EDE9FE 100%);
+      border-radius: 26px;
+      padding: 24px 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--primary-100);
+      margin: 12px 0;
+      position: relative;
+    }
+
+    .onboard-robot-avatar {
+      width: 96px;
+      height: 96px;
+      background: linear-gradient(135deg, #7C3AED, #4F46E5);
+      border-radius: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      box-shadow: 0 12px 25px rgba(124, 58, 237, 0.35);
+      margin-bottom: 12px;
+    }
+
+    .onboard-robot-avatar svg {
+      width: 52px;
+      height: 52px;
+    }
+
+    .feature-chip-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .f-chip {
+      background: white;
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 9.5px;
+      font-weight: 700;
+      color: var(--primary);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .onboard-title {
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: -0.5px;
+      line-height: 1.25;
+      text-align: center;
+    }
+
+    .onboard-desc {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.45;
+      margin-top: 6px;
+      text-align: center;
+    }
+
+    .onboard-dots {
+      display: flex;
+      justify-content: center;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+
+    .dot-step {
+      width: 8px;
+      height: 8px;
+      border-radius: 4px;
+      background: var(--border);
+      transition: all 0.3s;
+    }
+
+    .dot-step.active {
+      width: 24px;
+      background: var(--primary);
+    }
+
+    /* Common modern button */
+    .btn-modern-primary {
+      width: 100%;
+      height: 48px;
+      background: linear-gradient(135deg, #7C3AED, #6366F1);
+      color: white;
+      border: none;
+      border-radius: 14px;
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 8px 20px rgba(124, 58, 237, 0.28);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .btn-modern-primary:active {
+      transform: scale(0.98);
+      box-shadow: 0 4px 10px rgba(124, 58, 237, 0.2);
+    }
+
+    .btn-modern-secondary {
+      width: 100%;
+      height: 46px;
+      background: #F8FAFC;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 03: LANGUAGE SELECTOR                              */
+    /* ======================================================== */
+    #screen-language {
+      background: #FFFFFF;
+      justify-content: space-between;
+    }
+
+    .lang-title {
+      font-size: 21px;
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: -0.5px;
+    }
+
+    .lang-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    .lang-options-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 16px 0;
+    }
+
+    .lang-card {
+      border: 2px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      transition: all 0.2s;
+      background: #FFFFFF;
+    }
+
+    .lang-card.selected {
+      border-color: var(--primary);
+      background: #FAF8FF;
+      box-shadow: 0 4px 15px rgba(124, 58, 237, 0.12);
+    }
+
+    .lang-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .lang-icon-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--primary-100);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      font-weight: 800;
+    }
+
+    .lang-names b {
+      font-size: 14px;
+      color: var(--text);
+      display: block;
+    }
+
+    .lang-names span {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .radio-circle {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 2px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .lang-card.selected .radio-circle {
+      border-color: var(--primary);
+      background: var(--primary);
+    }
+
+    .radio-circle svg {
+      display: none;
+      width: 11px;
+      height: 11px;
+      stroke: white;
+      stroke-width: 3;
+    }
+
+    .lang-card.selected .radio-circle svg {
+      display: block;
+    }
+
+    .lang-preview-box {
+      background: var(--primary-50);
+      border: 1px solid var(--primary-200);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 11px;
+      color: var(--primary-dark);
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 04: LOGIN PAGE (EMAIL + PASS & GMAIL AUTH)         */
+    /* ======================================================== */
+    #screen-login {
+      background: #FFFFFF;
+      justify-content: space-between;
+    }
+
+    .auth-brand-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .auth-brand-logo {
+      width: 32px;
+      height: 32px;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+    }
+
+    .auth-title {
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: -0.5px;
+    }
+
+    .auth-subtitle {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    .auth-form-box {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin: 14px 0;
+    }
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .form-label {
+      font-size: 10.5px;
+      font-weight: 750;
+      color: var(--text);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .input-wrapper {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .input-icon {
+      position: absolute;
+      left: 12px;
+      width: 17px;
+      height: 17px;
+      color: var(--text-light);
+      pointer-events: none;
+    }
+
+    .form-input {
+      width: 100%;
+      height: 46px;
+      border: 1.5px solid var(--border);
+      border-radius: 13px;
+      padding: 0 40px 0 38px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      background: #FAFAFA;
+      transition: all 0.2s;
+    }
+
+    .form-input:focus {
+      outline: none;
+      border-color: var(--primary);
+      background: #FFFFFF;
+      box-shadow: 0 0 0 3px var(--primary-100);
+    }
+
+    .input-toggle-eye {
+      position: absolute;
+      right: 12px;
+      background: none;
+      border: none;
+      color: var(--text-light);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .auth-row-helpers {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+    }
+
+    .remember-label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--text-muted);
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .forgot-pass-link {
+      color: var(--primary);
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .auth-divider {
+      display: flex;
+      align-items: center;
+      text-align: center;
+      color: var(--text-light);
+      font-size: 10.5px;
+      font-weight: 600;
+      margin: 10px 0;
+    }
+
+    .auth-divider::before, .auth-divider::after {
+      content: '';
+      flex: 1;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .auth-divider span {
+      padding: 0 8px;
+    }
+
+    /* Google Button */
+    .btn-google-auth {
+      width: 100%;
+      height: 46px;
+      background: #FFFFFF;
+      border: 1.5px solid var(--border);
+      border-radius: 13px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #1F2937;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .btn-google-auth:hover {
+      background: #F9FAFB;
+      border-color: #D1D5DB;
+    }
+
+    .google-logo-svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    .auth-footer {
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+
+    .auth-footer a {
+      color: var(--primary);
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 05: REGISTER ACCOUNT PAGE                          */
+    /* ======================================================== */
+    #screen-register {
+      background: #FFFFFF;
+    }
+
+    .reg-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 12px 0;
+    }
+
+    .password-strength-bar {
+      height: 4px;
+      background: #E2E8F0;
+      border-radius: 2px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+
+    .password-strength-fill {
+      height: 100%;
+      width: 80%;
+      background: #10B981;
+      border-radius: 2px;
+    }
+
+    .terms-check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      line-height: 1.4;
+      margin: 4px 0 8px 0;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 06: CITIZEN HOME (DASHBOARD)                       */
+    /* ======================================================== */
+    #screen-home {
+      background: #F8FAFC;
+      padding-bottom: 74px;
+    }
+
+    .home-top-header {
+      background: #FFFFFF;
+      padding: 10px 14px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .user-greeting {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .user-avatar-circle {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #7C3AED, #6366F1);
+      color: white;
+      font-weight: 800;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .user-info-text b {
+      font-size: 13px;
+      color: var(--text);
+      display: block;
+    }
+
+    .user-info-text span {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    /* Big Hero Report Card */
+    .hero-report-banner {
+      background: radial-gradient(circle at 85% 15%, #9333EA 0%, #7C3AED 55%, #6D28D9 100%);
+      border-radius: 22px;
+      padding: 18px;
+      color: white;
+      box-shadow: 0 10px 25px rgba(124, 58, 237, 0.25);
+      position: relative;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+
+    .hero-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: rgba(255, 255, 255, 0.2);
+      padding: 3px 8px;
+      border-radius: 10px;
+      font-size: 9.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .hero-report-banner h2 {
+      font-size: 18px;
+      font-weight: 800;
+      margin: 8px 0 4px 0;
+    }
+
+    .hero-report-banner p {
+      font-size: 11.5px;
+      color: #EDE9FE;
+      line-height: 1.4;
+    }
+
+    .hero-buttons-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .hero-btn-white {
+      flex: 1;
+      height: 38px;
+      background: #FFFFFF;
+      color: #6D28D9;
+      border: none;
+      border-radius: 11px;
+      font-size: 11.5px;
+      font-weight: 750;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .hero-btn-trans {
+      height: 38px;
+      padding: 0 12px;
+      background: rgba(255, 255, 255, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      color: white;
+      border-radius: 11px;
+      font-size: 11.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    /* 4-Card Quick Actions Grid */
+    .quick-actions-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .quick-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 10px 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 5px;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .quick-icon-wrap {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+    }
+
+    .quick-icon-wrap.purple { background: var(--primary-100); color: var(--primary); }
+    .quick-icon-wrap.blue { background: #E0F2FE; color: #0284C7; }
+    .quick-icon-wrap.amber { background: #FEF3C7; color: #D97706; }
+    .quick-icon-wrap.green { background: #DCFCE7; color: #16A34A; }
+
+    .quick-card span {
+      font-size: 9.5px;
+      font-weight: 750;
+      color: var(--text);
+    }
+
+    /* Ticket Card */
+    .ticket-feed-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+
+    .t-header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .t-id {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    .t-badge {
+      padding: 3px 7px;
+      border-radius: 14px;
+      font-size: 9px;
+      font-weight: 800;
+    }
+
+    .t-badge.in-progress { background: #FEF3C7; color: #B45309; }
+    .t-badge.resolved { background: #DCFCE7; color: #15803D; }
+    .t-badge.action-req { background: #FEE2E2; color: #B91C1C; }
+
+    .t-title {
+      font-size: 13px;
+      font-weight: 750;
+      color: var(--text);
+      margin: 6px 0 3px 0;
+    }
+
+    .t-meta-desc {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Floating Citizen Navigation Bar inside phone screen */
+    .app-bottom-nav {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 60px;
+      background: #FFFFFF;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 0 10px;
+      z-index: 160;
+    }
+
+    .nav-tab-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      color: var(--text-light);
+      font-size: 9.5px;
+      font-weight: 700;
+      cursor: pointer;
+      flex: 1;
+    }
+
+    .nav-tab-item.active {
+      color: var(--primary);
+    }
+
+    .nav-tab-item svg {
+      width: 19px;
+      height: 19px;
+    }
+
+    .nav-center-fab {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #7C3AED, #6366F1);
+      color: white;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 6px 14px rgba(124, 58, 237, 0.4);
+      margin-top: -20px;
+      cursor: pointer;
+    }
+
+    .nav-center-fab svg {
+      width: 22px;
+      height: 22px;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 07: VOICE & TEXT INTAKE (CHAT)                     */
+    /* ======================================================== */
+    #screen-intake {
+      background: #F8FAFC;
+    }
+
+    .chat-bubble {
+      max-width: 88%;
+      border-radius: 16px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.45;
+      margin-bottom: 8px;
+    }
+
+    .chat-bubble.bot {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      color: var(--text);
+      align-self: flex-start;
+      border-bottom-left-radius: 4px;
+    }
+
+    .chat-bubble.user {
+      background: linear-gradient(135deg, var(--primary), var(--primary-dark));
+      color: white;
+      align-self: flex-end;
+      border-bottom-right-radius: 4px;
+    }
+
+    .intake-bottom-composer {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .composer-input {
+      flex: 1;
+      border: none;
+      font-size: 12px;
+      outline: none;
+      background: transparent;
+    }
+
+    .composer-mic-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--primary-100);
+      color: var(--primary);
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .composer-send-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--primary);
+      color: white;
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 08: AI DRAFT & CITIZEN CONFIRMATION GATE           */
+    /* ======================================================== */
+    #screen-draft {
+      background: #F8FAFC;
+    }
+
+    .draft-card {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .draft-field-box {
+      border-bottom: 1px solid var(--border-light);
+      padding-bottom: 8px;
+    }
+
+    .draft-field-label {
+      font-size: 9.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 3px;
+    }
+
+    .draft-field-input {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+    }
+
+    /* ======================================================== */
+    /* SCREEN 10: SUBMISSION SUCCESS                             */
+    /* ======================================================== */
+    #screen-success {
+      background: #FFFFFF;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+
+    .success-icon-wrap {
+      width: 70px;
+      height: 70px;
+      border-radius: 50%;
+      background: #DCFCE7;
+      color: #16A34A;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+      box-shadow: 0 10px 25px rgba(22, 163, 74, 0.2);
+    }
+
+    /* Toast Notification */
+    .toast-msg {
+      position: absolute;
+      top: 55px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-20px);
+      background: #1F2937;
+      color: white;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.3s;
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .toast-msg.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Studio Top Navigation Bar -->
+  <header class="studio-bar">
+    <div class="studio-brand">
+      <div class="studio-logo">
+        <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      </div>
+      <span>SWAG Grievance Redressal</span>
+      <span class="hack-badge">HackFusion 2026</span>
+    </div>
+
+    <div class="studio-controls">
+      <!-- Scroll cue pill -->
+      <div class="scroll-hint-pill">
+        <span>Scroll Down For Next Page</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+      </div>
+
+      <!-- Direct Screen Selector Dropdown -->
+      <select class="screen-selector-dropdown" id="screenSelectDropdown" onchange="jumpToScreen(this.value)">
+        <option value="screen-splash">⚡ 01. Flash / Splash Screen</option>
+        <option value="screen-onboarding">🌟 02. Onboarding Flow</option>
+        <option value="screen-language">🌐 03. Language Selector</option>
+        <option value="screen-login">🔑 04. Login (Email + Google Auth)</option>
+        <option value="screen-register">📝 05. Register Account</option>
+        <option value="screen-home">🏠 06. Citizen Home Dashboard</option>
+        <option value="screen-intake">💬 07. Conversational Intake (Chat)</option>
+        <option value="screen-draft">📋 08. AI Draft (Confirm Gate)</option>
+        <option value="screen-category">🗂️ 09. Category Master</option>
+        <option value="screen-success">🎉 10. Submission Success</option>
+        <option value="screen-tickets">📑 11. My Grievances (Track)</option>
+        <option value="screen-track">🔍 12. Grievance Details & Timeline</option>
+        <option value="screen-dispute">⚖️ 13. Dispute / Reopen Case</option>
+        <option value="screen-notifications">🔔 14. Notifications & SLA</option>
+        <option value="screen-profile">👤 15. Profile & Settings</option>
+        <option value="screen-command">🏛️ 16. Command Center</option>
+      </select>
+
+      <a href="https://www.figma.com/design/rM6MPAxxhKZZ6TJ8FLB3y3" target="_blank" class="figma-share-btn">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        Figma
+      </a>
+    </div>
+  </header>
+
+  <!-- Studio Main Canvas -->
+  <main class="studio-canvas">
+
+    <!-- Toast Notification -->
+    <div id="toastMessage" class="toast-msg">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+      <span id="toastText">Action successful</span>
+    </div>
+
+    <div class="phone-wrapper">
+      <div class="phone-chassis">
+        <!-- Hardware buttons -->
+        <div class="phone-btn-action"></div>
+        <div class="phone-btn-volup"></div>
+        <div class="phone-btn-voldn"></div>
+        <div class="phone-btn-power"></div>
+
+        <div class="phone-screen">
+          <!-- Dynamic Island -->
+          <div class="dynamic-island-container" onclick="toggleIsland()">
+            <div class="dynamic-island" id="dynamicIsland">
+              <div class="island-camera"></div>
+              <div class="island-indicator" id="islandContent">
+                <span class="island-dot"></span>
+                <span>SWAG AI</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- iOS Status Bar (Sticky Header Overlay) -->
+          <div class="ios-status-bar white-text" id="iosStatusBar">
+            <span>9:41</span>
+            <div class="status-icons">
+              <svg width="12" height="10" viewBox="0 0 16 12" fill="currentColor"><path d="M1 10h2v2H1v-2zm3-3h2v5H4V7zm3-3h2v8H7V4zm3-3h2v11h-2V1z"/></svg>
+              <span>5G</span>
+              <svg width="16" height="10" viewBox="0 0 24 12" fill="currentColor"><rect x="1" y="1" width="19" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="2.5" y="2.5" width="14" height="7" rx="1.5"/><path d="M22 4.5v3"/></svg>
+            </div>
+          </div>
+
+          <!-- Vertical One-At-A-Time Snap Container -->
+          <div class="screen-host" id="mobileScreenHost">
+
+            <!-- -------------------------------------------------- -->
+            <!-- 01. FLASH / SPLASH SCREEN                          -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-splash" class="mobile-screen">
+              <div class="splash-decor-circle" style="width:240px; height:240px; top:-50px; left:-50px;"></div>
+              <div></div>
+
+              <div class="splash-center">
+                <div class="splash-logo-box">
+                  <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                </div>
+                <h1 class="splash-brand-title">SWAG</h1>
+                <div class="splash-subtitle">Grievance Assistant</div>
+                <div class="splash-pill">⚡ HackFusion 2026 Core</div>
+                <p class="splash-tagline">
+                  Autonomous, proactive, multi-agent grievance redressal ecosystem with RAG memory & voice intake.
+                </p>
+              </div>
+
+              <div style="width:100%; z-index:2;">
+                <button type="button" class="btn-splash-primary" onclick="scrollToScreen('screen-onboarding')">
+                  <span>Get Started</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+                <div class="splash-skip-link" onclick="scrollToScreen('screen-login')">
+                  Already have an account? Sign In
+                </div>
+                <div class="scroll-down-cue" style="color:#DDD6FE;" onclick="scrollToScreen('screen-onboarding')">
+                  <span>Scroll down for Onboarding</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+                </div>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 02. ONBOARDING FLOW                                -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-onboarding" class="mobile-screen">
+              <div class="onboard-top-nav">
+                <span style="font-size:12px; font-weight:800; color:var(--primary);">SWAG · Onboarding</span>
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-login')">Skip</button>
+              </div>
+
+              <div class="onboard-illustration-card">
+                <div class="onboard-robot-avatar">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4M8 15h.01M16 15h.01M9 19c1 .7 2 1 3 1s2-.3 3-1"/></svg>
+                </div>
+                <div class="feature-chip-row">
+                  <span class="f-chip">🗣️ Voice Intake (Marathi/Hindi/EN)</span>
+                  <span class="f-chip">🛡️ Policy & Sensitive Gate</span>
+                  <span class="f-chip">⚡ Proactive SLA Breach Escalation</span>
+                </div>
+              </div>
+
+              <div>
+                <h2 class="onboard-title">Report · Track · Resolve with AI</h2>
+                <p class="onboard-desc">
+                  Speak messy complaints in your colloquial language. Our multi-agent system extracts structured details, checks past precedents, and routes directly to the department.
+                </p>
+              </div>
+
+              <div>
+                <div class="onboard-dots">
+                  <span class="dot-step active"></span>
+                  <span class="dot-step"></span>
+                  <span class="dot-step"></span>
+                </div>
+                <button type="button" class="btn-modern-primary" onclick="scrollToScreen('screen-language')">
+                  <span>Choose Your Language</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+                <div class="scroll-down-cue" onclick="scrollToScreen('screen-language')">
+                  <span>Scroll down for Language Selector</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+                </div>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 03. LANGUAGE SELECTOR                              -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-language" class="mobile-screen">
+              <div>
+                <div style="font-size:10px; font-weight:800; color:var(--primary); letter-spacing:0.5px;">PREFERENCES</div>
+                <h2 class="lang-title">Choose Your Language</h2>
+                <p class="lang-subtitle">आपली भाषा निवडा · अपनी भाषा चुनें</p>
+              </div>
+
+              <div class="lang-options-list">
+                <!-- English -->
+                <div class="lang-card selected" onclick="setLanguage('en', this)">
+                  <div class="lang-left">
+                    <div class="lang-icon-badge">A</div>
+                    <div class="lang-names">
+                      <b>English</b>
+                      <span>Default System Interface</span>
+                    </div>
+                  </div>
+                  <div class="radio-circle">
+                    <svg viewBox="0 0 24 24" fill="none"><polyline points="20 6 9 17 4 12"/></svg>
+                  </div>
+                </div>
+
+                <!-- Marathi -->
+                <div class="lang-card" onclick="setLanguage('mr', this)">
+                  <div class="lang-left">
+                    <div class="lang-icon-badge" style="background:#FEF3C7; color:#D97706;">म</div>
+                    <div class="lang-names">
+                      <b>मराठी (Marathi)</b>
+                      <span>स्थानिक भाषा व व्हॉइस इनपुट</span>
+                    </div>
+                  </div>
+                  <div class="radio-circle">
+                    <svg viewBox="0 0 24 24" fill="none"><polyline points="20 6 9 17 4 12"/></svg>
+                  </div>
+                </div>
+
+                <!-- Hindi -->
+                <div class="lang-card" onclick="setLanguage('hi', this)">
+                  <div class="lang-left">
+                    <div class="lang-icon-badge" style="background:#DCFCE7; color:#16A34A;">हिं</div>
+                    <div class="lang-names">
+                      <b>हिंदी (Hindi)</b>
+                      <span>राष्ट्रीय भाषा व वॉइस इनपुट</span>
+                    </div>
+                  </div>
+                  <div class="radio-circle">
+                    <svg viewBox="0 0 24 24" fill="none"><polyline points="20 6 9 17 4 12"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="lang-preview-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <span id="langPreviewText">SWAG will adapt its intake, voice recognition, and draft suggestions to English.</span>
+              </div>
+
+              <div style="margin-top:16px;">
+                <button type="button" class="btn-modern-primary" onclick="scrollToScreen('screen-login')">
+                  <span>Continue to Login</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+                <div class="scroll-down-cue" onclick="scrollToScreen('screen-login')">
+                  <span>Scroll down for Login Page</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+                </div>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 04. LOGIN (EMAIL + PASS & GMAIL AUTH)              -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-login" class="mobile-screen">
+              <div>
+                <div class="auth-brand-row">
+                  <div class="auth-brand-logo">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                  </div>
+                  <span style="font-weight:800; font-size:15px; color:var(--text);">SWAG Redressal</span>
+                </div>
+                <h2 class="auth-title">Welcome Back</h2>
+                <p class="auth-subtitle">Sign in to track complaints, view SLA alerts & submit issues.</p>
+              </div>
+
+              <!-- Form container without default page reload -->
+              <div class="auth-form-box">
+                <div class="form-group">
+                  <label class="form-label">Email Address</label>
+                  <div class="input-wrapper">
+                    <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+                    <input type="email" id="loginEmail" class="form-input" value="pranav.khaire@gmail.com" placeholder="name@domain.com">
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Password</label>
+                  <div class="input-wrapper">
+                    <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    <input type="password" id="loginPass" class="form-input" value="SecurePass123!" placeholder="••••••••">
+                    <button type="button" class="input-toggle-eye" onclick="togglePass('loginPass')">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="auth-row-helpers">
+                  <label class="remember-label">
+                    <input type="checkbox" checked>
+                    <span>Remember me</span>
+                  </label>
+                  <span class="forgot-pass-link" onclick="showToast('Password reset link dispatched')">Forgot password?</span>
+                </div>
+
+                <!-- SIGN IN BUTTON WITH GUARANTEED DIRECT REDIRECTION -->
+                <button type="button" class="btn-modern-primary" onclick="doEmailLogin()">
+                  <span>Sign In</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+              </div>
+
+              <div class="auth-divider">
+                <span>or continue with</span>
+              </div>
+
+              <!-- GOOGLE / GMAIL AUTH BUTTON WITH INSTANT REDIRECTION -->
+              <button type="button" class="btn-google-auth" onclick="doGoogleLogin()">
+                <svg class="google-logo-svg" viewBox="0 0 24 24">
+                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
+                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
+                </svg>
+                <span>Continue with Google</span>
+              </button>
+
+              <div class="auth-footer">
+                Don't have an account? <a onclick="scrollToScreen('screen-register')">Register Now</a>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-register')">
+                <span>Scroll down for Registration</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 05. REGISTER ACCOUNT PAGE                          -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-register" class="mobile-screen">
+              <div>
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-login')" style="margin-bottom:6px;">← Back to Login</button>
+                <h2 class="auth-title">Create SWAG Account</h2>
+                <p class="auth-subtitle">Join the autonomous citizen redressal ecosystem.</p>
+              </div>
+
+              <div class="reg-grid">
+                <div class="form-group">
+                  <label class="form-label">Full Name</label>
+                  <div class="input-wrapper">
+                    <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                    <input type="text" id="regName" class="form-input" value="Pranav Khaire">
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Email Address</label>
+                  <div class="input-wrapper">
+                    <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+                    <input type="email" id="regEmail" class="form-input" value="pranav.khaire@gmail.com">
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Mobile Number</label>
+                  <div class="input-wrapper">
+                    <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                    <input type="tel" id="regPhone" class="form-input" value="+91 98765 43210">
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Create Password</label>
+                  <div class="input-wrapper">
+                    <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    <input type="password" id="regPass" class="form-input" value="StrongCitizen99!">
+                  </div>
+                  <div class="password-strength-bar">
+                    <div class="password-strength-fill"></div>
+                  </div>
+                </div>
+
+                <div class="terms-check-row">
+                  <input type="checkbox" id="regAgree" checked>
+                  <label for="regAgree">I agree to HackFusion AI Terms & Identity-Hiding Charter.</label>
+                </div>
+
+                <button type="button" class="btn-modern-primary" onclick="doRegister()">
+                  <span>Register & Continue</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+              </div>
+
+              <div class="auth-footer">
+                Already have an account? <a onclick="scrollToScreen('screen-login')">Log In</a>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-home')">
+                <span>Scroll down for Home Dashboard</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 06. CITIZEN HOME (DASHBOARD)                       -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-home" class="mobile-screen">
+              <div class="home-top-header">
+                <div class="user-greeting">
+                  <div class="user-avatar-circle" id="homeAvatar">PK</div>
+                  <div class="user-info-text">
+                    <b id="homeUserName">Namaskar, Pranav 👋</b>
+                    <span id="homeUserDistrict">Chhatrapati Sambhajinagar · Citizen</span>
+                  </div>
+                </div>
+                <div class="f-chip" style="background:#ECFDF5; color:#065F46; border-color:#A7F3D0;">● 6 Agents Active</div>
+              </div>
+
+              <!-- Big Hero Report Card -->
+              <div class="hero-report-banner">
+                <span class="hero-tag">🎙️ Multimodal Intake Active</span>
+                <h2>Report a Grievance</h2>
+                <p>Speak, type or upload photo in Marathi, Hindi or English. Our AI drafts & routes it with zero manual delay.</p>
+                
+                <div class="hero-buttons-row">
+                  <button type="button" class="hero-btn-white" onclick="scrollToScreen('screen-intake')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                    <span>Voice Note</span>
+                  </button>
+                  <button type="button" class="hero-btn-trans" onclick="scrollToScreen('screen-intake')">
+                    <span>Type Issue</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 4 Quick Actions -->
+              <div class="quick-actions-grid">
+                <div class="quick-card" onclick="scrollToScreen('screen-tickets')">
+                  <div class="quick-icon-wrap purple">📋</div>
+                  <span>My Queue</span>
+                </div>
+                <div class="quick-card" onclick="showToast('GIS Hotspot Map loaded: 14 nearby incidents.')">
+                  <div class="quick-icon-wrap blue">🗺️</div>
+                  <span>Nearby Map</span>
+                </div>
+                <div class="quick-card" onclick="scrollToScreen('screen-notifications')">
+                  <div class="quick-icon-wrap amber">🚨</div>
+                  <span>SLA Alerts</span>
+                </div>
+                <div class="quick-card" onclick="scrollToScreen('screen-intake')">
+                  <div class="quick-icon-wrap green">🤖</div>
+                  <span>Ask SWAG</span>
+                </div>
+              </div>
+
+              <!-- Recent Tickets List -->
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <b style="font-size:13px; color:var(--text);">Recent Grievances</b>
+                <span style="font-size:10.5px; color:var(--primary); font-weight:700; cursor:pointer;" onclick="scrollToScreen('screen-tickets')">View All (3)</span>
+              </div>
+
+              <div class="ticket-feed-card" onclick="openTicketDetail('GRV-20261109-0017')">
+                <div class="t-header-row">
+                  <span class="t-id">#GRV-20261109-0017</span>
+                  <span class="t-badge in-progress">In Progress · 5d SLA</span>
+                </div>
+                <div class="t-title">Potholes near main road</div>
+                <div class="t-meta-desc">
+                  <span>🛣️ Public Works</span>
+                  <span>📍 Station Road, Ward 4</span>
+                </div>
+              </div>
+
+              <div class="ticket-feed-card" onclick="openTicketDetail('GRV-20261107-0026')">
+                <div class="t-header-row">
+                  <span class="t-id">#GRV-20261107-0026</span>
+                  <span class="t-badge resolved">Resolved</span>
+                </div>
+                <div class="t-title">Water supply pipeline burst</div>
+                <div class="t-meta-desc">
+                  <span>💧 Jal Nigam</span>
+                  <span>📍 Ward 12</span>
+                </div>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-intake')">
+                <span>Scroll down for Voice Chat Intake</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 07. CONVERSATIONAL INTAKE (CHAT)                   -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-intake" class="mobile-screen">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-home')">← Dashboard</button>
+                <b style="font-size:13px; color:var(--text);">SWAG Intake Assistant</b>
+                <div style="font-size:10px; color:#10B981; font-weight:700;">● Online</div>
+              </div>
+
+              <div style="flex:1; display:flex; flex-direction:column; gap:8px;" id="chatMessageFlow">
+                <div class="chat-bubble bot">
+                  <b>Namaskar! 🙏</b><br>
+                  Tell me your problem in your own words. You can speak in <b>Marathi, Hindi, or English</b>, or type.
+                </div>
+
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin:6px 0;">
+                  <button type="button" class="f-chip" onclick="simulateComplaint('mr')">🛣️ मुख्य रस्त्यावर खड्डे (Marathi)</button>
+                  <button type="button" class="f-chip" onclick="simulateComplaint('hi')">💧 पानी की पाइपलाइन टूटी (Hindi)</button>
+                  <button type="button" class="f-chip" onclick="simulateComplaint('sensitive')">🔒 Hostel Ragging (Sensitive)</button>
+                </div>
+              </div>
+
+              <div class="intake-bottom-composer">
+                <button type="button" class="composer-mic-btn" id="composerMicBtn" onclick="toggleMicRecording()">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                </button>
+                <input type="text" id="chatInputBox" class="composer-input" placeholder="Type complaint or speak..." onkeydown="if(event.key==='Enter') sendUserText()">
+                <button type="button" class="composer-send-btn" onclick="sendUserText()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                </button>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-draft')">
+                <span>Scroll down for AI Confirmation Draft</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 08. AI DRAFT (CITIZEN CONFIRMATION GATE)           -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-draft" class="mobile-screen">
+              <div style="font-size:10px; font-weight:800; color:var(--primary); letter-spacing:0.5px;">CITIZEN GATE</div>
+              <h2 style="font-size:19px; font-weight:800; color:var(--text); margin-bottom:8px;">AI Draft Verification</h2>
+
+              <div class="draft-card">
+                <div class="draft-field-box">
+                  <div class="draft-field-label">Reference ID</div>
+                  <b style="font-family:'JetBrains Mono'; font-size:11px; color:var(--primary);">DRF-20261109-0042</b>
+                </div>
+
+                <div class="draft-field-box">
+                  <div class="draft-field-label">Category (Source of Truth)</div>
+                  <select id="draftCategory" class="draft-field-input">
+                    <option value="Roads & Infrastructure" selected>Roads & Infrastructure (Public Works)</option>
+                    <option value="Water Supply">Water Supply (Jal Nigam)</option>
+                    <option value="Electricity">Electrical Maintenance (MSEDCL)</option>
+                    <option value="Sanitation & Waste">Sanitation & Waste</option>
+                    <option value="Harassment / Anti-Ragging">Harassment / Anti-Ragging (Sensitive 🔒)</option>
+                  </select>
+                </div>
+
+                <div class="draft-field-box">
+                  <div class="draft-field-label">Extracted Description</div>
+                  <textarea id="draftDesc" class="draft-field-input" rows="2">Large potholes on the main road causing severe traffic congestion and water logging during rains.</textarea>
+                </div>
+
+                <div class="draft-field-box">
+                  <div class="draft-field-label">Location / Landmark</div>
+                  <input type="text" id="draftLoc" class="draft-field-input" value="Chhatrapati Sambhajinagar, Station Road">
+                </div>
+
+                <div style="font-size:10.5px; color:#065F46; background:#ECFDF5; padding:6px 10px; border-radius:8px; font-weight:700;">
+                  ✓ Policy Gate: Non-Sensitive | Auto-Route OK (Conf: 0.94)
+                </div>
+              </div>
+
+              <div style="margin-top:12px; display:flex; flex-direction:column; gap:8px;">
+                <button type="button" class="btn-modern-primary" onclick="confirmSubmitDraft()">
+                  <span>Confirm & Submit Ticket</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
+                </button>
+                <div class="scroll-down-cue" onclick="scrollToScreen('screen-category')">
+                  <span>Scroll down for Category Master</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+                </div>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 09. CATEGORY MASTER DIRECTORY                      -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-category" class="mobile-screen">
+              <div>
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-draft')" style="margin-bottom:6px;">← Back to Draft</button>
+                <h2 style="font-size:19px; font-weight:800; color:var(--text);">Category Master Sheet</h2>
+                <p style="font-size:11px; color:var(--text-muted);">Source of Truth with Department SLAs & Sensitive Flags</p>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:8px; margin-top:12px;">
+                <div class="ticket-feed-card">
+                  <div class="t-header-row">
+                    <b>Roads & Infrastructure</b>
+                    <span class="t-badge in-progress">SLA: 7 Days</span>
+                  </div>
+                  <div class="t-meta-desc">Dept: Public Works · Je.roads@college.edu</div>
+                </div>
+
+                <div class="ticket-feed-card">
+                  <div class="t-header-row">
+                    <b>Harassment & Anti-Ragging</b>
+                    <span class="t-badge action-req">🔒 Sensitive · 2d SLA</span>
+                  </div>
+                  <div class="t-meta-desc">Dept: Student Welfare · Identity Hiding Enforced</div>
+                </div>
+
+                <div class="ticket-feed-card">
+                  <div class="t-header-row">
+                    <b>Water Supply & Leakage</b>
+                    <span class="t-badge in-progress">SLA: 4 Days</span>
+                  </div>
+                  <div class="t-meta-desc">Dept: Jal Nigam Maintenance</div>
+                </div>
+
+                <div class="ticket-feed-card">
+                  <div class="t-header-row">
+                    <b>Campus Security & Safety</b>
+                    <span class="t-badge action-req">🔒 Sensitive · 1d SLA</span>
+                  </div>
+                  <div class="t-meta-desc">Dept: Proctorial Board & Chief Security</div>
+                </div>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-success')">
+                <span>Scroll down for Submission Success</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 10. SUBMISSION SUCCESS                             -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-success" class="mobile-screen">
+              <div class="success-icon-wrap">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              </div>
+
+              <h2 style="font-size:20px; font-weight:800; color:var(--text);">Grievance Submitted!</h2>
+              <p style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">Recorded with zero silent drop guarantee.</p>
+
+              <div style="background:#F8FAFC; border:1px solid var(--border); border-radius:14px; padding:12px; margin:14px 0; width:100%;">
+                <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Official Ticket Reference</div>
+                <div style="font-family:'JetBrains Mono'; font-size:16px; font-weight:800; color:var(--primary); margin:4px 0;" id="successRefCode">#GRV-20261109-0042</div>
+                <div style="font-size:10.5px; color:#15803D; font-weight:600;">
+                  ⚡ Autonomous Route: Public Works Dept (SLA: 5 Days)
+                </div>
+              </div>
+
+              <div style="width:100%; display:flex; flex-direction:column; gap:8px;">
+                <button type="button" class="btn-modern-primary" onclick="scrollToScreen('screen-tickets')">
+                  <span>Track My Grievance</span>
+                </button>
+                <div class="scroll-down-cue" onclick="scrollToScreen('screen-tickets')">
+                  <span>Scroll down for Ticket Queue</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+                </div>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 11. MY GRIEVANCES (QUEUE & TRACK)                  -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-tickets" class="mobile-screen">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <b style="font-size:15px; color:var(--text);">My Grievances</b>
+                <span class="f-chip">3 Total</span>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <div class="ticket-feed-card" onclick="openTicketDetail('GRV-20261109-0017')">
+                  <div class="t-header-row">
+                    <span class="t-id">#GRV-20261109-0017</span>
+                    <span class="t-badge in-progress">In Progress · 5d SLA</span>
+                  </div>
+                  <div class="t-title">Potholes near main road</div>
+                  <div class="t-meta-desc">🛣️ Public Works · Station Road</div>
+                </div>
+
+                <div class="ticket-feed-card" onclick="openTicketDetail('GRV-20261107-0026')">
+                  <div class="t-header-row">
+                    <span class="t-id">#GRV-20261107-0026</span>
+                    <span class="t-badge resolved">Resolved</span>
+                  </div>
+                  <div class="t-title">Water supply pipeline burst</div>
+                  <div class="t-meta-desc">💧 Jal Nigam · Ward 12</div>
+                </div>
+
+                <div class="ticket-feed-card" onclick="openTicketDetail('GRV-20261106-0011')">
+                  <div class="t-header-row">
+                    <span class="t-id">#GRV-20261106-0011</span>
+                    <span class="t-badge action-req">Action Required</span>
+                  </div>
+                  <div class="t-title">Street light not working</div>
+                  <div class="t-meta-desc">⚡ Electricity · Main Market</div>
+                </div>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-track')">
+                <span>Scroll down for Ticket Details & Timeline</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 12. GRIEVANCE DETAILS & TIMELINE                   -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-track" class="mobile-screen">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-tickets')">← Back</button>
+                <b id="trackTicketCode" style="font-size:12px; font-family:'JetBrains Mono';">#GRV-20261109-0017</b>
+                <span class="t-badge in-progress" id="trackStatusBadge">In Progress</span>
+              </div>
+
+              <div class="ticket-feed-card">
+                <h3 id="trackTicketTitle" style="font-size:14px; margin-bottom:4px;">Potholes near main road</h3>
+                <p id="trackTicketDesc" style="font-size:11.5px; color:var(--text-muted); line-height:1.4;">
+                  Large potholes on the main road causing severe traffic congestion and hazards during rains.
+                </p>
+              </div>
+
+              <div class="ticket-feed-card" style="margin-top:8px;">
+                <b style="font-size:11.5px; text-transform:uppercase; color:var(--text-muted); display:block; margin-bottom:8px;">Resolution Timeline</b>
+                
+                <div style="display:flex; flex-direction:column; gap:10px; position:relative; padding-left:14px;">
+                  <div style="position:absolute; left:4px; top:4px; bottom:4px; width:2px; background:#E2E8F0;"></div>
+
+                  <div style="position:relative;">
+                    <div style="position:absolute; left:-14px; top:2px; width:8px; height:8px; border-radius:50%; background:#10B981;"></div>
+                    <b style="font-size:11.5px; color:var(--text);">Submitted & AI Intake</b>
+                    <div style="font-size:10px; color:var(--text-muted);">09 Nov, 10:24 AM · Audio parsed</div>
+                  </div>
+
+                  <div style="position:relative;">
+                    <div style="position:absolute; left:-14px; top:2px; width:8px; height:8px; border-radius:50%; background:#10B981;"></div>
+                    <b style="font-size:11.5px; color:var(--text);">Routed to Public Works</b>
+                    <div style="font-size:10px; color:var(--text-muted);">09 Nov, 10:25 AM · Auto-routed (0.94)</div>
+                  </div>
+
+                  <div style="position:relative;">
+                    <div style="position:absolute; left:-14px; top:2px; width:8px; height:8px; border-radius:50%; background:#F59E0B;"></div>
+                    <b style="font-size:11.5px; color:#B45309;">In Progress (Field Alpha)</b>
+                    <div style="font-size:10px; color:var(--text-muted);">Expected in 5 days</div>
+                  </div>
+                </div>
+              </div>
+
+              <button type="button" class="btn-modern-secondary" style="color:#DC2626; border-color:#FECACA; margin-top:10px;" onclick="scrollToScreen('screen-dispute')">
+                <span>Not Satisfied? Raise a Dispute</span>
+              </button>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-dispute')">
+                <span>Scroll down for Dispute Reopen</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 13. DISPUTE & REOPEN MECHANISM                     -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-dispute" class="mobile-screen">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-track')">← Back</button>
+                <b style="font-size:13px; color:var(--danger);">Raise a Dispute</b>
+                <div></div>
+              </div>
+
+              <div style="background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; padding:10px; font-size:11px; color:#B91C1C; margin-bottom:10px;">
+                <b>Dispute Loop:</b> Disputing automatically reopens your grievance for supervisor re-inspection.
+              </div>
+
+              <div class="draft-card">
+                <div class="form-group">
+                  <label class="form-label">Reason for Dispute *</label>
+                  <select id="disputeReasonSelect" class="draft-field-input">
+                    <option value="Issue not fully resolved" selected>Issue not fully resolved</option>
+                    <option value="Problem has returned">Problem has returned</option>
+                    <option value="Work was not completed">Work was not completed</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Additional Explanation</label>
+                  <textarea id="disputeDetailsText" class="draft-field-input" rows="2" placeholder="Explain what is still wrong..."></textarea>
+                </div>
+              </div>
+
+              <button type="button" class="btn-modern-primary" style="background:#EF4444; margin-top:12px;" onclick="submitDisputeReopen()">
+                <span>Reopen Grievance & Escalate</span>
+              </button>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-notifications')">
+                <span>Scroll down for Notifications & SLA Alerts</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 14. NOTIFICATIONS & PROACTIVE SLA ALERTS           -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-notifications" class="mobile-screen">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <b style="font-size:15px; color:var(--text);">Notifications & Alerts</b>
+                <span class="f-chip" style="background:#FEE2E2; color:#B91C1C;">1 Urgent</span>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <div class="ticket-feed-card" style="border-left:4px solid #EF4444;">
+                  <b style="font-size:11.5px; color:#B91C1C; display:block;">🚨 Proactive SLA Breach Escalation</b>
+                  <div style="font-size:12px; font-weight:700; margin:3px 0;">Predicted delay in #GRV-20261109-0017</div>
+                  <div style="font-size:10.5px; color:var(--text-muted);">Historical analysis predicts monsoon delay. Pre-emptive alert sent to department supervisor.</div>
+                </div>
+
+                <div class="ticket-feed-card" style="border-left:4px solid #10B981;">
+                  <b style="font-size:11.5px; color:#15803D; display:block;">✅ Status Update</b>
+                  <div style="font-size:12px; font-weight:700; margin:3px 0;">#GRV-20261107-0026 Resolved</div>
+                  <div style="font-size:10.5px; color:var(--text-muted);">Water pipeline fixed. Citizen review requested.</div>
+                </div>
+              </div>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-profile')">
+                <span>Scroll down for Profile & Settings</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 15. CITIZEN PROFILE & SETTINGS                     -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-profile" class="mobile-screen">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <b style="font-size:15px; color:var(--text);">Profile & Settings</b>
+                <button type="button" class="skip-btn" onclick="scrollToScreen('screen-home')">Dashboard</button>
+              </div>
+
+              <div class="ticket-feed-card" style="display:flex; align-items:center; gap:12px;">
+                <div class="user-avatar-circle" style="width:46px; height:46px; font-size:16px;">PK</div>
+                <div>
+                  <b style="font-size:14px; color:var(--text);">Pranav Khaire</b>
+                  <div style="font-size:11px; color:var(--text-muted);">pranav.khaire@gmail.com</div>
+                  <div style="font-size:11px; color:var(--primary); font-weight:700;">+91 98765 43210</div>
+                </div>
+              </div>
+
+              <div class="ticket-feed-card" style="margin-top:8px; padding:2px 0;">
+                <div style="padding:10px 14px; border-bottom:1px solid var(--border-light); display:flex; justify-content:space-between; cursor:pointer;" onclick="scrollToScreen('screen-language')">
+                  <span style="font-size:12px; font-weight:600;">🌐 Interface Language</span>
+                  <span style="font-size:11.5px; color:var(--primary); font-weight:700;" id="profileLangLabel">English ></span>
+                </div>
+                <div style="padding:10px 14px; border-bottom:1px solid var(--border-light); display:flex; justify-content:space-between; cursor:pointer;" onclick="scrollToScreen('screen-command')">
+                  <span style="font-size:12px; font-weight:600; color:var(--primary);">💻 Officer Command Center</span>
+                  <span>></span>
+                </div>
+              </div>
+
+              <button type="button" class="btn-modern-secondary" style="color:var(--danger); border-color:#FECACA; margin-top:12px;" onclick="doLogout()">
+                <span>Log Out</span>
+              </button>
+
+              <div class="scroll-down-cue" onclick="scrollToScreen('screen-command')">
+                <span>Scroll down for Officer Command Center</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+              </div>
+            </section>
+
+            <!-- -------------------------------------------------- -->
+            <!-- 16. OFFICER COMMAND CENTER (INTEGRATED)            -->
+            <!-- -------------------------------------------------- -->
+            <section id="screen-command" class="mobile-screen" style="background:#0F172A; color:#F8FAFC;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <b style="font-size:13px; color:#38BDF8;">Command Center</b>
+                <button type="button" class="f-chip" style="background:#1E293B; color:#A78BFA; border:none;" onclick="scrollToScreen('screen-splash')">Top ↑</button>
+              </div>
+
+              <div style="background:#1E293B; border-radius:14px; padding:12px; border:1px solid #334155; margin-bottom:8px;">
+                <b style="font-size:11.5px; color:#94A3B8; text-transform:uppercase; display:block; margin-bottom:6px;">6 AI Agents Live Status</b>
+                <div style="display:flex; flex-direction:column; gap:4px; font-size:10.5px;">
+                  <span style="color:#10B981;">● Agent 1: Conversational Intake (Online)</span>
+                  <span style="color:#10B981;">● Agent 2: Safety & Policy Gatekeeper (Online)</span>
+                  <span style="color:#10B981;">● Agent 3: RAG Case Memory (Online)</span>
+                  <span style="color:#10B981;">● Agent 4: Duplicate Detection (Online)</span>
+                  <span style="color:#10B981;">● Agent 5: Predictive SLA Escalation (Online)</span>
+                  <span style="color:#10B981;">● Agent 6: Autonomous Actions (Online)</span>
+                </div>
+              </div>
+
+              <div style="background:#1E293B; border-radius:14px; padding:12px; border:1px solid #334155;">
+                <b style="font-size:11.5px; color:#94A3B8; text-transform:uppercase; display:block; margin-bottom:6px;">Langfuse Trace & CoT</b>
+                <div style="font-family:'JetBrains Mono'; font-size:9.5px; color:#CBD5E1; display:flex; flex-direction:column; gap:4px;">
+                  <div>1. Intake (1.2s): Marathi audio parsed</div>
+                  <div>2. Policy (0.4s): Sensitive: NO, Conf: 0.94</div>
+                  <div>3. RAG (0.8s): 3 past road cases matched</div>
+                  <div>4. Action (0.6s): Dispatched webhook to PWD</div>
+                </div>
+              </div>
+
+              <div class="scroll-down-cue" style="color:#38BDF8;" onclick="scrollToScreen('screen-splash')">
+                <span>Back to Splash Screen ↑</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </div>
+            </section>
+
+          </div> <!-- /screen-host -->
+
+          <!-- Floating Citizen Bottom Navigation Bar inside phone screen -->
+          <nav class="app-bottom-nav" id="appBottomNav">
+            <div class="nav-tab-item active" id="tabNavHome" onclick="scrollToScreen('screen-home')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+              <span>Home</span>
+            </div>
+            <div class="nav-tab-item" id="tabNavTrack" onclick="scrollToScreen('screen-tickets')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <span>Track</span>
+            </div>
+            <div class="nav-center-fab" onclick="scrollToScreen('screen-intake')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            </div>
+            <div class="nav-tab-item" id="tabNavAlerts" onclick="scrollToScreen('screen-notifications')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span>Alerts</span>
+            </div>
+            <div class="nav-tab-item" id="tabNavProfile" onclick="scrollToScreen('screen-profile')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span>Profile</span>
+            </div>
+          </nav>
+
+          <!-- iOS Home Indicator -->
+          <div class="home-indicator-bar">
+            <div class="home-indicator white" id="homeIndicator"></div>
+          </div>
+
+        </div> <!-- /phone-screen -->
+      </div> <!-- /phone-chassis -->
+
+      <!-- Side Page Dots for Quick Snapping -->
+      <div class="side-page-nav" id="sideDotNav">
+        <div class="side-dot active" title="01 Splash" onclick="scrollToScreen('screen-splash')"></div>
+        <div class="side-dot" title="02 Onboarding" onclick="scrollToScreen('screen-onboarding')"></div>
+        <div class="side-dot" title="03 Language" onclick="scrollToScreen('screen-language')"></div>
+        <div class="side-dot" title="04 Login" onclick="scrollToScreen('screen-login')"></div>
+        <div class="side-dot" title="05 Register" onclick="scrollToScreen('screen-register')"></div>
+        <div class="side-dot" title="06 Home Dashboard" onclick="scrollToScreen('screen-home')"></div>
+        <div class="side-dot" title="07 Intake Chat" onclick="scrollToScreen('screen-intake')"></div>
+        <div class="side-dot" title="08 AI Draft Gate" onclick="scrollToScreen('screen-draft')"></div>
+        <div class="side-dot" title="09 Category Master" onclick="scrollToScreen('screen-category')"></div>
+        <div class="side-dot" title="10 Submission Success" onclick="scrollToScreen('screen-success')"></div>
+        <div class="side-dot" title="11 My Grievances" onclick="scrollToScreen('screen-tickets')"></div>
+        <div class="side-dot" title="12 Details & Timeline" onclick="scrollToScreen('screen-track')"></div>
+        <div class="side-dot" title="13 Dispute & Reopen" onclick="scrollToScreen('screen-dispute')"></div>
+        <div class="side-dot" title="14 SLA Alerts" onclick="scrollToScreen('screen-notifications')"></div>
+        <div class="side-dot" title="15 Profile & Settings" onclick="scrollToScreen('screen-profile')"></div>
+        <div class="side-dot" title="16 Command Center" onclick="scrollToScreen('screen-command')"></div>
+      </div>
+    </div> <!-- /phone-wrapper -->
+
+  </main>
+
+  <script>
+    const screens = [
+      'screen-splash', 'screen-onboarding', 'screen-language', 'screen-login',
+      'screen-register', 'screen-home', 'screen-intake', 'screen-draft',
+      'screen-category', 'screen-success', 'screen-tickets', 'screen-track',
+      'screen-dispute', 'screen-notifications', 'screen-profile', 'screen-command'
+    ];
+
+    function $(id) { return document.getElementById(id); }
+
+    function showToast(msg) {
+      const t = $('toastMessage');
+      $('toastText').textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2600);
+    }
+
+    // Scroll directly to target screen with smooth animation
+    function scrollToScreen(screenId) {
+      const host = $('mobileScreenHost');
+      const target = $(screenId);
+      if (target && host) {
+        host.scrollTo({ top: target.offsetTop, behavior: 'smooth' });
+        $('screenSelectDropdown').value = screenId;
+        updateStatusStyles(screenId);
+      }
+    }
+
+    function jumpToScreen(screenId) {
+      scrollToScreen(screenId);
+    }
+
+    function updateStatusStyles(screenId) {
+      const sb = $('iosStatusBar');
+      const hi = $('homeIndicator');
+      const botNav = $('appBottomNav');
+      
+      const isDarkScreen = screenId === 'screen-splash' || screenId === 'screen-command';
+      if (isDarkScreen) {
+        sb.classList.add('white-text');
+        hi.classList.add('white');
+      } else {
+        sb.classList.remove('white-text');
+        hi.classList.remove('white');
+      }
+
+      // Show bottom nav on core citizen screens
+      const isCitizenTab = ['screen-home', 'screen-tickets', 'screen-notifications', 'screen-profile'].includes(screenId);
+      botNav.style.opacity = isCitizenTab ? '1' : '0.4';
+
+      // Update side dots
+      const index = screens.indexOf(screenId);
+      const dots = document.querySelectorAll('.side-dot');
+      dots.forEach((d, i) => d.classList.toggle('active', i === index));
+
+      // Tab highlights
+      $('tabNavHome').classList.toggle('active', screenId === 'screen-home');
+      $('tabNavTrack').classList.toggle('active', screenId === 'screen-tickets');
+      $('tabNavAlerts').classList.toggle('active', screenId === 'screen-notifications');
+      $('tabNavProfile').classList.toggle('active', screenId === 'screen-profile');
+    }
+
+    // IntersectionObserver to auto-update dots & status bar on manual scrolling
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
+          const currentId = entry.target.id;
+          $('screenSelectDropdown').value = currentId;
+          updateStatusStyles(currentId);
+        }
+      });
+    }, {
+      root: $('mobileScreenHost'),
+      threshold: 0.5
+    });
+
+    screens.forEach(id => {
+      const el = $(id);
+      if (el) observer.observe(el);
+    });
+
+    // ==========================================
+    // LOGIN REDIRECTION FUNCTIONS (100% RELIABLE)
+    // ==========================================
+    function doEmailLogin() {
+      const email = $('loginEmail').value.trim() || 'pranav.khaire@gmail.com';
+      showToast('✓ Signed in as ' + email);
+      $('homeUserName').textContent = 'Namaskar, Pranav 👋';
+      
+      // Guaranteed instant redirection to Citizen Home Dashboard
+      scrollToScreen('screen-home');
+    }
+
+    function doGoogleLogin() {
+      showToast('✓ Google OAuth 2.0: Connected as Pranav Khaire');
+      $('homeUserName').textContent = 'Namaskar, Pranav 👋';
+      
+      // Guaranteed instant redirection to Citizen Home Dashboard
+      scrollToScreen('screen-home');
+    }
+
+    function doRegister() {
+      const name = $('regName').value.trim() || 'Pranav Khaire';
+      showToast('✓ Account registered for ' + name);
+      $('homeUserName').textContent = 'Namaskar, ' + name.split(' ')[0] + ' 👋';
+      
+      // Guaranteed instant redirection to Citizen Home Dashboard
+      scrollToScreen('screen-home');
+    }
+
+    function doLogout() {
+      showToast('Logged out successfully');
+      scrollToScreen('screen-login');
+    }
+
+    function setLanguage(lang, cardElem) {
+      document.querySelectorAll('.lang-card').forEach(c => c.classList.remove('selected'));
+      cardElem.classList.add('selected');
+      
+      const previews = {
+        'en': 'SWAG will adapt its intake, voice recognition, and draft suggestions to English.',
+        'mr': 'SWAG आता मराठी व्हॉइस इनपुट आणि स्थानिक भाषेत मसुदा तयार करेल.',
+        'hi': 'SWAG अब हिंदी वॉइस इनपुट और सरल भाषा में शिकायत प्रारूप तैयार करेगा।'
+      };
+      $('langPreviewText').textContent = previews[lang];
+      $('profileLangLabel').textContent = (lang === 'mr' ? 'मराठी' : lang === 'hi' ? 'हिंदी' : 'English') + ' >';
+      showToast('Language updated to ' + (lang === 'mr' ? 'Marathi' : lang === 'hi' ? 'Hindi' : 'English'));
+    }
+
+    function togglePass(inputId) {
+      const el = $(inputId);
+      el.type = el.type === 'password' ? 'text' : 'password';
+    }
+
+    // Voice & Chat simulation
+    let isRecording = false;
+    function toggleMicRecording() {
+      const btn = $('composerMicBtn');
+      const island = $('dynamicIsland');
+      const islandContent = $('islandContent');
+
+      if (!isRecording) {
+        isRecording = true;
+        btn.style.background = '#EF4444';
+        btn.style.color = 'white';
+        island.classList.add('expanded');
+        islandContent.innerHTML = '<span class="island-dot" style="background:#EF4444;"></span><span style="color:#EF4444; font-weight:800;">Recording 0:03...</span>';
+        showToast('Listening... Speak your complaint');
+
+        setTimeout(() => {
+          if (isRecording) toggleMicRecording();
+        }, 3000);
+      } else {
+        isRecording = false;
+        btn.style.background = 'var(--primary-100)';
+        btn.style.color = 'var(--primary)';
+        island.classList.remove('expanded');
+        islandContent.innerHTML = '<span class="island-dot"></span><span>SWAG AI</span>';
+
+        const flow = $('chatMessageFlow');
+        const bubble = document.createElement('div');
+        bubble.className = 'chat-bubble user';
+        bubble.innerHTML = '<b>🎤 Voice Note (0:24):</b><br>"आमच्या मुख्य रस्त्यावर मोठे खड्डे पडले आहेत, पावसाळ्यात खूप पाणी साचते."';
+        flow.appendChild(bubble);
+
+        const botBubble = document.createElement('div');
+        botBubble.className = 'chat-bubble bot';
+        botBubble.innerHTML = '<b>Structuring your complaint...</b><br>Identified: <b>Roads & Infrastructure</b>. Location: <b>Station Road</b>. Generating confirmation draft.';
+        flow.appendChild(botBubble);
+
+        setTimeout(() => {
+          scrollToScreen('screen-draft');
+        }, 1200);
+      }
+    }
+
+    function sendUserText() {
+      const inp = $('chatInputBox');
+      const val = inp.value.trim();
+      if (!val) return;
+      inp.value = '';
+
+      const flow = $('chatMessageFlow');
+      const userBubble = document.createElement('div');
+      userBubble.className = 'chat-bubble user';
+      userBubble.textContent = val;
+      flow.appendChild(userBubble);
+
+      const botBubble = document.createElement('div');
+      botBubble.className = 'chat-bubble bot';
+      botBubble.innerHTML = '<b>AI Intake Agent:</b> Analyzed your complaint. Structured draft prepared.';
+      flow.appendChild(botBubble);
+
+      setTimeout(() => {
+        $('draftDesc').value = val;
+        scrollToScreen('screen-draft');
+      }, 1000);
+    }
+
+    function simulateComplaint(type) {
+      if (type === 'mr') {
+        $('chatInputBox').value = 'आमच्या परिसरातील मुख्य रस्त्यावर मोठे खड्डे पडले आहेत.';
+      } else if (type === 'hi') {
+        $('chatInputBox').value = 'हमारे इलाके में पानी की पाइपलाइन 3 दिन से टूटी हुई है।';
+      } else if (type === 'sensitive') {
+        $('chatInputBox').value = 'Ragging incident reported in Hostel B by senior students.';
+      }
+      sendUserText();
+    }
+
+    function confirmSubmitDraft() {
+      showToast('Citizen Confirmation Verified: Ticket Created!');
+      $('successRefCode').textContent = '#GRV-' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-0042';
+      scrollToScreen('screen-success');
+    }
+
+    function openTicketDetail(id) {
+      $('trackTicketCode').textContent = '#' + id;
+      scrollToScreen('screen-track');
+    }
+
+    function submitDisputeReopen() {
+      showToast('Dispute Registered: Ticket Reopened & Supervisor Notified');
+      $('trackStatusBadge').textContent = 'Dispute / Reopened';
+      $('trackStatusBadge').className = 't-badge action-req';
+      scrollToScreen('screen-track');
+    }
+
+    function toggleIsland() {
+      $('dynamicIsland').classList.toggle('expanded');
+    }
+  </script>
+</body>
+</html>

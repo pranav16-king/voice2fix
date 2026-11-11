@@ -1,0 +1,16 @@
+category_id,category,subcategory,department,default_assignee,sla_days,sensitive,identity_hiding,severity_weight
+CAT-001,Harassment,Ragging,Student Welfare & Anti-Ragging Cell,proctor.ragging@college.edu,2,true,true,0.95
+CAT-002,Harassment,Sexual Harassment,Internal Complaints Committee (ICC),icc.chairperson@college.edu,2,true,true,1.0
+CAT-003,Corruption,Bribery / Extortion,Vigilance & Anti-Corruption Cell,vigilance.officer@college.edu,3,true,true,0.90
+CAT-004,Discrimination,Caste Discrimination,Equal Opportunity Cell,eoc.liaison@college.edu,2,true,true,0.95
+CAT-005,Discrimination,Gender Discrimination,Equal Opportunity Cell,eoc.gender@college.edu,3,true,true,0.85
+CAT-006,Safety Threat,Physical Threat / Assault,Campus Security & Proctorial Board,chief.security@college.edu,1,true,true,1.0
+CAT-007,Whistleblower,Financial Fraud / Exam Leak,Vigilance Office,vigilance.officer@college.edu,5,true,true,0.90
+CAT-014,Roads,Potholes,Public Works,je.roads@college.edu,7,false,false,0.40
+CAT-015,Roads,Streetlight Failure,Electrical Maintenance,electric.maint@college.edu,3,false,false,0.45
+CAT-020,Water Supply,Pipe Leakage,Public Health Engineering,water.supply@college.edu,2,false,false,0.40
+CAT-021,Water Supply,Contaminated Water,Public Health Engineering,water.quality@college.edu,1,false,false,0.75
+CAT-030,Sanitation,Garbage Overflow,Sanitation & Waste Management,sanitation.head@college.edu,2,false,false,0.45
+CAT-040,Hostel,Mess / Food Quality,Hostel Administration,warden.mess@college.edu,4,false,false,0.55
+CAT-050,Academic,Transcript Delay,Academic Cell,academic.office@college.edu,5,false,false,0.30
+CAT-060,Electricity,Power Outage,Electrical Maintenance,power.control@college.edu,1,false,false,0.60

@@ -1,0 +1,103 @@
+%%{init: {
+  "theme":"base",
+  "themeVariables":{
+    "background":"transparent",
+    "fontFamily":"Arial",
+    "fontSize":"18px",
+    "lineColor":"#A1A1AA",
+    "primaryTextColor":"#FFFFFF"
+  },
+  "flowchart":{
+    "curve":"step",
+    "nodeSpacing":24,
+    "rankSpacing":27,
+    "padding":10,
+    "htmlLabels":true
+  }
+}}%%
+
+flowchart TB
+
+    CIT(["CITIZEN"]) --> APP
+
+    subgraph APPLICATIONS["APPLICATIONS"]
+        direction LR
+        APP["Citizen App"]
+        CMD["Command Center"]
+        DEPT["Department App"]
+        ADMIN["Admin Console"]
+    end
+
+    APP --> API
+    CMD --> API
+    DEPT --> API
+    ADMIN --> API
+
+    API["API Gateway"] --> AUTH["Authentication"]
+    AUTH --> ORCH["AI Orchestrator"]
+
+    ORCH --> INTAKE["Intake Agent"]
+    INTAKE --> DRAFT["Structured Draft"]
+    DRAFT --> REVIEW{"Citizen Review"}
+
+    REVIEW -->|Modify| DRAFT
+    REVIEW -->|Cancel| CANCEL(["Draft Cancelled"])
+    REVIEW -->|Confirm| POLICY["Policy Agent"]
+
+    POLICY --> PRIVACY["Privacy Gate"]
+    PRIVACY --> RAG["RAG Agent"]
+
+    RAG <--> MEMORY[("Case Memory")]
+    RAG --> DUP["Duplicate Agent"]
+    DUP --> SLA["SLA Agent"]
+    SLA --> ACTION["Action Agent"]
+
+    ACTION --> ROUTE["Department Routing"]
+    ROUTE --> TICKET["Ticket Created"]
+    TICKET --> TRACK["Live Tracking"]
+    TRACK --> NOTIFY["Status Notifications"]
+
+    NOTIFY --> CMD
+    NOTIFY --> DEPT
+    NOTIFY --> APP
+
+    TRACK --> RESOLUTION{"Resolution Review"}
+
+    RESOLUTION -->|Satisfied| CLOSED(["Ticket Closed"])
+    RESOLUTION -->|Not Satisfied| DISPUTE["Dispute Request"]
+
+    DISPUTE --> HUMAN["Human Review"]
+    HUMAN --> ROUTE
+
+    POLICY -.-> MASTER[("Policy Database")]
+    TICKET <--> DB[("Grievance Database")]
+    APP --> FILES[("Evidence Storage")]
+    ACTION --> MSG["SMS · WhatsApp · Email"]
+
+    AUTH -.-> SECURITY["Security & Audit"]
+    ORCH -.-> TRACE["Agent Monitoring"]
+    SLA -.-> MONITOR["SLA Monitoring"]
+
+    classDef user fill:#172554,stroke:#3B82F6,color:#FFFFFF,stroke-width:2px;
+    classDef app fill:#21153D,stroke:#8B5CF6,color:#FFFFFF,stroke-width:2px;
+    classDef backend fill:#123444,stroke:#06B6D4,color:#FFFFFF,stroke-width:2px;
+    classDef agent fill:#32134D,stroke:#A855F7,color:#FFFFFF,stroke-width:2px;
+    classDef process fill:#102F46,stroke:#0EA5E9,color:#FFFFFF,stroke-width:2px;
+    classDef decision fill:#44300C,stroke:#F59E0B,color:#FFFFFF,stroke-width:2px;
+    classDef data fill:#103A35,stroke:#14B8A6,color:#FFFFFF,stroke-width:2px;
+    classDef security fill:#431D36,stroke:#EC4899,color:#FFFFFF,stroke-width:2px;
+    classDef success fill:#123B29,stroke:#22C55E,color:#FFFFFF,stroke-width:2px;
+    classDef danger fill:#451A22,stroke:#EF4444,color:#FFFFFF,stroke-width:2px;
+
+    class CIT user;
+    class APP,CMD,DEPT,ADMIN app;
+    class API,AUTH,ORCH backend;
+    class INTAKE,POLICY,RAG,DUP,SLA,ACTION agent;
+    class DRAFT,PRIVACY,ROUTE,TICKET,TRACK,NOTIFY,HUMAN,DISPUTE process;
+    class REVIEW,RESOLUTION decision;
+    class MEMORY,MASTER,DB,FILES,MSG data;
+    class SECURITY,TRACE,MONITOR security;
+    class CLOSED success;
+    class CANCEL danger;
+
+    style APPLICATIONS fill:transparent,stroke:#8B5CF6,stroke-width:2px

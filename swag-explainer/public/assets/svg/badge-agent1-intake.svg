@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" fill="none">
+  <!-- Agent 1: Conversational Intake (Voice & Text) - Violet #7C3AED -->
+  <defs>
+    <linearGradient id="a1Grad" x1="0" y1="0" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+  </defs>
+  <!-- Outer Soft Light Card Ring -->
+  <rect x="4" y="4" width="72" height="72" rx="20" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="2" />
+  <!-- Core Icon Container -->
+  <rect x="14" y="14" width="52" height="52" rx="14" fill="url(#a1Grad)" />
+  <!-- Microphone + Soundwave Icon -->
+  <rect x="35" y="24" width="10" height="17" rx="5" stroke="#FFFFFF" stroke-width="2.5" />
+  <path d="M29 36 C29 42.075 33.925 47 40 47 C46.075 47 51 42.075 51 36" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" />
+  <line x1="40" y1="47" x2="40" y2="54" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" />
+  <line x1="34" y1="54" x2="46" y2="54" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" />
+  <!-- Soundwave accents -->
+  <path d="M23 32 L23 40 M57 32 L57 40" stroke="#DDD6FE" stroke-width="2.5" stroke-linecap="round" />
+  <!-- Agent Number Pill -->
+  <circle cx="64" cy="16" r="10" fill="#0F172A" stroke="#FFFFFF" stroke-width="2" />
+  <text x="64" y="19.5" font-family="'Plus Jakarta Sans', sans-serif" font-weight="800" font-size="11" fill="#FFFFFF" text-anchor="middle">1</text>
+</svg>

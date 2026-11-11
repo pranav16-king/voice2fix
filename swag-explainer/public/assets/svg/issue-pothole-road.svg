@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <!-- Clean Civic Issue: Pothole / Damaged Road (Public Works) -->
+  <defs>
+    <linearGradient id="roadGrad" x1="0" y1="0" x2="0" y2="100%">
+      <stop offset="0%" stop-color="#475569" />
+      <stop offset="100%" stop-color="#334155" />
+    </linearGradient>
+    <linearGradient id="craterGrad" x1="0" y1="0" x2="0" y2="100%">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+    <linearGradient id="potholePuddle" x1="0" y1="0" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#0284C7" stop-opacity="0.9" />
+    </linearGradient>
+  </defs>
+
+  <!-- Road Surface Base -->
+  <path d="M12 128 L34 52 L126 52 L148 128 Z" fill="url(#roadGrad)" stroke="#1E293B" stroke-width="2" />
+  
+  <!-- Dashed Yellow Center Line (Perspective) -->
+  <path d="M78 54 L78 66" stroke="#FBBF24" stroke-width="2.5" stroke-linecap="round" />
+  <path d="M77 76 L77 92" stroke="#FBBF24" stroke-width="3.5" stroke-linecap="round" />
+  <path d="M76 106 L76 126" stroke="#FBBF24" stroke-width="4.5" stroke-linecap="round" />
+
+  <!-- Asphalt Cracks branching out -->
+  <path d="M42 98 L56 102 L64 96 L74 100" stroke="#1E293B" stroke-width="2" stroke-linecap="round" />
+  <path d="M102 104 L92 98 L84 104" stroke="#1E293B" stroke-width="2" stroke-linecap="round" />
+  <path d="M52 112 L60 108 L68 114" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round" />
+
+  <!-- Deep Jagged Pothole Crater -->
+  <path d="M54 102 C 58 92, 70 88, 86 90 C 104 92, 114 100, 108 110 C 102 118, 88 122, 70 120 C 56 118, 50 110, 54 102 Z" fill="url(#craterGrad)" stroke="#0F172A" stroke-width="2.5" />
+  
+  <!-- Water Puddle inside Pothole -->
+  <path d="M60 105 C 64 98, 76 95, 88 97 C 98 99, 104 106, 99 112 C 94 117, 82 118, 72 116 C 64 114, 58 110, 60 105 Z" fill="url(#potholePuddle)" />
+
+  <!-- Warning Traffic Cone -->
+  <g transform="translate(108, 62)">
+    <!-- Base -->
+    <ellipse cx="14" cy="46" rx="12" ry="4.5" fill="#C2410C" />
+    <path d="M6 45 L11 14 L17 14 L22 45 Z" fill="#EA580C" />
+    <!-- White Reflective Stripes -->
+    <path d="M8.5 35 L10 26 L18 26 L19.5 35 Z" fill="#FFFFFF" />
+    <!-- Tip -->
+    <ellipse cx="14" cy="14" rx="3" ry="1.5" fill="#FB923C" />
+  </g>
+
+  <!-- Vector Civic Issue Badge -->
+  <g transform="translate(10, 10)">
+    <rect width="84" height="24" rx="12" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5" />
+    <!-- Vector warning triangle -->
+    <path d="M17 7 L23 17 H11 L17 7 Z" fill="#DC2626" />
+    <rect x="16.2" y="10.5" width="1.6" height="3.2" rx="0.8" fill="#FFFFFF" />
+    <circle cx="17" cy="15.2" r="0.9" fill="#FFFFFF" />
+    <text x="53" y="15.5" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-weight="800" font-size="9.5" fill="#B91C1C" text-anchor="middle" letter-spacing="0.4">POTHOLE</text>
+  </g>
+</svg>

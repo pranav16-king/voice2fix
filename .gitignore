@@ -1,0 +1,55 @@
+# Dependencies & Reference Clones
+node_modules/
+**/node_modules/
+_appshot_ref/
+
+# Python caches & virtual environments
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Remotion / Bundler / Build artifacts
+.remotion/
+**/.remotion/
+.webpack/
+**/.webpack/
+swag-explainer/build/
+swag-explainer/out/
+dist/
+build/
+
+# Rendered video & temporary media outputs
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.gif
+
+# Logs & diagnostics
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*.tmp
+*.bak
+.idea/
+.vscode/

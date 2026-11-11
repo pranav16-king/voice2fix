@@ -1,0 +1,167 @@
+[
+  {
+    "category_id": "CAT-001",
+    "category": "Harassment",
+    "subcategory": "Ragging",
+    "department": "Student Welfare & Anti-Ragging Cell",
+    "default_assignee": "proctor.ragging@college.edu",
+    "sla_days": 2,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 0.95
+  },
+  {
+    "category_id": "CAT-002",
+    "category": "Harassment",
+    "subcategory": "Sexual Harassment",
+    "department": "Internal Complaints Committee (ICC)",
+    "default_assignee": "icc.chairperson@college.edu",
+    "sla_days": 2,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 1.0
+  },
+  {
+    "category_id": "CAT-003",
+    "category": "Corruption",
+    "subcategory": "Bribery / Extortion",
+    "department": "Vigilance & Anti-Corruption Cell",
+    "default_assignee": "vigilance.officer@college.edu",
+    "sla_days": 3,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 0.90
+  },
+  {
+    "category_id": "CAT-004",
+    "category": "Discrimination",
+    "subcategory": "Caste Discrimination",
+    "department": "Equal Opportunity Cell",
+    "default_assignee": "eoc.liaison@college.edu",
+    "sla_days": 2,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 0.95
+  },
+  {
+    "category_id": "CAT-005",
+    "category": "Discrimination",
+    "subcategory": "Gender Discrimination",
+    "department": "Equal Opportunity Cell",
+    "default_assignee": "eoc.gender@college.edu",
+    "sla_days": 3,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 0.85
+  },
+  {
+    "category_id": "CAT-006",
+    "category": "Safety Threat",
+    "subcategory": "Physical Threat / Assault",
+    "department": "Campus Security & Proctorial Board",
+    "default_assignee": "chief.security@college.edu",
+    "sla_days": 1,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 1.0
+  },
+  {
+    "category_id": "CAT-007",
+    "category": "Whistleblower",
+    "subcategory": "Financial Fraud / Exam Leak",
+    "department": "Vigilance Office",
+    "default_assignee": "vigilance.officer@college.edu",
+    "sla_days": 5,
+    "sensitive": true,
+    "identity_hiding": true,
+    "severity_weight": 0.90
+  },
+  {
+    "category_id": "CAT-014",
+    "category": "Roads",
+    "subcategory": "Potholes",
+    "department": "Public Works",
+    "default_assignee": "je.roads@college.edu",
+    "sla_days": 7,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.40
+  },
+  {
+    "category_id": "CAT-015",
+    "category": "Roads",
+    "subcategory": "Streetlight Failure",
+    "department": "Electrical Maintenance",
+    "default_assignee": "electric.maint@college.edu",
+    "sla_days": 3,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.45
+  },
+  {
+    "category_id": "CAT-020",
+    "category": "Water Supply",
+    "subcategory": "Pipe Leakage",
+    "department": "Public Health Engineering",
+    "default_assignee": "water.supply@college.edu",
+    "sla_days": 2,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.40
+  },
+  {
+    "category_id": "CAT-021",
+    "category": "Water Supply",
+    "subcategory": "Contaminated Water",
+    "department": "Public Health Engineering",
+    "default_assignee": "water.quality@college.edu",
+    "sla_days": 1,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.75
+  },
+  {
+    "category_id": "CAT-030",
+    "category": "Sanitation",
+    "subcategory": "Garbage Overflow",
+    "department": "Sanitation & Waste Management",
+    "default_assignee": "sanitation.head@college.edu",
+    "sla_days": 2,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.45
+  },
+  {
+    "category_id": "CAT-040",
+    "category": "Hostel",
+    "subcategory": "Mess / Food Quality",
+    "department": "Hostel Administration",
+    "default_assignee": "warden.mess@college.edu",
+    "sla_days": 4,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.55
+  },
+  {
+    "category_id": "CAT-050",
+    "category": "Academic",
+    "subcategory": "Transcript Delay",
+    "department": "Academic Cell",
+    "default_assignee": "academic.office@college.edu",
+    "sla_days": 5,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.30
+  },
+  {
+    "category_id": "CAT-060",
+    "category": "Electricity",
+    "subcategory": "Power Outage",
+    "department": "Electrical Maintenance",
+    "default_assignee": "power.control@college.edu",
+    "sla_days": 1,
+    "sensitive": false,
+    "identity_hiding": false,
+    "severity_weight": 0.60
+  }
+]
