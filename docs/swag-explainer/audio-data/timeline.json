@@ -1,0 +1,5486 @@
+{
+  "meta": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+37%",
+    "fps": 30,
+    "totalFrames": 9896,
+    "totalDurationSeconds": 329.867,
+    "totalDurationFormatted": "5:29.87",
+    "bgmFile": "assets/audio/bgm-ambient.wav",
+    "bgmVolume": 0.14,
+    "sfx": {
+      "click": "assets/audio/sfx-click.wav",
+      "chime": "assets/audio/sfx-chime.wav",
+      "alert": "assets/audio/sfx-alert.wav",
+      "whoosh": "assets/audio/sfx-whoosh.wav"
+    }
+  },
+  "scenes": [
+    {
+      "id": "Scene01",
+      "title": "Problem Statement",
+      "startFrame": 0,
+      "endFrame": 1097,
+      "durationInFrames": 1097,
+      "durationInSeconds": 36.567,
+      "subSegments": [
+        "scene01"
+      ]
+    },
+    {
+      "id": "Scene02",
+      "title": "Paradigm Shift",
+      "startFrame": 1097,
+      "endFrame": 1630,
+      "durationInFrames": 533,
+      "durationInSeconds": 17.767,
+      "subSegments": [
+        "scene02"
+      ]
+    },
+    {
+      "id": "Scene03",
+      "title": "Introducing Voice2Fix",
+      "startFrame": 1630,
+      "endFrame": 2423,
+      "durationInFrames": 793,
+      "durationInSeconds": 26.433,
+      "subSegments": [
+        "scene03"
+      ]
+    },
+    {
+      "id": "Scene04",
+      "title": "Six Specialized AI Agents",
+      "startFrame": 2423,
+      "endFrame": 6116,
+      "durationInFrames": 3693,
+      "durationInSeconds": 123.1,
+      "subSegments": [
+        "scene04a",
+        "scene04b",
+        "scene04c",
+        "scene04d",
+        "scene04e",
+        "scene04f"
+      ]
+    },
+    {
+      "id": "Scene05",
+      "title": "Layered Architecture & Observability",
+      "startFrame": 6116,
+      "endFrame": 7134,
+      "durationInFrames": 1018,
+      "durationInSeconds": 33.933,
+      "subSegments": [
+        "scene05"
+      ]
+    },
+    {
+      "id": "Scene06",
+      "title": "Real Application Experience",
+      "startFrame": 7134,
+      "endFrame": 8041,
+      "durationInFrames": 907,
+      "durationInSeconds": 30.233,
+      "subSegments": [
+        "scene06a",
+        "scene06b"
+      ]
+    },
+    {
+      "id": "Scene07",
+      "title": "Responsible AI & Trust Safeguards",
+      "startFrame": 8041,
+      "endFrame": 8726,
+      "durationInFrames": 685,
+      "durationInSeconds": 22.833,
+      "subSegments": [
+        "scene07"
+      ]
+    },
+    {
+      "id": "Scene08",
+      "title": "Practical Impact & Outcomes",
+      "startFrame": 8726,
+      "endFrame": 9521,
+      "durationInFrames": 795,
+      "durationInSeconds": 26.5,
+      "subSegments": [
+        "scene08"
+      ]
+    },
+    {
+      "id": "Scene09",
+      "title": "Conclusion & Vision",
+      "startFrame": 9521,
+      "endFrame": 9896,
+      "durationInFrames": 375,
+      "durationInSeconds": 12.5,
+      "subSegments": [
+        "scene09"
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "id": "scene01",
+      "scene": "Scene 01",
+      "title": "Problem Statement",
+      "audioFile": "assets/audio/narration/scene01.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 35688,
+      "audioDurationSeconds": 35.688,
+      "audioDurationFrames": 1071,
+      "postPadFrames": 16,
+      "startFrame": 0,
+      "endFrame": 1097,
+      "durationInFrames": 1097,
+      "durationInSeconds": 36.567,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Every day, citizens face problems that directly affect their lives — damaged roads, water supply failures, sanitation issues, broken streetlights, and many other public service challenges.",
+          "startMs": 73,
+          "endMs": 8715,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 272,
+          "startFrame": 12,
+          "endFrame": 272,
+          "words": [
+            {
+              "text": "Every",
+              "startMs": 73,
+              "endMs": 237
+            },
+            {
+              "text": "day",
+              "startMs": 246,
+              "endMs": 501
+            },
+            {
+              "text": "citizens",
+              "startMs": 693,
+              "endMs": 1076
+            },
+            {
+              "text": "face",
+              "startMs": 1086,
+              "endMs": 1323
+            },
+            {
+              "text": "problems",
+              "startMs": 1332,
+              "endMs": 1724
+            },
+            {
+              "text": "that",
+              "startMs": 1734,
+              "endMs": 1844
+            },
+            {
+              "text": "directly",
+              "startMs": 1852,
+              "endMs": 2281
+            },
+            {
+              "text": "affect",
+              "startMs": 2290,
+              "endMs": 2573
+            },
+            {
+              "text": "their",
+              "startMs": 2582,
+              "endMs": 2692
+            },
+            {
+              "text": "lives",
+              "startMs": 2701,
+              "endMs": 3139
+            },
+            {
+              "text": "damaged",
+              "startMs": 3294,
+              "endMs": 3604
+            },
+            {
+              "text": "roads",
+              "startMs": 3613,
+              "endMs": 3969
+            },
+            {
+              "text": "water",
+              "startMs": 4151,
+              "endMs": 4370
+            },
+            {
+              "text": "supply",
+              "startMs": 4380,
+              "endMs": 4663
+            },
+            {
+              "text": "failures",
+              "startMs": 4672,
+              "endMs": 5165
+            },
+            {
+              "text": "sanitation",
+              "startMs": 5301,
+              "endMs": 5757
+            },
+            {
+              "text": "issues",
+              "startMs": 5766,
+              "endMs": 6094
+            },
+            {
+              "text": "broken",
+              "startMs": 6241,
+              "endMs": 6469
+            },
+            {
+              "text": "streetlights",
+              "startMs": 6478,
+              "endMs": 6971
+            },
+            {
+              "text": "and",
+              "startMs": 7153,
+              "endMs": 7253
+            },
+            {
+              "text": "many",
+              "startMs": 7263,
+              "endMs": 7509
+            },
+            {
+              "text": "other",
+              "startMs": 7518,
+              "endMs": 7646
+            },
+            {
+              "text": "public",
+              "startMs": 7655,
+              "endMs": 7892
+            },
+            {
+              "text": "service",
+              "startMs": 7901,
+              "endMs": 8129
+            },
+            {
+              "text": "challenges",
+              "startMs": 8139,
+              "endMs": 8595
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "Reporting a problem should be simple.",
+          "startMs": 8896,
+          "endMs": 10302,
+          "sceneStartFrame": 276,
+          "sceneEndFrame": 320,
+          "startFrame": 276,
+          "endFrame": 320,
+          "words": [
+            {
+              "text": "Reporting",
+              "startMs": 8896,
+              "endMs": 9170
+            },
+            {
+              "text": "a",
+              "startMs": 9179,
+              "endMs": 9215
+            },
+            {
+              "text": "problem",
+              "startMs": 9224,
+              "endMs": 9562
+            },
+            {
+              "text": "should",
+              "startMs": 9662,
+              "endMs": 9781
+            },
+            {
+              "text": "be",
+              "startMs": 9790,
+              "endMs": 9863
+            },
+            {
+              "text": "simple",
+              "startMs": 9872,
+              "endMs": 10182
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "But in many traditional grievance workflows, citizens still face rigid forms, confusing categories, language barriers, and limited visibility after submitting a complaint.",
+          "startMs": 10493,
+          "endMs": 18304,
+          "sceneStartFrame": 324,
+          "sceneEndFrame": 560,
+          "startFrame": 324,
+          "endFrame": 560,
+          "words": [
+            {
+              "text": "But",
+              "startMs": 10493,
+              "endMs": 10557
+            },
+            {
+              "text": "in",
+              "startMs": 10566,
+              "endMs": 10657
+            },
+            {
+              "text": "many",
+              "startMs": 10666,
+              "endMs": 10830
+            },
+            {
+              "text": "traditional",
+              "startMs": 10839,
+              "endMs": 11268
+            },
+            {
+              "text": "grievance",
+              "startMs": 11277,
+              "endMs": 11569
+            },
+            {
+              "text": "workflows",
+              "startMs": 11578,
+              "endMs": 12071
+            },
+            {
+              "text": "citizens",
+              "startMs": 12254,
+              "endMs": 12646
+            },
+            {
+              "text": "still",
+              "startMs": 12655,
+              "endMs": 12938
+            },
+            {
+              "text": "face",
+              "startMs": 12947,
+              "endMs": 13239
+            },
+            {
+              "text": "rigid",
+              "startMs": 13248,
+              "endMs": 13485
+            },
+            {
+              "text": "forms",
+              "startMs": 13495,
+              "endMs": 13933
+            },
+            {
+              "text": "confusing",
+              "startMs": 14115,
+              "endMs": 14562
+            },
+            {
+              "text": "categories",
+              "startMs": 14571,
+              "endMs": 15137
+            },
+            {
+              "text": "language",
+              "startMs": 15301,
+              "endMs": 15566
+            },
+            {
+              "text": "barriers",
+              "startMs": 15575,
+              "endMs": 16013
+            },
+            {
+              "text": "and",
+              "startMs": 16168,
+              "endMs": 16278
+            },
+            {
+              "text": "limited",
+              "startMs": 16286,
+              "endMs": 16541
+            },
+            {
+              "text": "visibility",
+              "startMs": 16551,
+              "endMs": 17098
+            },
+            {
+              "text": "after",
+              "startMs": 17208,
+              "endMs": 17390
+            },
+            {
+              "text": "submitting",
+              "startMs": 17400,
+              "endMs": 17738
+            },
+            {
+              "text": "a",
+              "startMs": 17746,
+              "endMs": 17782
+            },
+            {
+              "text": "complaint",
+              "startMs": 17792,
+              "endMs": 18184
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "For officers, complaints arrive through disconnected channels.",
+          "startMs": 18513,
+          "endMs": 21160,
+          "sceneStartFrame": 565,
+          "sceneEndFrame": 645,
+          "startFrame": 565,
+          "endFrame": 645,
+          "words": [
+            {
+              "text": "For",
+              "startMs": 18513,
+              "endMs": 18613
+            },
+            {
+              "text": "officers",
+              "startMs": 18622,
+              "endMs": 19115
+            },
+            {
+              "text": "complaints",
+              "startMs": 19279,
+              "endMs": 19617
+            },
+            {
+              "text": "arrive",
+              "startMs": 19626,
+              "endMs": 20000
+            },
+            {
+              "text": "through",
+              "startMs": 20055,
+              "endMs": 20192
+            },
+            {
+              "text": "disconnected",
+              "startMs": 20201,
+              "endMs": 20639
+            },
+            {
+              "text": "channels",
+              "startMs": 20648,
+              "endMs": 21040
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "Similar reports are handled separately.",
+          "startMs": 21350,
+          "endMs": 22830,
+          "sceneStartFrame": 650,
+          "sceneEndFrame": 695,
+          "startFrame": 650,
+          "endFrame": 695,
+          "words": [
+            {
+              "text": "Similar",
+              "startMs": 21350,
+              "endMs": 21615
+            },
+            {
+              "text": "reports",
+              "startMs": 21624,
+              "endMs": 21934
+            },
+            {
+              "text": "are",
+              "startMs": 21943,
+              "endMs": 22007
+            },
+            {
+              "text": "handled",
+              "startMs": 22016,
+              "endMs": 22290
+            },
+            {
+              "text": "separately",
+              "startMs": 22299,
+              "endMs": 22710
+            }
+          ]
+        },
+        {
+          "index": 5,
+          "text": "Assignments require manual coordination.",
+          "startMs": 23011,
+          "endMs": 24773,
+          "sceneStartFrame": 700,
+          "sceneEndFrame": 754,
+          "startFrame": 700,
+          "endFrame": 754,
+          "words": [
+            {
+              "text": "Assignments",
+              "startMs": 23011,
+              "endMs": 23385
+            },
+            {
+              "text": "require",
+              "startMs": 23394,
+              "endMs": 23722
+            },
+            {
+              "text": "manual",
+              "startMs": 23732,
+              "endMs": 24133
+            },
+            {
+              "text": "coordination",
+              "startMs": 24142,
+              "endMs": 24653
+            }
+          ]
+        },
+        {
+          "index": 6,
+          "text": "And delays may become visible only after deadlines have already passed.",
+          "startMs": 24954,
+          "endMs": 27875,
+          "sceneStartFrame": 758,
+          "sceneEndFrame": 847,
+          "startFrame": 758,
+          "endFrame": 847,
+          "words": [
+            {
+              "text": "And",
+              "startMs": 24954,
+              "endMs": 25000
+            },
+            {
+              "text": "delays",
+              "startMs": 25009,
+              "endMs": 25337
+            },
+            {
+              "text": "may",
+              "startMs": 25347,
+              "endMs": 25447
+            },
+            {
+              "text": "become",
+              "startMs": 25456,
+              "endMs": 25721
+            },
+            {
+              "text": "visible",
+              "startMs": 25730,
+              "endMs": 26104
+            },
+            {
+              "text": "only",
+              "startMs": 26159,
+              "endMs": 26414
+            },
+            {
+              "text": "after",
+              "startMs": 26423,
+              "endMs": 26633
+            },
+            {
+              "text": "deadlines",
+              "startMs": 26642,
+              "endMs": 26998
+            },
+            {
+              "text": "have",
+              "startMs": 27007,
+              "endMs": 27098
+            },
+            {
+              "text": "already",
+              "startMs": 27108,
+              "endMs": 27354
+            },
+            {
+              "text": "passed",
+              "startMs": 27363,
+              "endMs": 27755
+            }
+          ]
+        },
+        {
+          "index": 7,
+          "text": "The problem is not simply receiving complaints.",
+          "startMs": 28066,
+          "endMs": 30029,
+          "sceneStartFrame": 851,
+          "sceneEndFrame": 911,
+          "startFrame": 851,
+          "endFrame": 911,
+          "words": [
+            {
+              "text": "The",
+              "startMs": 28066,
+              "endMs": 28102
+            },
+            {
+              "text": "problem",
+              "startMs": 28111,
+              "endMs": 28421
+            },
+            {
+              "text": "is",
+              "startMs": 28531,
+              "endMs": 28604
+            },
+            {
+              "text": "not",
+              "startMs": 28613,
+              "endMs": 28814
+            },
+            {
+              "text": "simply",
+              "startMs": 28823,
+              "endMs": 29088
+            },
+            {
+              "text": "receiving",
+              "startMs": 29097,
+              "endMs": 29398
+            },
+            {
+              "text": "complaints",
+              "startMs": 29407,
+              "endMs": 29909
+            }
+          ]
+        },
+        {
+          "index": 8,
+          "text": "It is ensuring that every complaint reaches the right person, receives the right attention, and reaches a verifiable resolution.",
+          "startMs": 30210,
+          "endMs": 35570,
+          "sceneStartFrame": 916,
+          "sceneEndFrame": 1078,
+          "startFrame": 916,
+          "endFrame": 1078,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 30210,
+              "endMs": 30274
+            },
+            {
+              "text": "is",
+              "startMs": 30283,
+              "endMs": 30365
+            },
+            {
+              "text": "ensuring",
+              "startMs": 30374,
+              "endMs": 30757
+            },
+            {
+              "text": "that",
+              "startMs": 30766,
+              "endMs": 30885
+            },
+            {
+              "text": "every",
+              "startMs": 30967,
+              "endMs": 31177
+            },
+            {
+              "text": "complaint",
+              "startMs": 31186,
+              "endMs": 31578
+            },
+            {
+              "text": "reaches",
+              "startMs": 31588,
+              "endMs": 31843
+            },
+            {
+              "text": "the",
+              "startMs": 31852,
+              "endMs": 31916
+            },
+            {
+              "text": "right",
+              "startMs": 31925,
+              "endMs": 32117
+            },
+            {
+              "text": "person",
+              "startMs": 32126,
+              "endMs": 32473
+            },
+            {
+              "text": "receives",
+              "startMs": 32737,
+              "endMs": 33029
+            },
+            {
+              "text": "the",
+              "startMs": 33038,
+              "endMs": 33102
+            },
+            {
+              "text": "right",
+              "startMs": 33111,
+              "endMs": 33284
+            },
+            {
+              "text": "attention",
+              "startMs": 33294,
+              "endMs": 33677
+            },
+            {
+              "text": "and",
+              "startMs": 33969,
+              "endMs": 34051
+            },
+            {
+              "text": "reaches",
+              "startMs": 34060,
+              "endMs": 34325
+            },
+            {
+              "text": "a",
+              "startMs": 34334,
+              "endMs": 34389
+            },
+            {
+              "text": "verifiable",
+              "startMs": 34398,
+              "endMs": 34955
+            },
+            {
+              "text": "resolution",
+              "startMs": 34964,
+              "endMs": 35420
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene02",
+      "scene": "Scene 02",
+      "title": "Paradigm Shift",
+      "audioFile": "assets/audio/narration/scene02.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 16896,
+      "audioDurationSeconds": 16.896,
+      "audioDurationFrames": 507,
+      "postPadFrames": 16,
+      "startFrame": 1097,
+      "endFrame": 1630,
+      "durationInFrames": 533,
+      "durationInSeconds": 17.767,
+      "captions": [
+        {
+          "index": 0,
+          "text": "These challenges often come from fragmented processes: information is difficult to structure, institutional knowledge is not reused effectively, repeated complaints are not coordinated, and operational delays are not anticipated.",
+          "startMs": 82,
+          "endMs": 10238,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 318,
+          "startFrame": 1109,
+          "endFrame": 1415,
+          "words": [
+            {
+              "text": "These",
+              "startMs": 82,
+              "endMs": 237
+            },
+            {
+              "text": "challenges",
+              "startMs": 246,
+              "endMs": 675
+            },
+            {
+              "text": "often",
+              "startMs": 684,
+              "endMs": 985
+            },
+            {
+              "text": "come",
+              "startMs": 995,
+              "endMs": 1196
+            },
+            {
+              "text": "from",
+              "startMs": 1204,
+              "endMs": 1332
+            },
+            {
+              "text": "fragmented",
+              "startMs": 1341,
+              "endMs": 1806
+            },
+            {
+              "text": "processes",
+              "startMs": 1816,
+              "endMs": 2345
+            },
+            {
+              "text": "information",
+              "startMs": 2637,
+              "endMs": 3102
+            },
+            {
+              "text": "is",
+              "startMs": 3111,
+              "endMs": 3230
+            },
+            {
+              "text": "difficult",
+              "startMs": 3239,
+              "endMs": 3586
+            },
+            {
+              "text": "to",
+              "startMs": 3595,
+              "endMs": 3650
+            },
+            {
+              "text": "structure",
+              "startMs": 3659,
+              "endMs": 4070
+            },
+            {
+              "text": "institutional",
+              "startMs": 4361,
+              "endMs": 4863
+            },
+            {
+              "text": "knowledge",
+              "startMs": 4872,
+              "endMs": 5127
+            },
+            {
+              "text": "is",
+              "startMs": 5137,
+              "endMs": 5219
+            },
+            {
+              "text": "not",
+              "startMs": 5228,
+              "endMs": 5493
+            },
+            {
+              "text": "reused",
+              "startMs": 5502,
+              "endMs": 5830
+            },
+            {
+              "text": "effectively",
+              "startMs": 5839,
+              "endMs": 6359
+            },
+            {
+              "text": "repeated",
+              "startMs": 6651,
+              "endMs": 6943
+            },
+            {
+              "text": "complaints",
+              "startMs": 6953,
+              "endMs": 7327
+            },
+            {
+              "text": "are",
+              "startMs": 7336,
+              "endMs": 7436
+            },
+            {
+              "text": "not",
+              "startMs": 7445,
+              "endMs": 7655
+            },
+            {
+              "text": "coordinated",
+              "startMs": 7664,
+              "endMs": 8157
+            },
+            {
+              "text": "and",
+              "startMs": 8422,
+              "endMs": 8486
+            },
+            {
+              "text": "operational",
+              "startMs": 8495,
+              "endMs": 8951
+            },
+            {
+              "text": "delays",
+              "startMs": 8960,
+              "endMs": 9270
+            },
+            {
+              "text": "are",
+              "startMs": 9279,
+              "endMs": 9361
+            },
+            {
+              "text": "not",
+              "startMs": 9370,
+              "endMs": 9580
+            },
+            {
+              "text": "anticipated",
+              "startMs": 9589,
+              "endMs": 10118
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "A better system must connect citizens, evidence, policies, officers, departments, and accountability into one continuous workflow.",
+          "startMs": 10420,
+          "endMs": 16756,
+          "sceneStartFrame": 322,
+          "sceneEndFrame": 513,
+          "startFrame": 1419,
+          "endFrame": 1610,
+          "words": [
+            {
+              "text": "A",
+              "startMs": 10420,
+              "endMs": 10466
+            },
+            {
+              "text": "better",
+              "startMs": 10474,
+              "endMs": 10656
+            },
+            {
+              "text": "system",
+              "startMs": 10666,
+              "endMs": 10976
+            },
+            {
+              "text": "must",
+              "startMs": 10985,
+              "endMs": 11195
+            },
+            {
+              "text": "connect",
+              "startMs": 11204,
+              "endMs": 11496
+            },
+            {
+              "text": "citizens",
+              "startMs": 11505,
+              "endMs": 12025
+            },
+            {
+              "text": "evidence",
+              "startMs": 12153,
+              "endMs": 12591
+            },
+            {
+              "text": "policies",
+              "startMs": 12710,
+              "endMs": 13285
+            },
+            {
+              "text": "officers",
+              "startMs": 13403,
+              "endMs": 13950
+            },
+            {
+              "text": "departments",
+              "startMs": 14024,
+              "endMs": 14553
+            },
+            {
+              "text": "and",
+              "startMs": 14708,
+              "endMs": 14799
+            },
+            {
+              "text": "accountability",
+              "startMs": 14808,
+              "endMs": 15419
+            },
+            {
+              "text": "into",
+              "startMs": 15429,
+              "endMs": 15584
+            },
+            {
+              "text": "one",
+              "startMs": 15593,
+              "endMs": 15794
+            },
+            {
+              "text": "continuous",
+              "startMs": 15803,
+              "endMs": 16204
+            },
+            {
+              "text": "workflow",
+              "startMs": 16214,
+              "endMs": 16606
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene03",
+      "scene": "Scene 03",
+      "title": "Introducing Voice2Fix",
+      "audioFile": "assets/audio/narration/scene03.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 25536,
+      "audioDurationSeconds": 25.536,
+      "audioDurationFrames": 767,
+      "postPadFrames": 16,
+      "startFrame": 1630,
+      "endFrame": 2423,
+      "durationInFrames": 793,
+      "durationInSeconds": 26.433,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Introducing Voice2Fix — in your language, on your phone — an agentic AI grievance redressal system designed to transform a traditional submit-and-wait portal into an intelligent, proactive, and accountable ecosystem.",
+          "startMs": 73,
+          "endMs": 10540,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 327,
+          "startFrame": 1642,
+          "endFrame": 1957,
+          "words": [
+            {
+              "text": "Introducing",
+              "startMs": 73,
+              "endMs": 547
+            },
+            {
+              "text": "Voice2Fix",
+              "startMs": 557,
+              "endMs": 1479
+            },
+            {
+              "text": "in",
+              "startMs": 1651,
+              "endMs": 1742
+            },
+            {
+              "text": "your",
+              "startMs": 1752,
+              "endMs": 1843
+            },
+            {
+              "text": "language",
+              "startMs": 1852,
+              "endMs": 2281
+            },
+            {
+              "text": "on",
+              "startMs": 2418,
+              "endMs": 2509
+            },
+            {
+              "text": "your",
+              "startMs": 2518,
+              "endMs": 2628
+            },
+            {
+              "text": "phone",
+              "startMs": 2637,
+              "endMs": 2920
+            },
+            {
+              "text": "an",
+              "startMs": 3193,
+              "endMs": 3275
+            },
+            {
+              "text": "agentic",
+              "startMs": 3285,
+              "endMs": 3696
+            },
+            {
+              "text": "AI",
+              "startMs": 3768,
+              "endMs": 4069
+            },
+            {
+              "text": "grievance",
+              "startMs": 4078,
+              "endMs": 4479
+            },
+            {
+              "text": "redressal",
+              "startMs": 4489,
+              "endMs": 4954
+            },
+            {
+              "text": "system",
+              "startMs": 4964,
+              "endMs": 5292
+            },
+            {
+              "text": "designed",
+              "startMs": 5365,
+              "endMs": 5693
+            },
+            {
+              "text": "to",
+              "startMs": 5703,
+              "endMs": 5749
+            },
+            {
+              "text": "transform",
+              "startMs": 5757,
+              "endMs": 6241
+            },
+            {
+              "text": "a",
+              "startMs": 6296,
+              "endMs": 6323
+            },
+            {
+              "text": "traditional",
+              "startMs": 6332,
+              "endMs": 6752
+            },
+            {
+              "text": "submit-and-wait",
+              "startMs": 6761,
+              "endMs": 7464
+            },
+            {
+              "text": "portal",
+              "startMs": 7473,
+              "endMs": 7783
+            },
+            {
+              "text": "into",
+              "startMs": 7892,
+              "endMs": 8047
+            },
+            {
+              "text": "an",
+              "startMs": 8057,
+              "endMs": 8112
+            },
+            {
+              "text": "intelligent",
+              "startMs": 8120,
+              "endMs": 8594
+            },
+            {
+              "text": "proactive",
+              "startMs": 8768,
+              "endMs": 9252
+            },
+            {
+              "text": "and",
+              "startMs": 9462,
+              "endMs": 9517
+            },
+            {
+              "text": "accountable",
+              "startMs": 9526,
+              "endMs": 9900
+            },
+            {
+              "text": "ecosystem",
+              "startMs": 9909,
+              "endMs": 10420
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "Voice2Fix connects two interfaces: a Citizen Mobile Application and an Officer Command Center.",
+          "startMs": 10721,
+          "endMs": 15221,
+          "sceneStartFrame": 331,
+          "sceneEndFrame": 467,
+          "startFrame": 1961,
+          "endFrame": 2097,
+          "words": [
+            {
+              "text": "Voice2Fix",
+              "startMs": 10721,
+              "endMs": 11405
+            },
+            {
+              "text": "connects",
+              "startMs": 11414,
+              "endMs": 11770
+            },
+            {
+              "text": "two",
+              "startMs": 11779,
+              "endMs": 12007
+            },
+            {
+              "text": "interfaces",
+              "startMs": 12053,
+              "endMs": 12573
+            },
+            {
+              "text": "a",
+              "startMs": 12774,
+              "endMs": 12801
+            },
+            {
+              "text": "Citizen",
+              "startMs": 12810,
+              "endMs": 13157
+            },
+            {
+              "text": "Mobile",
+              "startMs": 13166,
+              "endMs": 13421
+            },
+            {
+              "text": "Application",
+              "startMs": 13431,
+              "endMs": 13933
+            },
+            {
+              "text": "and",
+              "startMs": 14069,
+              "endMs": 14133
+            },
+            {
+              "text": "an",
+              "startMs": 14142,
+              "endMs": 14215
+            },
+            {
+              "text": "Officer",
+              "startMs": 14224,
+              "endMs": 14543
+            },
+            {
+              "text": "Command",
+              "startMs": 14553,
+              "endMs": 14808
+            },
+            {
+              "text": "Center",
+              "startMs": 14818,
+              "endMs": 15101
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "Behind them, six specialized AI agents cooperate through a secure backend to understand complaints, retrieve evidence, identify related incidents, enforce policy, anticipate delays, and execute approved actions.",
+          "startMs": 15411,
+          "endMs": 25406,
+          "sceneStartFrame": 472,
+          "sceneEndFrame": 773,
+          "startFrame": 2102,
+          "endFrame": 2403,
+          "words": [
+            {
+              "text": "Behind",
+              "startMs": 15411,
+              "endMs": 15657
+            },
+            {
+              "text": "them",
+              "startMs": 15666,
+              "endMs": 15812
+            },
+            {
+              "text": "six",
+              "startMs": 16013,
+              "endMs": 16232
+            },
+            {
+              "text": "specialized",
+              "startMs": 16241,
+              "endMs": 16761
+            },
+            {
+              "text": "AI",
+              "startMs": 16816,
+              "endMs": 17090
+            },
+            {
+              "text": "agents",
+              "startMs": 17099,
+              "endMs": 17373
+            },
+            {
+              "text": "cooperate",
+              "startMs": 17381,
+              "endMs": 17828
+            },
+            {
+              "text": "through",
+              "startMs": 17838,
+              "endMs": 17993
+            },
+            {
+              "text": "a",
+              "startMs": 18002,
+              "endMs": 18038
+            },
+            {
+              "text": "secure",
+              "startMs": 18047,
+              "endMs": 18394
+            },
+            {
+              "text": "backend",
+              "startMs": 18403,
+              "endMs": 18777
+            },
+            {
+              "text": "to",
+              "startMs": 18814,
+              "endMs": 18896
+            },
+            {
+              "text": "understand",
+              "startMs": 18905,
+              "endMs": 19334
+            },
+            {
+              "text": "complaints",
+              "startMs": 19343,
+              "endMs": 19808
+            },
+            {
+              "text": "retrieve",
+              "startMs": 20009,
+              "endMs": 20328
+            },
+            {
+              "text": "evidence",
+              "startMs": 20383,
+              "endMs": 20739
+            },
+            {
+              "text": "identify",
+              "startMs": 20903,
+              "endMs": 21323
+            },
+            {
+              "text": "related",
+              "startMs": 21332,
+              "endMs": 21624
+            },
+            {
+              "text": "incidents",
+              "startMs": 21633,
+              "endMs": 22098
+            },
+            {
+              "text": "enforce",
+              "startMs": 22281,
+              "endMs": 22546
+            },
+            {
+              "text": "policy",
+              "startMs": 22555,
+              "endMs": 22984
+            },
+            {
+              "text": "anticipate",
+              "startMs": 23166,
+              "endMs": 23586
+            },
+            {
+              "text": "delays",
+              "startMs": 23595,
+              "endMs": 23960
+            },
+            {
+              "text": "and",
+              "startMs": 24097,
+              "endMs": 24234
+            },
+            {
+              "text": "execute",
+              "startMs": 24243,
+              "endMs": 24581
+            },
+            {
+              "text": "approved",
+              "startMs": 24589,
+              "endMs": 24826
+            },
+            {
+              "text": "actions",
+              "startMs": 24836,
+              "endMs": 25256
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene04a",
+      "scene": "Scene 04A",
+      "title": "Agent 1 — Conversational Intake",
+      "audioFile": "assets/audio/narration/scene04a.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 19488,
+      "audioDurationSeconds": 19.488,
+      "audioDurationFrames": 585,
+      "postPadFrames": 14,
+      "startFrame": 2423,
+      "endFrame": 3032,
+      "durationInFrames": 609,
+      "durationInSeconds": 20.3,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Agent One, Conversational Intake, transforms natural voice or text into a structured grievance.",
+          "startMs": 73,
+          "endMs": 4928,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 158,
+          "startFrame": 2435,
+          "endFrame": 2581,
+          "words": [
+            {
+              "text": "Agent",
+              "startMs": 73,
+              "endMs": 319
+            },
+            {
+              "text": "One",
+              "startMs": 328,
+              "endMs": 574
+            },
+            {
+              "text": "Conversational",
+              "startMs": 785,
+              "endMs": 1351
+            },
+            {
+              "text": "Intake",
+              "startMs": 1360,
+              "endMs": 1707
+            },
+            {
+              "text": "transforms",
+              "startMs": 1861,
+              "endMs": 2372
+            },
+            {
+              "text": "natural",
+              "startMs": 2381,
+              "endMs": 2773
+            },
+            {
+              "text": "voice",
+              "startMs": 2783,
+              "endMs": 3111
+            },
+            {
+              "text": "or",
+              "startMs": 3120,
+              "endMs": 3220
+            },
+            {
+              "text": "text",
+              "startMs": 3230,
+              "endMs": 3613
+            },
+            {
+              "text": "into",
+              "startMs": 3686,
+              "endMs": 3868
+            },
+            {
+              "text": "a",
+              "startMs": 3878,
+              "endMs": 3933
+            },
+            {
+              "text": "structured",
+              "startMs": 3942,
+              "endMs": 4334
+            },
+            {
+              "text": "grievance",
+              "startMs": 4343,
+              "endMs": 4808
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "It supports Marathi, Hindi, English, and mixed-language input.",
+          "startMs": 5110,
+          "endMs": 8049,
+          "sceneStartFrame": 163,
+          "sceneEndFrame": 252,
+          "startFrame": 2586,
+          "endFrame": 2675,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 5110,
+              "endMs": 5174
+            },
+            {
+              "text": "supports",
+              "startMs": 5182,
+              "endMs": 5492
+            },
+            {
+              "text": "Marathi",
+              "startMs": 5502,
+              "endMs": 5885
+            },
+            {
+              "text": "Hindi",
+              "startMs": 6095,
+              "endMs": 6387
+            },
+            {
+              "text": "English",
+              "startMs": 6597,
+              "endMs": 7017
+            },
+            {
+              "text": "and",
+              "startMs": 7135,
+              "endMs": 7217
+            },
+            {
+              "text": "mixed-language",
+              "startMs": 7226,
+              "endMs": 7618
+            },
+            {
+              "text": "input",
+              "startMs": 7628,
+              "endMs": 7929
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "It identifies missing information, proposes a category using the Category Master, and prepares an editable draft.",
+          "startMs": 8230,
+          "endMs": 13268,
+          "sceneStartFrame": 256,
+          "sceneEndFrame": 409,
+          "startFrame": 2679,
+          "endFrame": 2832,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 8230,
+              "endMs": 8285
+            },
+            {
+              "text": "identifies",
+              "startMs": 8294,
+              "endMs": 8759
+            },
+            {
+              "text": "missing",
+              "startMs": 8768,
+              "endMs": 9033
+            },
+            {
+              "text": "information",
+              "startMs": 9042,
+              "endMs": 9526
+            },
+            {
+              "text": "proposes",
+              "startMs": 9708,
+              "endMs": 10091
+            },
+            {
+              "text": "a",
+              "startMs": 10100,
+              "endMs": 10146
+            },
+            {
+              "text": "category",
+              "startMs": 10155,
+              "endMs": 10611
+            },
+            {
+              "text": "using",
+              "startMs": 10620,
+              "endMs": 10857
+            },
+            {
+              "text": "the",
+              "startMs": 10867,
+              "endMs": 10922
+            },
+            {
+              "text": "Category",
+              "startMs": 10931,
+              "endMs": 11342
+            },
+            {
+              "text": "Master",
+              "startMs": 11350,
+              "endMs": 11724
+            },
+            {
+              "text": "and",
+              "startMs": 11934,
+              "endMs": 11970
+            },
+            {
+              "text": "prepares",
+              "startMs": 11980,
+              "endMs": 12318
+            },
+            {
+              "text": "an",
+              "startMs": 12327,
+              "endMs": 12418
+            },
+            {
+              "text": "editable",
+              "startMs": 12473,
+              "endMs": 12765
+            },
+            {
+              "text": "draft",
+              "startMs": 12774,
+              "endMs": 13148
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "Most importantly, a draft is never submitted automatically.",
+          "startMs": 13449,
+          "endMs": 15914,
+          "sceneStartFrame": 413,
+          "sceneEndFrame": 488,
+          "startFrame": 2836,
+          "endFrame": 2911,
+          "words": [
+            {
+              "text": "Most",
+              "startMs": 13449,
+              "endMs": 13595
+            },
+            {
+              "text": "importantly",
+              "startMs": 13604,
+              "endMs": 14060
+            },
+            {
+              "text": "a",
+              "startMs": 14224,
+              "endMs": 14260
+            },
+            {
+              "text": "draft",
+              "startMs": 14270,
+              "endMs": 14571
+            },
+            {
+              "text": "is",
+              "startMs": 14580,
+              "endMs": 14653
+            },
+            {
+              "text": "never",
+              "startMs": 14662,
+              "endMs": 14917
+            },
+            {
+              "text": "submitted",
+              "startMs": 14927,
+              "endMs": 15265
+            },
+            {
+              "text": "automatically",
+              "startMs": 15274,
+              "endMs": 15794
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "The citizen must review and explicitly confirm it before a ticket is created.",
+          "startMs": 16104,
+          "endMs": 19347,
+          "sceneStartFrame": 493,
+          "sceneEndFrame": 591,
+          "startFrame": 2916,
+          "endFrame": 3014,
+          "words": [
+            {
+              "text": "The",
+              "startMs": 16104,
+              "endMs": 16159
+            },
+            {
+              "text": "citizen",
+              "startMs": 16168,
+              "endMs": 16533
+            },
+            {
+              "text": "must",
+              "startMs": 16542,
+              "endMs": 16743
+            },
+            {
+              "text": "review",
+              "startMs": 16752,
+              "endMs": 17144
+            },
+            {
+              "text": "and",
+              "startMs": 17153,
+              "endMs": 17253
+            },
+            {
+              "text": "explicitly",
+              "startMs": 17263,
+              "endMs": 17774
+            },
+            {
+              "text": "confirm",
+              "startMs": 17783,
+              "endMs": 18130
+            },
+            {
+              "text": "it",
+              "startMs": 18139,
+              "endMs": 18203
+            },
+            {
+              "text": "before",
+              "startMs": 18212,
+              "endMs": 18431
+            },
+            {
+              "text": "a",
+              "startMs": 18440,
+              "endMs": 18467
+            },
+            {
+              "text": "ticket",
+              "startMs": 18476,
+              "endMs": 18731
+            },
+            {
+              "text": "is",
+              "startMs": 18741,
+              "endMs": 18805
+            },
+            {
+              "text": "created",
+              "startMs": 18814,
+              "endMs": 19197
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene04b",
+      "scene": "Scene 04B",
+      "title": "Agent 3 — Case Memory",
+      "audioFile": "assets/audio/narration/scene04b.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 20064,
+      "audioDurationSeconds": 20.064,
+      "audioDurationFrames": 602,
+      "postPadFrames": 14,
+      "startFrame": 3032,
+      "endFrame": 3658,
+      "durationInFrames": 626,
+      "durationInSeconds": 20.867,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Agent Three, Case Memory, retrieves similar historical and resolved grievances.",
+          "startMs": 73,
+          "endMs": 4043,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 132,
+          "startFrame": 3044,
+          "endFrame": 3164,
+          "words": [
+            {
+              "text": "Agent",
+              "startMs": 73,
+              "endMs": 301
+            },
+            {
+              "text": "Three",
+              "startMs": 310,
+              "endMs": 629
+            },
+            {
+              "text": "Case",
+              "startMs": 821,
+              "endMs": 1031
+            },
+            {
+              "text": "Memory",
+              "startMs": 1040,
+              "endMs": 1405
+            },
+            {
+              "text": "retrieves",
+              "startMs": 1661,
+              "endMs": 1989
+            },
+            {
+              "text": "similar",
+              "startMs": 1998,
+              "endMs": 2336
+            },
+            {
+              "text": "historical",
+              "startMs": 2345,
+              "endMs": 2856
+            },
+            {
+              "text": "and",
+              "startMs": 2984,
+              "endMs": 3039
+            },
+            {
+              "text": "resolved",
+              "startMs": 3047,
+              "endMs": 3403
+            },
+            {
+              "text": "grievances",
+              "startMs": 3412,
+              "endMs": 3923
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "It uses multilingual embeddings, vector search, and reranking to produce a relevant evidence pack.",
+          "startMs": 4224,
+          "endMs": 8760,
+          "sceneStartFrame": 136,
+          "sceneEndFrame": 273,
+          "startFrame": 3168,
+          "endFrame": 3305,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 4224,
+              "endMs": 4315
+            },
+            {
+              "text": "uses",
+              "startMs": 4325,
+              "endMs": 4580
+            },
+            {
+              "text": "multilingual",
+              "startMs": 4589,
+              "endMs": 5182
+            },
+            {
+              "text": "embeddings",
+              "startMs": 5192,
+              "endMs": 5703
+            },
+            {
+              "text": "vector",
+              "startMs": 5821,
+              "endMs": 6086
+            },
+            {
+              "text": "search",
+              "startMs": 6095,
+              "endMs": 6405
+            },
+            {
+              "text": "and",
+              "startMs": 6569,
+              "endMs": 6688
+            },
+            {
+              "text": "reranking",
+              "startMs": 6697,
+              "endMs": 7108
+            },
+            {
+              "text": "to",
+              "startMs": 7117,
+              "endMs": 7181
+            },
+            {
+              "text": "produce",
+              "startMs": 7190,
+              "endMs": 7509
+            },
+            {
+              "text": "a",
+              "startMs": 7573,
+              "endMs": 7628
+            },
+            {
+              "text": "relevant",
+              "startMs": 7637,
+              "endMs": 8011
+            },
+            {
+              "text": "evidence",
+              "startMs": 8047,
+              "endMs": 8312
+            },
+            {
+              "text": "pack",
+              "startMs": 8321,
+              "endMs": 8640
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "Officers and policy decisions can use previous outcomes, resolution durations, and supporting cases.",
+          "startMs": 8942,
+          "endMs": 13523,
+          "sceneStartFrame": 278,
+          "sceneEndFrame": 416,
+          "startFrame": 3310,
+          "endFrame": 3448,
+          "words": [
+            {
+              "text": "Officers",
+              "startMs": 8942,
+              "endMs": 9353
+            },
+            {
+              "text": "and",
+              "startMs": 9361,
+              "endMs": 9425
+            },
+            {
+              "text": "policy",
+              "startMs": 9434,
+              "endMs": 9817
+            },
+            {
+              "text": "decisions",
+              "startMs": 9827,
+              "endMs": 10192
+            },
+            {
+              "text": "can",
+              "startMs": 10201,
+              "endMs": 10320
+            },
+            {
+              "text": "use",
+              "startMs": 10328,
+              "endMs": 10456
+            },
+            {
+              "text": "previous",
+              "startMs": 10465,
+              "endMs": 10839
+            },
+            {
+              "text": "outcomes",
+              "startMs": 10849,
+              "endMs": 11269
+            },
+            {
+              "text": "resolution",
+              "startMs": 11460,
+              "endMs": 11898
+            },
+            {
+              "text": "durations",
+              "startMs": 11907,
+              "endMs": 12409
+            },
+            {
+              "text": "and",
+              "startMs": 12573,
+              "endMs": 12655
+            },
+            {
+              "text": "supporting",
+              "startMs": 12664,
+              "endMs": 12992
+            },
+            {
+              "text": "cases",
+              "startMs": 13002,
+              "endMs": 13403
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "Retrieved evidence supports decisions; it does not independently determine them.",
+          "startMs": 13704,
+          "endMs": 17000,
+          "sceneStartFrame": 421,
+          "sceneEndFrame": 520,
+          "startFrame": 3453,
+          "endFrame": 3552,
+          "words": [
+            {
+              "text": "Retrieved",
+              "startMs": 13704,
+              "endMs": 14096
+            },
+            {
+              "text": "evidence",
+              "startMs": 14197,
+              "endMs": 14480
+            },
+            {
+              "text": "supports",
+              "startMs": 14489,
+              "endMs": 14817
+            },
+            {
+              "text": "decisions",
+              "startMs": 14827,
+              "endMs": 15283
+            },
+            {
+              "text": "it",
+              "startMs": 15557,
+              "endMs": 15593
+            },
+            {
+              "text": "does",
+              "startMs": 15602,
+              "endMs": 15702
+            },
+            {
+              "text": "not",
+              "startMs": 15712,
+              "endMs": 15876
+            },
+            {
+              "text": "independently",
+              "startMs": 15885,
+              "endMs": 16396
+            },
+            {
+              "text": "determine",
+              "startMs": 16405,
+              "endMs": 16743
+            },
+            {
+              "text": "them",
+              "startMs": 16752,
+              "endMs": 16880
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "Personally identifiable information is scrubbed before embedding.",
+          "startMs": 17190,
+          "endMs": 19940,
+          "sceneStartFrame": 525,
+          "sceneEndFrame": 609,
+          "startFrame": 3557,
+          "endFrame": 3641,
+          "words": [
+            {
+              "text": "Personally",
+              "startMs": 17190,
+              "endMs": 17582
+            },
+            {
+              "text": "identifiable",
+              "startMs": 17591,
+              "endMs": 18138
+            },
+            {
+              "text": "information",
+              "startMs": 18148,
+              "endMs": 18632
+            },
+            {
+              "text": "is",
+              "startMs": 18695,
+              "endMs": 18777
+            },
+            {
+              "text": "scrubbed",
+              "startMs": 18786,
+              "endMs": 19105
+            },
+            {
+              "text": "before",
+              "startMs": 19115,
+              "endMs": 19453
+            },
+            {
+              "text": "embedding",
+              "startMs": 19462,
+              "endMs": 19790
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene04c",
+      "scene": "Scene 04C",
+      "title": "Agent 4 — Duplicate Detection",
+      "audioFile": "assets/audio/narration/scene04c.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 21720,
+      "audioDurationSeconds": 21.72,
+      "audioDurationFrames": 652,
+      "postPadFrames": 14,
+      "startFrame": 3658,
+      "endFrame": 4334,
+      "durationInFrames": 676,
+      "durationInSeconds": 22.533,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Agent Four detects potentially related grievances using semantic, geographic, temporal, category, and image signals.",
+          "startMs": 73,
+          "endMs": 5759,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 183,
+          "startFrame": 3670,
+          "endFrame": 3841,
+          "words": [
+            {
+              "text": "Agent",
+              "startMs": 73,
+              "endMs": 310
+            },
+            {
+              "text": "Four",
+              "startMs": 319,
+              "endMs": 501
+            },
+            {
+              "text": "detects",
+              "startMs": 511,
+              "endMs": 839
+            },
+            {
+              "text": "potentially",
+              "startMs": 849,
+              "endMs": 1314
+            },
+            {
+              "text": "related",
+              "startMs": 1323,
+              "endMs": 1633
+            },
+            {
+              "text": "grievances",
+              "startMs": 1642,
+              "endMs": 2098
+            },
+            {
+              "text": "using",
+              "startMs": 2108,
+              "endMs": 2354
+            },
+            {
+              "text": "semantic",
+              "startMs": 2363,
+              "endMs": 2847
+            },
+            {
+              "text": "geographic",
+              "startMs": 3029,
+              "endMs": 3540
+            },
+            {
+              "text": "temporal",
+              "startMs": 3732,
+              "endMs": 4079
+            },
+            {
+              "text": "category",
+              "startMs": 4252,
+              "endMs": 4717
+            },
+            {
+              "text": "and",
+              "startMs": 4872,
+              "endMs": 4972
+            },
+            {
+              "text": "image",
+              "startMs": 5018,
+              "endMs": 5200
+            },
+            {
+              "text": "signals",
+              "startMs": 5210,
+              "endMs": 5639
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "It links qualifying complaints into a common incident so the responsible department can coordinate a single work order.",
+          "startMs": 5940,
+          "endMs": 11042,
+          "sceneStartFrame": 188,
+          "sceneEndFrame": 342,
+          "startFrame": 3846,
+          "endFrame": 4000,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 5940,
+              "endMs": 6068
+            },
+            {
+              "text": "links",
+              "startMs": 6077,
+              "endMs": 6269
+            },
+            {
+              "text": "qualifying",
+              "startMs": 6277,
+              "endMs": 6797
+            },
+            {
+              "text": "complaints",
+              "startMs": 6807,
+              "endMs": 7227
+            },
+            {
+              "text": "into",
+              "startMs": 7272,
+              "endMs": 7482
+            },
+            {
+              "text": "a",
+              "startMs": 7491,
+              "endMs": 7537
+            },
+            {
+              "text": "common",
+              "startMs": 7546,
+              "endMs": 7856
+            },
+            {
+              "text": "incident",
+              "startMs": 7865,
+              "endMs": 8203
+            },
+            {
+              "text": "so",
+              "startMs": 8358,
+              "endMs": 8486
+            },
+            {
+              "text": "the",
+              "startMs": 8495,
+              "endMs": 8559
+            },
+            {
+              "text": "responsible",
+              "startMs": 8568,
+              "endMs": 8988
+            },
+            {
+              "text": "department",
+              "startMs": 8996,
+              "endMs": 9388
+            },
+            {
+              "text": "can",
+              "startMs": 9526,
+              "endMs": 9626
+            },
+            {
+              "text": "coordinate",
+              "startMs": 9635,
+              "endMs": 10064
+            },
+            {
+              "text": "a",
+              "startMs": 10128,
+              "endMs": 10155
+            },
+            {
+              "text": "single",
+              "startMs": 10164,
+              "endMs": 10456
+            },
+            {
+              "text": "work",
+              "startMs": 10465,
+              "endMs": 10647
+            },
+            {
+              "text": "order",
+              "startMs": 10657,
+              "endMs": 10922
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "But grouping never means deleting or merging citizen tickets.",
+          "startMs": 11232,
+          "endMs": 13724,
+          "sceneStartFrame": 346,
+          "sceneEndFrame": 422,
+          "startFrame": 4004,
+          "endFrame": 4080,
+          "words": [
+            {
+              "text": "But",
+              "startMs": 11232,
+              "endMs": 11305
+            },
+            {
+              "text": "grouping",
+              "startMs": 11314,
+              "endMs": 11652
+            },
+            {
+              "text": "never",
+              "startMs": 11661,
+              "endMs": 11853
+            },
+            {
+              "text": "means",
+              "startMs": 11861,
+              "endMs": 12053
+            },
+            {
+              "text": "deleting",
+              "startMs": 12062,
+              "endMs": 12473
+            },
+            {
+              "text": "or",
+              "startMs": 12555,
+              "endMs": 12628
+            },
+            {
+              "text": "merging",
+              "startMs": 12637,
+              "endMs": 12947
+            },
+            {
+              "text": "citizen",
+              "startMs": 12956,
+              "endMs": 13211
+            },
+            {
+              "text": "tickets",
+              "startMs": 13221,
+              "endMs": 13604
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "Every citizen retains an individual reference number, status timeline, and notifications.",
+          "startMs": 13905,
+          "endMs": 17812,
+          "sceneStartFrame": 427,
+          "sceneEndFrame": 545,
+          "startFrame": 4085,
+          "endFrame": 4203,
+          "words": [
+            {
+              "text": "Every",
+              "startMs": 13905,
+              "endMs": 14097
+            },
+            {
+              "text": "citizen",
+              "startMs": 14106,
+              "endMs": 14444
+            },
+            {
+              "text": "retains",
+              "startMs": 14453,
+              "endMs": 14827
+            },
+            {
+              "text": "an",
+              "startMs": 14836,
+              "endMs": 14918
+            },
+            {
+              "text": "individual",
+              "startMs": 14964,
+              "endMs": 15448
+            },
+            {
+              "text": "reference",
+              "startMs": 15456,
+              "endMs": 15730
+            },
+            {
+              "text": "number",
+              "startMs": 15739,
+              "endMs": 15967
+            },
+            {
+              "text": "status",
+              "startMs": 16150,
+              "endMs": 16415
+            },
+            {
+              "text": "timeline",
+              "startMs": 16423,
+              "endMs": 16815
+            },
+            {
+              "text": "and",
+              "startMs": 16971,
+              "endMs": 17026
+            },
+            {
+              "text": "notifications",
+              "startMs": 17035,
+              "endMs": 17692
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "If confidence is insufficient, the system sends a suggestion for human review.",
+          "startMs": 17993,
+          "endMs": 21592,
+          "sceneStartFrame": 549,
+          "sceneEndFrame": 658,
+          "startFrame": 4207,
+          "endFrame": 4316,
+          "words": [
+            {
+              "text": "If",
+              "startMs": 17993,
+              "endMs": 18084
+            },
+            {
+              "text": "confidence",
+              "startMs": 18093,
+              "endMs": 18586
+            },
+            {
+              "text": "is",
+              "startMs": 18668,
+              "endMs": 18750
+            },
+            {
+              "text": "insufficient",
+              "startMs": 18759,
+              "endMs": 19261
+            },
+            {
+              "text": "the",
+              "startMs": 19489,
+              "endMs": 19553
+            },
+            {
+              "text": "system",
+              "startMs": 19562,
+              "endMs": 19918
+            },
+            {
+              "text": "sends",
+              "startMs": 19973,
+              "endMs": 20210
+            },
+            {
+              "text": "a",
+              "startMs": 20219,
+              "endMs": 20265
+            },
+            {
+              "text": "suggestion",
+              "startMs": 20274,
+              "endMs": 20767
+            },
+            {
+              "text": "for",
+              "startMs": 20776,
+              "endMs": 20904
+            },
+            {
+              "text": "human",
+              "startMs": 20912,
+              "endMs": 21149
+            },
+            {
+              "text": "review",
+              "startMs": 21159,
+              "endMs": 21442
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene04d",
+      "scene": "Scene 04D",
+      "title": "Agent 2 — Policy Gatekeeper",
+      "audioFile": "assets/audio/narration/scene04d.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 21672,
+      "audioDurationSeconds": 21.672,
+      "audioDurationFrames": 651,
+      "postPadFrames": 14,
+      "startFrame": 4334,
+      "endFrame": 5009,
+      "durationInFrames": 675,
+      "durationInSeconds": 22.5,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Agent Two is the policy gatekeeper.",
+          "startMs": 73,
+          "endMs": 1707,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 62,
+          "startFrame": 4346,
+          "endFrame": 4396,
+          "words": [
+            {
+              "text": "Agent",
+              "startMs": 73,
+              "endMs": 292
+            },
+            {
+              "text": "Two",
+              "startMs": 301,
+              "endMs": 575
+            },
+            {
+              "text": "is",
+              "startMs": 657,
+              "endMs": 748
+            },
+            {
+              "text": "the",
+              "startMs": 757,
+              "endMs": 812
+            },
+            {
+              "text": "policy",
+              "startMs": 821,
+              "endMs": 1131
+            },
+            {
+              "text": "gatekeeper",
+              "startMs": 1140,
+              "endMs": 1587
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "It checks the Category Master, sensitivity flags, identity-hiding requirements, confidence, retrieved evidence, and configured rules.",
+          "startMs": 1898,
+          "endMs": 8159,
+          "sceneStartFrame": 66,
+          "sceneEndFrame": 255,
+          "startFrame": 4400,
+          "endFrame": 4589,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 1898,
+              "endMs": 1962
+            },
+            {
+              "text": "checks",
+              "startMs": 1971,
+              "endMs": 2181
+            },
+            {
+              "text": "the",
+              "startMs": 2190,
+              "endMs": 2263
+            },
+            {
+              "text": "Category",
+              "startMs": 2272,
+              "endMs": 2683
+            },
+            {
+              "text": "Master",
+              "startMs": 2692,
+              "endMs": 3112
+            },
+            {
+              "text": "sensitivity",
+              "startMs": 3257,
+              "endMs": 3795
+            },
+            {
+              "text": "flags",
+              "startMs": 3805,
+              "endMs": 4252
+            },
+            {
+              "text": "identity-hiding",
+              "startMs": 4380,
+              "endMs": 4955
+            },
+            {
+              "text": "requirements",
+              "startMs": 4964,
+              "endMs": 5539
+            },
+            {
+              "text": "confidence",
+              "startMs": 5712,
+              "endMs": 6186
+            },
+            {
+              "text": "retrieved",
+              "startMs": 6332,
+              "endMs": 6660
+            },
+            {
+              "text": "evidence",
+              "startMs": 6670,
+              "endMs": 7044
+            },
+            {
+              "text": "and",
+              "startMs": 7199,
+              "endMs": 7281
+            },
+            {
+              "text": "configured",
+              "startMs": 7290,
+              "endMs": 7691
+            },
+            {
+              "text": "rules",
+              "startMs": 7701,
+              "endMs": 8039
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "Routine, high-confidence cases may be routed automatically.",
+          "startMs": 8339,
+          "endMs": 11069,
+          "sceneStartFrame": 260,
+          "sceneEndFrame": 343,
+          "startFrame": 4594,
+          "endFrame": 4677,
+          "words": [
+            {
+              "text": "Routine",
+              "startMs": 8339,
+              "endMs": 8667
+            },
+            {
+              "text": "high-confidence",
+              "startMs": 8942,
+              "endMs": 9389
+            },
+            {
+              "text": "cases",
+              "startMs": 9398,
+              "endMs": 9708
+            },
+            {
+              "text": "may",
+              "startMs": 9717,
+              "endMs": 9918
+            },
+            {
+              "text": "be",
+              "startMs": 9927,
+              "endMs": 10046
+            },
+            {
+              "text": "routed",
+              "startMs": 10055,
+              "endMs": 10383
+            },
+            {
+              "text": "automatically",
+              "startMs": 10392,
+              "endMs": 10949
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "A strictly qualified routine case may receive an AI-generated resolution proposal.",
+          "startMs": 11250,
+          "endMs": 15175,
+          "sceneStartFrame": 347,
+          "sceneEndFrame": 466,
+          "startFrame": 4681,
+          "endFrame": 4800,
+          "words": [
+            {
+              "text": "A",
+              "startMs": 11250,
+              "endMs": 11296
+            },
+            {
+              "text": "strictly",
+              "startMs": 11305,
+              "endMs": 11633
+            },
+            {
+              "text": "qualified",
+              "startMs": 11642,
+              "endMs": 12098
+            },
+            {
+              "text": "routine",
+              "startMs": 12108,
+              "endMs": 12409
+            },
+            {
+              "text": "case",
+              "startMs": 12418,
+              "endMs": 12701
+            },
+            {
+              "text": "may",
+              "startMs": 12856,
+              "endMs": 12975
+            },
+            {
+              "text": "receive",
+              "startMs": 12984,
+              "endMs": 13285
+            },
+            {
+              "text": "an",
+              "startMs": 13294,
+              "endMs": 13385
+            },
+            {
+              "text": "AI-generated",
+              "startMs": 13467,
+              "endMs": 14133
+            },
+            {
+              "text": "resolution",
+              "startMs": 14142,
+              "endMs": 14607
+            },
+            {
+              "text": "proposal",
+              "startMs": 14617,
+              "endMs": 15055
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "Unmapped, uncertain, sensitive, or identity-hiding cases are directed to human review.",
+          "startMs": 15356,
+          "endMs": 19427,
+          "sceneStartFrame": 470,
+          "sceneEndFrame": 593,
+          "startFrame": 4804,
+          "endFrame": 4927,
+          "words": [
+            {
+              "text": "Unmapped",
+              "startMs": 15356,
+              "endMs": 15785
+            },
+            {
+              "text": "uncertain",
+              "startMs": 15940,
+              "endMs": 16405
+            },
+            {
+              "text": "sensitive",
+              "startMs": 16560,
+              "endMs": 16998
+            },
+            {
+              "text": "or",
+              "startMs": 17135,
+              "endMs": 17254
+            },
+            {
+              "text": "identity-hiding",
+              "startMs": 17263,
+              "endMs": 17810
+            },
+            {
+              "text": "cases",
+              "startMs": 17819,
+              "endMs": 18138
+            },
+            {
+              "text": "are",
+              "startMs": 18148,
+              "endMs": 18285
+            },
+            {
+              "text": "directed",
+              "startMs": 18294,
+              "endMs": 18677
+            },
+            {
+              "text": "to",
+              "startMs": 18686,
+              "endMs": 18750
+            },
+            {
+              "text": "human",
+              "startMs": 18759,
+              "endMs": 19014
+            },
+            {
+              "text": "review",
+              "startMs": 19024,
+              "endMs": 19307
+            }
+          ]
+        },
+        {
+          "index": 5,
+          "text": "Sensitive cases can never be closed by AI.",
+          "startMs": 19617,
+          "endMs": 21546,
+          "sceneStartFrame": 598,
+          "sceneEndFrame": 657,
+          "startFrame": 4932,
+          "endFrame": 4991,
+          "words": [
+            {
+              "text": "Sensitive",
+              "startMs": 19617,
+              "endMs": 19918
+            },
+            {
+              "text": "cases",
+              "startMs": 19927,
+              "endMs": 20237
+            },
+            {
+              "text": "can",
+              "startMs": 20246,
+              "endMs": 20374
+            },
+            {
+              "text": "never",
+              "startMs": 20383,
+              "endMs": 20556
+            },
+            {
+              "text": "be",
+              "startMs": 20566,
+              "endMs": 20648
+            },
+            {
+              "text": "closed",
+              "startMs": 20657,
+              "endMs": 20931
+            },
+            {
+              "text": "by",
+              "startMs": 20940,
+              "endMs": 21068
+            },
+            {
+              "text": "AI",
+              "startMs": 21077,
+              "endMs": 21396
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene04e",
+      "scene": "Scene 04E",
+      "title": "Agent 6 — Real-World Action",
+      "audioFile": "assets/audio/narration/scene04e.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 18048,
+      "audioDurationSeconds": 18.048,
+      "audioDurationFrames": 542,
+      "postPadFrames": 14,
+      "startFrame": 5009,
+      "endFrame": 5575,
+      "durationInFrames": 566,
+      "durationInSeconds": 18.867,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Agent Six converts approved decisions into controlled backend actions.",
+          "startMs": 73,
+          "endMs": 3295,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 109,
+          "startFrame": 5021,
+          "endFrame": 5118,
+          "words": [
+            {
+              "text": "Agent",
+              "startMs": 73,
+              "endMs": 328
+            },
+            {
+              "text": "Six",
+              "startMs": 338,
+              "endMs": 621
+            },
+            {
+              "text": "converts",
+              "startMs": 630,
+              "endMs": 949
+            },
+            {
+              "text": "approved",
+              "startMs": 958,
+              "endMs": 1259
+            },
+            {
+              "text": "decisions",
+              "startMs": 1268,
+              "endMs": 1742
+            },
+            {
+              "text": "into",
+              "startMs": 1852,
+              "endMs": 1998
+            },
+            {
+              "text": "controlled",
+              "startMs": 2007,
+              "endMs": 2408
+            },
+            {
+              "text": "backend",
+              "startMs": 2418,
+              "endMs": 2719
+            },
+            {
+              "text": "actions",
+              "startMs": 2728,
+              "endMs": 3175
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "Through a secure Tool Gateway, it updates ticket status, assigns departments and officers, creates work orders, dispatches signed webhooks, and sends notifications.",
+          "startMs": 3522,
+          "endMs": 11133,
+          "sceneStartFrame": 115,
+          "sceneEndFrame": 344,
+          "startFrame": 5124,
+          "endFrame": 5353,
+          "words": [
+            {
+              "text": "Through",
+              "startMs": 3522,
+              "endMs": 3613
+            },
+            {
+              "text": "a",
+              "startMs": 3622,
+              "endMs": 3658
+            },
+            {
+              "text": "secure",
+              "startMs": 3668,
+              "endMs": 4015
+            },
+            {
+              "text": "Tool",
+              "startMs": 4024,
+              "endMs": 4234
+            },
+            {
+              "text": "Gateway",
+              "startMs": 4243,
+              "endMs": 4654
+            },
+            {
+              "text": "it",
+              "startMs": 4827,
+              "endMs": 4909
+            },
+            {
+              "text": "updates",
+              "startMs": 4918,
+              "endMs": 5310
+            },
+            {
+              "text": "ticket",
+              "startMs": 5319,
+              "endMs": 5556
+            },
+            {
+              "text": "status",
+              "startMs": 5566,
+              "endMs": 6004
+            },
+            {
+              "text": "assigns",
+              "startMs": 6150,
+              "endMs": 6424
+            },
+            {
+              "text": "departments",
+              "startMs": 6432,
+              "endMs": 6897
+            },
+            {
+              "text": "and",
+              "startMs": 6907,
+              "endMs": 6980
+            },
+            {
+              "text": "officers",
+              "startMs": 6989,
+              "endMs": 7482
+            },
+            {
+              "text": "creates",
+              "startMs": 7664,
+              "endMs": 7947
+            },
+            {
+              "text": "work",
+              "startMs": 7956,
+              "endMs": 8166
+            },
+            {
+              "text": "orders",
+              "startMs": 8239,
+              "endMs": 8595
+            },
+            {
+              "text": "dispatches",
+              "startMs": 8759,
+              "endMs": 9188
+            },
+            {
+              "text": "signed",
+              "startMs": 9197,
+              "endMs": 9407
+            },
+            {
+              "text": "webhooks",
+              "startMs": 9416,
+              "endMs": 9836
+            },
+            {
+              "text": "and",
+              "startMs": 10009,
+              "endMs": 10073
+            },
+            {
+              "text": "sends",
+              "startMs": 10082,
+              "endMs": 10328
+            },
+            {
+              "text": "notifications",
+              "startMs": 10338,
+              "endMs": 11013
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "High-risk actions require human approval.",
+          "startMs": 11323,
+          "endMs": 12976,
+          "sceneStartFrame": 349,
+          "sceneEndFrame": 400,
+          "startFrame": 5358,
+          "endFrame": 5409,
+          "words": [
+            {
+              "text": "High-risk",
+              "startMs": 11323,
+              "endMs": 11624
+            },
+            {
+              "text": "actions",
+              "startMs": 11633,
+              "endMs": 11916
+            },
+            {
+              "text": "require",
+              "startMs": 11925,
+              "endMs": 12244
+            },
+            {
+              "text": "human",
+              "startMs": 12254,
+              "endMs": 12491
+            },
+            {
+              "text": "approval",
+              "startMs": 12500,
+              "endMs": 12856
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "Retries, deduplication, audit logging, and failure handling help ensure that actions remain traceable.",
+          "startMs": 13157,
+          "endMs": 17914,
+          "sceneStartFrame": 404,
+          "sceneEndFrame": 548,
+          "startFrame": 5413,
+          "endFrame": 5557,
+          "words": [
+            {
+              "text": "Retries",
+              "startMs": 13157,
+              "endMs": 13741
+            },
+            {
+              "text": "deduplication",
+              "startMs": 13878,
+              "endMs": 14508
+            },
+            {
+              "text": "audit",
+              "startMs": 14772,
+              "endMs": 14973
+            },
+            {
+              "text": "logging",
+              "startMs": 14982,
+              "endMs": 15292
+            },
+            {
+              "text": "and",
+              "startMs": 15520,
+              "endMs": 15566
+            },
+            {
+              "text": "failure",
+              "startMs": 15575,
+              "endMs": 15885
+            },
+            {
+              "text": "handling",
+              "startMs": 15894,
+              "endMs": 16186
+            },
+            {
+              "text": "help",
+              "startMs": 16195,
+              "endMs": 16359
+            },
+            {
+              "text": "ensure",
+              "startMs": 16369,
+              "endMs": 16634
+            },
+            {
+              "text": "that",
+              "startMs": 16642,
+              "endMs": 16761
+            },
+            {
+              "text": "actions",
+              "startMs": 16770,
+              "endMs": 17098
+            },
+            {
+              "text": "remain",
+              "startMs": 17108,
+              "endMs": 17354
+            },
+            {
+              "text": "traceable",
+              "startMs": 17363,
+              "endMs": 17764
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene04f",
+      "scene": "Scene 04F",
+      "title": "Agent 5 — Predictive SLA",
+      "audioFile": "assets/audio/narration/scene04f.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 17136,
+      "audioDurationSeconds": 17.136,
+      "audioDurationFrames": 515,
+      "postPadFrames": 16,
+      "startFrame": 5575,
+      "endFrame": 6116,
+      "durationInFrames": 541,
+      "durationInSeconds": 18.033,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Agent Five continuously monitors open grievances.",
+          "startMs": 73,
+          "endMs": 2547,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 87,
+          "startFrame": 5587,
+          "endFrame": 5662,
+          "words": [
+            {
+              "text": "Agent",
+              "startMs": 73,
+              "endMs": 310
+            },
+            {
+              "text": "Five",
+              "startMs": 319,
+              "endMs": 611
+            },
+            {
+              "text": "continuously",
+              "startMs": 620,
+              "endMs": 1140
+            },
+            {
+              "text": "monitors",
+              "startMs": 1150,
+              "endMs": 1624
+            },
+            {
+              "text": "open",
+              "startMs": 1724,
+              "endMs": 1906
+            },
+            {
+              "text": "grievances",
+              "startMs": 1916,
+              "endMs": 2427
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "It uses historical resolution patterns, category-level SLA baselines, ticket age, workload, assignment delays, and recurrence signals to estimate breach risk.",
+          "startMs": 2728,
+          "endMs": 10548,
+          "sceneStartFrame": 91,
+          "sceneEndFrame": 327,
+          "startFrame": 5666,
+          "endFrame": 5902,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 2728,
+              "endMs": 2801
+            },
+            {
+              "text": "uses",
+              "startMs": 2810,
+              "endMs": 3047
+            },
+            {
+              "text": "historical",
+              "startMs": 3057,
+              "endMs": 3595
+            },
+            {
+              "text": "resolution",
+              "startMs": 3604,
+              "endMs": 4042
+            },
+            {
+              "text": "patterns",
+              "startMs": 4051,
+              "endMs": 4480
+            },
+            {
+              "text": "category-level",
+              "startMs": 4626,
+              "endMs": 5256
+            },
+            {
+              "text": "S-L-A",
+              "startMs": 5265,
+              "endMs": 5575
+            },
+            {
+              "text": "baselines",
+              "startMs": 5584,
+              "endMs": 6141
+            },
+            {
+              "text": "ticket",
+              "startMs": 6286,
+              "endMs": 6505
+            },
+            {
+              "text": "age",
+              "startMs": 6515,
+              "endMs": 6789
+            },
+            {
+              "text": "workload",
+              "startMs": 6989,
+              "endMs": 7400
+            },
+            {
+              "text": "assignment",
+              "startMs": 7582,
+              "endMs": 7901
+            },
+            {
+              "text": "delays",
+              "startMs": 7911,
+              "endMs": 8267
+            },
+            {
+              "text": "and",
+              "startMs": 8394,
+              "endMs": 8485
+            },
+            {
+              "text": "recurrence",
+              "startMs": 8495,
+              "endMs": 8851
+            },
+            {
+              "text": "signals",
+              "startMs": 8860,
+              "endMs": 9243
+            },
+            {
+              "text": "to",
+              "startMs": 9389,
+              "endMs": 9471
+            },
+            {
+              "text": "estimate",
+              "startMs": 9480,
+              "endMs": 9863
+            },
+            {
+              "text": "breach",
+              "startMs": 9872,
+              "endMs": 10091
+            },
+            {
+              "text": "risk",
+              "startMs": 10100,
+              "endMs": 10428
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "It alerts officers and supervisors before deadlines are missed, helping teams act proactively rather than discovering delays only after a breach.",
+          "startMs": 10730,
+          "endMs": 17012,
+          "sceneStartFrame": 331,
+          "sceneEndFrame": 521,
+          "startFrame": 5906,
+          "endFrame": 6096,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 10730,
+              "endMs": 10785
+            },
+            {
+              "text": "alerts",
+              "startMs": 10794,
+              "endMs": 11040
+            },
+            {
+              "text": "officers",
+              "startMs": 11086,
+              "endMs": 11551
+            },
+            {
+              "text": "and",
+              "startMs": 11560,
+              "endMs": 11624
+            },
+            {
+              "text": "supervisors",
+              "startMs": 11633,
+              "endMs": 12208
+            },
+            {
+              "text": "before",
+              "startMs": 12217,
+              "endMs": 12500
+            },
+            {
+              "text": "deadlines",
+              "startMs": 12509,
+              "endMs": 12892
+            },
+            {
+              "text": "are",
+              "startMs": 12901,
+              "endMs": 12956
+            },
+            {
+              "text": "missed",
+              "startMs": 12965,
+              "endMs": 13330
+            },
+            {
+              "text": "helping",
+              "startMs": 13540,
+              "endMs": 13741
+            },
+            {
+              "text": "teams",
+              "startMs": 13750,
+              "endMs": 14005
+            },
+            {
+              "text": "act",
+              "startMs": 14015,
+              "endMs": 14179
+            },
+            {
+              "text": "proactively",
+              "startMs": 14188,
+              "endMs": 14699
+            },
+            {
+              "text": "rather",
+              "startMs": 14708,
+              "endMs": 14963
+            },
+            {
+              "text": "than",
+              "startMs": 14973,
+              "endMs": 15055
+            },
+            {
+              "text": "discovering",
+              "startMs": 15064,
+              "endMs": 15502
+            },
+            {
+              "text": "delays",
+              "startMs": 15511,
+              "endMs": 15922
+            },
+            {
+              "text": "only",
+              "startMs": 15995,
+              "endMs": 16232
+            },
+            {
+              "text": "after",
+              "startMs": 16241,
+              "endMs": 16469
+            },
+            {
+              "text": "a",
+              "startMs": 16478,
+              "endMs": 16505
+            },
+            {
+              "text": "breach",
+              "startMs": 16515,
+              "endMs": 16862
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene05",
+      "scene": "Scene 05",
+      "title": "Layered Architecture",
+      "audioFile": "assets/audio/narration/scene05.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 33048,
+      "audioDurationSeconds": 33.048,
+      "audioDurationFrames": 992,
+      "postPadFrames": 16,
+      "startFrame": 6116,
+      "endFrame": 7134,
+      "durationInFrames": 1018,
+      "durationInSeconds": 33.933,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Voice2Fix is built around a layered architecture.",
+          "startMs": 73,
+          "endMs": 2410,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 83,
+          "startFrame": 6128,
+          "endFrame": 6199,
+          "words": [
+            {
+              "text": "Voice2Fix",
+              "startMs": 73,
+              "endMs": 739
+            },
+            {
+              "text": "is",
+              "startMs": 830,
+              "endMs": 930
+            },
+            {
+              "text": "built",
+              "startMs": 940,
+              "endMs": 1132
+            },
+            {
+              "text": "around",
+              "startMs": 1140,
+              "endMs": 1450
+            },
+            {
+              "text": "a",
+              "startMs": 1460,
+              "endMs": 1496
+            },
+            {
+              "text": "layered",
+              "startMs": 1505,
+              "endMs": 1760
+            },
+            {
+              "text": "architecture",
+              "startMs": 1770,
+              "endMs": 2290
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "The two applications communicate with a FastAPI backend secured by authentication and role-based access control.",
+          "startMs": 2600,
+          "endMs": 7529,
+          "sceneStartFrame": 88,
+          "sceneEndFrame": 236,
+          "startFrame": 6204,
+          "endFrame": 6352,
+          "words": [
+            {
+              "text": "The",
+              "startMs": 2600,
+              "endMs": 2646
+            },
+            {
+              "text": "two",
+              "startMs": 2655,
+              "endMs": 2801
+            },
+            {
+              "text": "applications",
+              "startMs": 2810,
+              "endMs": 3330
+            },
+            {
+              "text": "communicate",
+              "startMs": 3339,
+              "endMs": 3777
+            },
+            {
+              "text": "with",
+              "startMs": 3786,
+              "endMs": 3886
+            },
+            {
+              "text": "a",
+              "startMs": 3896,
+              "endMs": 3932
+            },
+            {
+              "text": "FastAPI",
+              "startMs": 3942,
+              "endMs": 4626
+            },
+            {
+              "text": "backend",
+              "startMs": 4635,
+              "endMs": 4991
+            },
+            {
+              "text": "secured",
+              "startMs": 5000,
+              "endMs": 5356
+            },
+            {
+              "text": "by",
+              "startMs": 5365,
+              "endMs": 5484
+            },
+            {
+              "text": "authentication",
+              "startMs": 5493,
+              "endMs": 6113
+            },
+            {
+              "text": "and",
+              "startMs": 6186,
+              "endMs": 6296
+            },
+            {
+              "text": "role-based",
+              "startMs": 6305,
+              "endMs": 6752
+            },
+            {
+              "text": "access",
+              "startMs": 6761,
+              "endMs": 7062
+            },
+            {
+              "text": "control",
+              "startMs": 7071,
+              "endMs": 7409
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "Specialized agents interact with the backend through controlled API contracts rather than directly modifying the database.",
+          "startMs": 7710,
+          "endMs": 13104,
+          "sceneStartFrame": 241,
+          "sceneEndFrame": 404,
+          "startFrame": 6357,
+          "endFrame": 6520,
+          "words": [
+            {
+              "text": "Specialized",
+              "startMs": 7710,
+              "endMs": 8194
+            },
+            {
+              "text": "agents",
+              "startMs": 8203,
+              "endMs": 8486
+            },
+            {
+              "text": "interact",
+              "startMs": 8495,
+              "endMs": 8887
+            },
+            {
+              "text": "with",
+              "startMs": 8896,
+              "endMs": 8978
+            },
+            {
+              "text": "the",
+              "startMs": 8987,
+              "endMs": 9051
+            },
+            {
+              "text": "backend",
+              "startMs": 9060,
+              "endMs": 9452
+            },
+            {
+              "text": "through",
+              "startMs": 9507,
+              "endMs": 9626
+            },
+            {
+              "text": "controlled",
+              "startMs": 9635,
+              "endMs": 10055
+            },
+            {
+              "text": "API",
+              "startMs": 10146,
+              "endMs": 10511
+            },
+            {
+              "text": "contracts",
+              "startMs": 10520,
+              "endMs": 11040
+            },
+            {
+              "text": "rather",
+              "startMs": 11049,
+              "endMs": 11323
+            },
+            {
+              "text": "than",
+              "startMs": 11332,
+              "endMs": 11432
+            },
+            {
+              "text": "directly",
+              "startMs": 11442,
+              "endMs": 11871
+            },
+            {
+              "text": "modifying",
+              "startMs": 11880,
+              "endMs": 12382
+            },
+            {
+              "text": "the",
+              "startMs": 12390,
+              "endMs": 12454
+            },
+            {
+              "text": "database",
+              "startMs": 12464,
+              "endMs": 12984
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "PostgreSQL stores operational records.",
+          "startMs": 13294,
+          "endMs": 15284,
+          "sceneStartFrame": 408,
+          "sceneEndFrame": 469,
+          "startFrame": 6524,
+          "endFrame": 6585,
+          "words": [
+            {
+              "text": "PostgreSQL",
+              "startMs": 13294,
+              "endMs": 13905
+            },
+            {
+              "text": "stores",
+              "startMs": 13914,
+              "endMs": 14233
+            },
+            {
+              "text": "operational",
+              "startMs": 14307,
+              "endMs": 14763
+            },
+            {
+              "text": "records",
+              "startMs": 14772,
+              "endMs": 15164
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "Vector memory supports historical case retrieval.",
+          "startMs": 15465,
+          "endMs": 17547,
+          "sceneStartFrame": 473,
+          "sceneEndFrame": 537,
+          "startFrame": 6589,
+          "endFrame": 6653,
+          "words": [
+            {
+              "text": "Vector",
+              "startMs": 15465,
+              "endMs": 15657
+            },
+            {
+              "text": "memory",
+              "startMs": 15666,
+              "endMs": 15940
+            },
+            {
+              "text": "supports",
+              "startMs": 15949,
+              "endMs": 16323
+            },
+            {
+              "text": "historical",
+              "startMs": 16341,
+              "endMs": 16815
+            },
+            {
+              "text": "case",
+              "startMs": 16825,
+              "endMs": 17035
+            },
+            {
+              "text": "retrieval",
+              "startMs": 17044,
+              "endMs": 17427
+            }
+          ]
+        },
+        {
+          "index": 5,
+          "text": "Evidence storage retains uploaded files.",
+          "startMs": 17728,
+          "endMs": 19590,
+          "sceneStartFrame": 541,
+          "sceneEndFrame": 598,
+          "startFrame": 6657,
+          "endFrame": 6714,
+          "words": [
+            {
+              "text": "Evidence",
+              "startMs": 17728,
+              "endMs": 17965
+            },
+            {
+              "text": "storage",
+              "startMs": 17974,
+              "endMs": 18293
+            },
+            {
+              "text": "retains",
+              "startMs": 18303,
+              "endMs": 18686
+            },
+            {
+              "text": "uploaded",
+              "startMs": 18768,
+              "endMs": 19069
+            },
+            {
+              "text": "files",
+              "startMs": 19078,
+              "endMs": 19470
+            }
+          ]
+        },
+        {
+          "index": 6,
+          "text": "The Tool Gateway controls actions, approvals, and external integrations.",
+          "startMs": 19781,
+          "endMs": 23158,
+          "sceneStartFrame": 603,
+          "sceneEndFrame": 705,
+          "startFrame": 6719,
+          "endFrame": 6821,
+          "words": [
+            {
+              "text": "The",
+              "startMs": 19781,
+              "endMs": 19827
+            },
+            {
+              "text": "Tool",
+              "startMs": 19836,
+              "endMs": 20055
+            },
+            {
+              "text": "Gateway",
+              "startMs": 20064,
+              "endMs": 20374
+            },
+            {
+              "text": "controls",
+              "startMs": 20383,
+              "endMs": 20739
+            },
+            {
+              "text": "actions",
+              "startMs": 20748,
+              "endMs": 21195
+            },
+            {
+              "text": "approvals",
+              "startMs": 21360,
+              "endMs": 21834
+            },
+            {
+              "text": "and",
+              "startMs": 21980,
+              "endMs": 22062
+            },
+            {
+              "text": "external",
+              "startMs": 22071,
+              "endMs": 22436
+            },
+            {
+              "text": "integrations",
+              "startMs": 22445,
+              "endMs": 23038
+            }
+          ]
+        },
+        {
+          "index": 7,
+          "text": "Langfuse provides observability through traceable agent execution, model calls, and tool interactions.",
+          "startMs": 23339,
+          "endMs": 28067,
+          "sceneStartFrame": 710,
+          "sceneEndFrame": 853,
+          "startFrame": 6826,
+          "endFrame": 6969,
+          "words": [
+            {
+              "text": "Langfuse",
+              "startMs": 23339,
+              "endMs": 23750
+            },
+            {
+              "text": "provides",
+              "startMs": 23759,
+              "endMs": 24078
+            },
+            {
+              "text": "observability",
+              "startMs": 24088,
+              "endMs": 24708
+            },
+            {
+              "text": "through",
+              "startMs": 24717,
+              "endMs": 24872
+            },
+            {
+              "text": "traceable",
+              "startMs": 24881,
+              "endMs": 25355
+            },
+            {
+              "text": "agent",
+              "startMs": 25429,
+              "endMs": 25657
+            },
+            {
+              "text": "execution",
+              "startMs": 25666,
+              "endMs": 26159
+            },
+            {
+              "text": "model",
+              "startMs": 26378,
+              "endMs": 26570
+            },
+            {
+              "text": "calls",
+              "startMs": 26578,
+              "endMs": 26888
+            },
+            {
+              "text": "and",
+              "startMs": 27044,
+              "endMs": 27126
+            },
+            {
+              "text": "tool",
+              "startMs": 27135,
+              "endMs": 27363
+            },
+            {
+              "text": "interactions",
+              "startMs": 27372,
+              "endMs": 27947
+            }
+          ]
+        },
+        {
+          "index": 8,
+          "text": "This architecture separates intelligent reasoning from deterministic policy enforcement and controlled execution.",
+          "startMs": 28248,
+          "endMs": 32933,
+          "sceneStartFrame": 857,
+          "sceneEndFrame": 998,
+          "startFrame": 6973,
+          "endFrame": 7114,
+          "words": [
+            {
+              "text": "This",
+              "startMs": 28248,
+              "endMs": 28421
+            },
+            {
+              "text": "architecture",
+              "startMs": 28431,
+              "endMs": 28915
+            },
+            {
+              "text": "separates",
+              "startMs": 28923,
+              "endMs": 29251
+            },
+            {
+              "text": "intelligent",
+              "startMs": 29261,
+              "endMs": 29790
+            },
+            {
+              "text": "reasoning",
+              "startMs": 29799,
+              "endMs": 30146
+            },
+            {
+              "text": "from",
+              "startMs": 30155,
+              "endMs": 30274
+            },
+            {
+              "text": "deterministic",
+              "startMs": 30283,
+              "endMs": 30812
+            },
+            {
+              "text": "policy",
+              "startMs": 30821,
+              "endMs": 31195
+            },
+            {
+              "text": "enforcement",
+              "startMs": 31204,
+              "endMs": 31660
+            },
+            {
+              "text": "and",
+              "startMs": 31880,
+              "endMs": 31944
+            },
+            {
+              "text": "controlled",
+              "startMs": 31953,
+              "endMs": 32309
+            },
+            {
+              "text": "execution",
+              "startMs": 32318,
+              "endMs": 32783
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene06a",
+      "scene": "Scene 06A",
+      "title": "Real Application Experience — Citizen Mobile App",
+      "audioFile": "assets/audio/narration/scene06a.mp3",
+      "audioOffsetFrames": 15,
+      "audioDurationMs": 2736,
+      "audioDurationSeconds": 2.736,
+      "audioDurationFrames": 83,
+      "postPadFrames": 270,
+      "startFrame": 7134,
+      "endFrame": 7502,
+      "durationInFrames": 368,
+      "durationInSeconds": 12.267,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Citizens get a simpler way to report and track problems.",
+          "startMs": 82,
+          "endMs": 2604,
+          "sceneStartFrame": 17,
+          "sceneEndFrame": 94,
+          "startFrame": 7151,
+          "endFrame": 7228,
+          "words": [
+            {
+              "text": "Citizens",
+              "startMs": 82,
+              "endMs": 420
+            },
+            {
+              "text": "get",
+              "startMs": 429,
+              "endMs": 520
+            },
+            {
+              "text": "a",
+              "startMs": 529,
+              "endMs": 565
+            },
+            {
+              "text": "simpler",
+              "startMs": 575,
+              "endMs": 885
+            },
+            {
+              "text": "way",
+              "startMs": 894,
+              "endMs": 1049
+            },
+            {
+              "text": "to",
+              "startMs": 1058,
+              "endMs": 1158
+            },
+            {
+              "text": "report",
+              "startMs": 1168,
+              "endMs": 1524
+            },
+            {
+              "text": "and",
+              "startMs": 1706,
+              "endMs": 1752
+            },
+            {
+              "text": "track",
+              "startMs": 1761,
+              "endMs": 1998
+            },
+            {
+              "text": "problems",
+              "startMs": 2007,
+              "endMs": 2454
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene06b",
+      "scene": "Scene 06B",
+      "title": "Real Application Experience — Officer Command Center",
+      "audioFile": "assets/audio/narration/scene06b.mp3",
+      "audioOffsetFrames": 15,
+      "audioDurationMs": 10464,
+      "audioDurationSeconds": 10.464,
+      "audioDurationFrames": 314,
+      "postPadFrames": 210,
+      "startFrame": 7502,
+      "endFrame": 8041,
+      "durationInFrames": 539,
+      "durationInSeconds": 17.967,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Officers get a unified workspace for evidence, decisions, approvals, and execution.",
+          "startMs": 73,
+          "endMs": 4299,
+          "sceneStartFrame": 17,
+          "sceneEndFrame": 144,
+          "startFrame": 7519,
+          "endFrame": 7646,
+          "words": [
+            {
+              "text": "Officers",
+              "startMs": 73,
+              "endMs": 420
+            },
+            {
+              "text": "get",
+              "startMs": 429,
+              "endMs": 529
+            },
+            {
+              "text": "a",
+              "startMs": 538,
+              "endMs": 556
+            },
+            {
+              "text": "unified",
+              "startMs": 566,
+              "endMs": 1059
+            },
+            {
+              "text": "workspace",
+              "startMs": 1068,
+              "endMs": 1506
+            },
+            {
+              "text": "for",
+              "startMs": 1515,
+              "endMs": 1670
+            },
+            {
+              "text": "evidence",
+              "startMs": 1679,
+              "endMs": 2062
+            },
+            {
+              "text": "decisions",
+              "startMs": 2208,
+              "endMs": 2746
+            },
+            {
+              "text": "approvals",
+              "startMs": 2911,
+              "endMs": 3422
+            },
+            {
+              "text": "and",
+              "startMs": 3558,
+              "endMs": 3686
+            },
+            {
+              "text": "execution",
+              "startMs": 3695,
+              "endMs": 4179
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "Every action is connected to an individual grievance timeline, so the citizen can see what happened and the officer can understand why it happened.",
+          "startMs": 4480,
+          "endMs": 10323,
+          "sceneStartFrame": 149,
+          "sceneEndFrame": 325,
+          "startFrame": 7651,
+          "endFrame": 7827,
+          "words": [
+            {
+              "text": "Every",
+              "startMs": 4480,
+              "endMs": 4681
+            },
+            {
+              "text": "action",
+              "startMs": 4690,
+              "endMs": 5000
+            },
+            {
+              "text": "is",
+              "startMs": 5009,
+              "endMs": 5100
+            },
+            {
+              "text": "connected",
+              "startMs": 5110,
+              "endMs": 5484
+            },
+            {
+              "text": "to",
+              "startMs": 5493,
+              "endMs": 5584
+            },
+            {
+              "text": "an",
+              "startMs": 5593,
+              "endMs": 5684
+            },
+            {
+              "text": "individual",
+              "startMs": 5693,
+              "endMs": 6158
+            },
+            {
+              "text": "grievance",
+              "startMs": 6168,
+              "endMs": 6515
+            },
+            {
+              "text": "timeline",
+              "startMs": 6524,
+              "endMs": 6898
+            },
+            {
+              "text": "so",
+              "startMs": 7190,
+              "endMs": 7254
+            },
+            {
+              "text": "the",
+              "startMs": 7263,
+              "endMs": 7336
+            },
+            {
+              "text": "citizen",
+              "startMs": 7345,
+              "endMs": 7683
+            },
+            {
+              "text": "can",
+              "startMs": 7692,
+              "endMs": 7802
+            },
+            {
+              "text": "see",
+              "startMs": 7810,
+              "endMs": 7983
+            },
+            {
+              "text": "what",
+              "startMs": 7993,
+              "endMs": 8084
+            },
+            {
+              "text": "happened",
+              "startMs": 8093,
+              "endMs": 8458
+            },
+            {
+              "text": "and",
+              "startMs": 8540,
+              "endMs": 8631
+            },
+            {
+              "text": "the",
+              "startMs": 8640,
+              "endMs": 8722
+            },
+            {
+              "text": "officer",
+              "startMs": 8732,
+              "endMs": 9106
+            },
+            {
+              "text": "can",
+              "startMs": 9115,
+              "endMs": 9206
+            },
+            {
+              "text": "understand",
+              "startMs": 9215,
+              "endMs": 9653
+            },
+            {
+              "text": "why",
+              "startMs": 9662,
+              "endMs": 9781
+            },
+            {
+              "text": "it",
+              "startMs": 9790,
+              "endMs": 9836
+            },
+            {
+              "text": "happened",
+              "startMs": 9845,
+              "endMs": 10173
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene07",
+      "scene": "Scene 07",
+      "title": "Responsible AI & Trust Safeguards",
+      "audioFile": "assets/audio/narration/scene07.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 21960,
+      "audioDurationSeconds": 21.96,
+      "audioDurationFrames": 659,
+      "postPadFrames": 16,
+      "startFrame": 8041,
+      "endFrame": 8726,
+      "durationInFrames": 685,
+      "durationInSeconds": 22.833,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Trust is built into the system, not added as an afterthought.",
+          "startMs": 73,
+          "endMs": 2693,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 91,
+          "startFrame": 8053,
+          "endFrame": 8132,
+          "words": [
+            {
+              "text": "Trust",
+              "startMs": 73,
+              "endMs": 319
+            },
+            {
+              "text": "is",
+              "startMs": 374,
+              "endMs": 474
+            },
+            {
+              "text": "built",
+              "startMs": 484,
+              "endMs": 694
+            },
+            {
+              "text": "into",
+              "startMs": 703,
+              "endMs": 831
+            },
+            {
+              "text": "the",
+              "startMs": 839,
+              "endMs": 903
+            },
+            {
+              "text": "system",
+              "startMs": 912,
+              "endMs": 1250
+            },
+            {
+              "text": "not",
+              "startMs": 1524,
+              "endMs": 1670
+            },
+            {
+              "text": "added",
+              "startMs": 1679,
+              "endMs": 1925
+            },
+            {
+              "text": "as",
+              "startMs": 1934,
+              "endMs": 2025
+            },
+            {
+              "text": "an",
+              "startMs": 2035,
+              "endMs": 2081
+            },
+            {
+              "text": "afterthought",
+              "startMs": 2089,
+              "endMs": 2573
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "Citizens control submission.",
+          "startMs": 2883,
+          "endMs": 4052,
+          "sceneStartFrame": 96,
+          "sceneEndFrame": 132,
+          "startFrame": 8137,
+          "endFrame": 8173,
+          "words": [
+            {
+              "text": "Citizens",
+              "startMs": 2883,
+              "endMs": 3221
+            },
+            {
+              "text": "control",
+              "startMs": 3230,
+              "endMs": 3540
+            },
+            {
+              "text": "submission",
+              "startMs": 3549,
+              "endMs": 3932
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "AI cannot reject a grievance.",
+          "startMs": 4234,
+          "endMs": 5631,
+          "sceneStartFrame": 137,
+          "sceneEndFrame": 179,
+          "startFrame": 8178,
+          "endFrame": 8220,
+          "words": [
+            {
+              "text": "AI",
+              "startMs": 4234,
+              "endMs": 4453
+            },
+            {
+              "text": "cannot",
+              "startMs": 4462,
+              "endMs": 4736
+            },
+            {
+              "text": "reject",
+              "startMs": 4745,
+              "endMs": 5028
+            },
+            {
+              "text": "a",
+              "startMs": 5036,
+              "endMs": 5063
+            },
+            {
+              "text": "grievance",
+              "startMs": 5073,
+              "endMs": 5511
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "Sensitive cases require human handling.",
+          "startMs": 5821,
+          "endMs": 7483,
+          "sceneStartFrame": 184,
+          "sceneEndFrame": 235,
+          "startFrame": 8225,
+          "endFrame": 8276,
+          "words": [
+            {
+              "text": "Sensitive",
+              "startMs": 5821,
+              "endMs": 6131
+            },
+            {
+              "text": "cases",
+              "startMs": 6140,
+              "endMs": 6432
+            },
+            {
+              "text": "require",
+              "startMs": 6442,
+              "endMs": 6789
+            },
+            {
+              "text": "human",
+              "startMs": 6797,
+              "endMs": 7034
+            },
+            {
+              "text": "handling",
+              "startMs": 7044,
+              "endMs": 7363
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "Duplicate detection never silently removes complaints.",
+          "startMs": 7664,
+          "endMs": 10211,
+          "sceneStartFrame": 239,
+          "sceneEndFrame": 317,
+          "startFrame": 8280,
+          "endFrame": 8358,
+          "words": [
+            {
+              "text": "Duplicate",
+              "startMs": 7664,
+              "endMs": 7992
+            },
+            {
+              "text": "detection",
+              "startMs": 8002,
+              "endMs": 8431
+            },
+            {
+              "text": "never",
+              "startMs": 8568,
+              "endMs": 8778
+            },
+            {
+              "text": "silently",
+              "startMs": 8786,
+              "endMs": 9197
+            },
+            {
+              "text": "removes",
+              "startMs": 9206,
+              "endMs": 9553
+            },
+            {
+              "text": "complaints",
+              "startMs": 9562,
+              "endMs": 10091
+            }
+          ]
+        },
+        {
+          "index": 5,
+          "text": "Identity-hiding rules protect restricted cases.",
+          "startMs": 10401,
+          "endMs": 12410,
+          "sceneStartFrame": 322,
+          "sceneEndFrame": 383,
+          "startFrame": 8363,
+          "endFrame": 8424,
+          "words": [
+            {
+              "text": "Identity-hiding",
+              "startMs": 10401,
+              "endMs": 10967
+            },
+            {
+              "text": "rules",
+              "startMs": 10976,
+              "endMs": 11149
+            },
+            {
+              "text": "protect",
+              "startMs": 11159,
+              "endMs": 11515
+            },
+            {
+              "text": "restricted",
+              "startMs": 11524,
+              "endMs": 11880
+            },
+            {
+              "text": "cases",
+              "startMs": 11889,
+              "endMs": 12290
+            }
+          ]
+        },
+        {
+          "index": 6,
+          "text": "Every AI action is distinguishable from a human action and recorded with its reasoning, confidence, and trace.",
+          "startMs": 12591,
+          "endMs": 17584,
+          "sceneStartFrame": 387,
+          "sceneEndFrame": 538,
+          "startFrame": 8428,
+          "endFrame": 8579,
+          "words": [
+            {
+              "text": "Every",
+              "startMs": 12591,
+              "endMs": 12801
+            },
+            {
+              "text": "AI",
+              "startMs": 12810,
+              "endMs": 13075
+            },
+            {
+              "text": "action",
+              "startMs": 13084,
+              "endMs": 13440
+            },
+            {
+              "text": "is",
+              "startMs": 13495,
+              "endMs": 13586
+            },
+            {
+              "text": "distinguishable",
+              "startMs": 13595,
+              "endMs": 14161
+            },
+            {
+              "text": "from",
+              "startMs": 14170,
+              "endMs": 14289
+            },
+            {
+              "text": "a",
+              "startMs": 14297,
+              "endMs": 14324
+            },
+            {
+              "text": "human",
+              "startMs": 14334,
+              "endMs": 14617
+            },
+            {
+              "text": "action",
+              "startMs": 14626,
+              "endMs": 14973
+            },
+            {
+              "text": "and",
+              "startMs": 15027,
+              "endMs": 15091
+            },
+            {
+              "text": "recorded",
+              "startMs": 15100,
+              "endMs": 15483
+            },
+            {
+              "text": "with",
+              "startMs": 15493,
+              "endMs": 15593
+            },
+            {
+              "text": "its",
+              "startMs": 15602,
+              "endMs": 15712
+            },
+            {
+              "text": "reasoning",
+              "startMs": 15721,
+              "endMs": 16113
+            },
+            {
+              "text": "confidence",
+              "startMs": 16296,
+              "endMs": 16807
+            },
+            {
+              "text": "and",
+              "startMs": 16962,
+              "endMs": 17035
+            },
+            {
+              "text": "trace",
+              "startMs": 17044,
+              "endMs": 17464
+            }
+          ]
+        },
+        {
+          "index": 7,
+          "text": "Citizens can dispute a resolution, reopening their individual grievance for human review.",
+          "startMs": 17774,
+          "endMs": 21829,
+          "sceneStartFrame": 543,
+          "sceneEndFrame": 665,
+          "startFrame": 8584,
+          "endFrame": 8706,
+          "words": [
+            {
+              "text": "Citizens",
+              "startMs": 17774,
+              "endMs": 18130
+            },
+            {
+              "text": "can",
+              "startMs": 18139,
+              "endMs": 18249
+            },
+            {
+              "text": "dispute",
+              "startMs": 18257,
+              "endMs": 18668
+            },
+            {
+              "text": "a",
+              "startMs": 18741,
+              "endMs": 18768
+            },
+            {
+              "text": "resolution",
+              "startMs": 18777,
+              "endMs": 19306
+            },
+            {
+              "text": "reopening",
+              "startMs": 19599,
+              "endMs": 19991
+            },
+            {
+              "text": "their",
+              "startMs": 20000,
+              "endMs": 20119
+            },
+            {
+              "text": "individual",
+              "startMs": 20128,
+              "endMs": 20630
+            },
+            {
+              "text": "grievance",
+              "startMs": 20639,
+              "endMs": 21022
+            },
+            {
+              "text": "for",
+              "startMs": 21031,
+              "endMs": 21150
+            },
+            {
+              "text": "human",
+              "startMs": 21159,
+              "endMs": 21396
+            },
+            {
+              "text": "review",
+              "startMs": 21405,
+              "endMs": 21679
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene08",
+      "scene": "Scene 08",
+      "title": "Practical Impact & Outcomes",
+      "audioFile": "assets/audio/narration/scene08.mp3",
+      "audioOffsetFrames": 10,
+      "audioDurationMs": 25608,
+      "audioDurationSeconds": 25.608,
+      "audioDurationFrames": 769,
+      "postPadFrames": 16,
+      "startFrame": 8726,
+      "endFrame": 9521,
+      "durationInFrames": 795,
+      "durationInSeconds": 26.5,
+      "captions": [
+        {
+          "index": 0,
+          "text": "In practical deployment, Voice2Fix can help public institutions reduce repetitive administrative work, coordinate related complaints, identify service bottlenecks earlier, and make grievance handling more transparent.",
+          "startMs": 73,
+          "endMs": 9628,
+          "sceneStartFrame": 12,
+          "sceneEndFrame": 299,
+          "startFrame": 8738,
+          "endFrame": 9025,
+          "words": [
+            {
+              "text": "In",
+              "startMs": 73,
+              "endMs": 146
+            },
+            {
+              "text": "practical",
+              "startMs": 155,
+              "endMs": 538
+            },
+            {
+              "text": "deployment",
+              "startMs": 547,
+              "endMs": 939
+            },
+            {
+              "text": "Voice2Fix",
+              "startMs": 1168,
+              "endMs": 1825
+            },
+            {
+              "text": "can",
+              "startMs": 1834,
+              "endMs": 1934
+            },
+            {
+              "text": "help",
+              "startMs": 1943,
+              "endMs": 2153
+            },
+            {
+              "text": "public",
+              "startMs": 2162,
+              "endMs": 2463
+            },
+            {
+              "text": "institutions",
+              "startMs": 2473,
+              "endMs": 2984
+            },
+            {
+              "text": "reduce",
+              "startMs": 2993,
+              "endMs": 3321
+            },
+            {
+              "text": "repetitive",
+              "startMs": 3330,
+              "endMs": 3731
+            },
+            {
+              "text": "administrative",
+              "startMs": 3741,
+              "endMs": 4298
+            },
+            {
+              "text": "work",
+              "startMs": 4307,
+              "endMs": 4553
+            },
+            {
+              "text": "coordinate",
+              "startMs": 4754,
+              "endMs": 5119
+            },
+            {
+              "text": "related",
+              "startMs": 5128,
+              "endMs": 5420
+            },
+            {
+              "text": "complaints",
+              "startMs": 5429,
+              "endMs": 5885
+            },
+            {
+              "text": "identify",
+              "startMs": 6086,
+              "endMs": 6460
+            },
+            {
+              "text": "service",
+              "startMs": 6469,
+              "endMs": 6807
+            },
+            {
+              "text": "bottlenecks",
+              "startMs": 6816,
+              "endMs": 7236
+            },
+            {
+              "text": "earlier",
+              "startMs": 7245,
+              "endMs": 7601
+            },
+            {
+              "text": "and",
+              "startMs": 7810,
+              "endMs": 7856
+            },
+            {
+              "text": "make",
+              "startMs": 7865,
+              "endMs": 8038
+            },
+            {
+              "text": "grievance",
+              "startMs": 8047,
+              "endMs": 8412
+            },
+            {
+              "text": "handling",
+              "startMs": 8422,
+              "endMs": 8805
+            },
+            {
+              "text": "more",
+              "startMs": 8814,
+              "endMs": 8942
+            },
+            {
+              "text": "transparent",
+              "startMs": 8951,
+              "endMs": 9508
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "Citizens gain a clearer reporting and feedback journey.",
+          "startMs": 9818,
+          "endMs": 12163,
+          "sceneStartFrame": 304,
+          "sceneEndFrame": 375,
+          "startFrame": 9030,
+          "endFrame": 9101,
+          "words": [
+            {
+              "text": "Citizens",
+              "startMs": 9818,
+              "endMs": 10165
+            },
+            {
+              "text": "gain",
+              "startMs": 10173,
+              "endMs": 10328
+            },
+            {
+              "text": "a",
+              "startMs": 10338,
+              "endMs": 10384
+            },
+            {
+              "text": "clearer",
+              "startMs": 10392,
+              "endMs": 10748
+            },
+            {
+              "text": "reporting",
+              "startMs": 10757,
+              "endMs": 11204
+            },
+            {
+              "text": "and",
+              "startMs": 11296,
+              "endMs": 11351
+            },
+            {
+              "text": "feedback",
+              "startMs": 11360,
+              "endMs": 11780
+            },
+            {
+              "text": "journey",
+              "startMs": 11788,
+              "endMs": 12043
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "Officers gain evidence and operational visibility.",
+          "startMs": 12345,
+          "endMs": 14837,
+          "sceneStartFrame": 380,
+          "sceneEndFrame": 456,
+          "startFrame": 9106,
+          "endFrame": 9182,
+          "words": [
+            {
+              "text": "Officers",
+              "startMs": 12345,
+              "endMs": 12710
+            },
+            {
+              "text": "gain",
+              "startMs": 12719,
+              "endMs": 12974
+            },
+            {
+              "text": "evidence",
+              "startMs": 13066,
+              "endMs": 13440
+            },
+            {
+              "text": "and",
+              "startMs": 13558,
+              "endMs": 13677
+            },
+            {
+              "text": "operational",
+              "startMs": 13750,
+              "endMs": 14243
+            },
+            {
+              "text": "visibility",
+              "startMs": 14252,
+              "endMs": 14717
+            }
+          ]
+        },
+        {
+          "index": 3,
+          "text": "Supervisors gain early warning signals.",
+          "startMs": 15018,
+          "endMs": 16991,
+          "sceneStartFrame": 460,
+          "sceneEndFrame": 520,
+          "startFrame": 9186,
+          "endFrame": 9246,
+          "words": [
+            {
+              "text": "Supervisors",
+              "startMs": 15018,
+              "endMs": 15593
+            },
+            {
+              "text": "gain",
+              "startMs": 15602,
+              "endMs": 15876
+            },
+            {
+              "text": "early",
+              "startMs": 15967,
+              "endMs": 16149
+            },
+            {
+              "text": "warning",
+              "startMs": 16159,
+              "endMs": 16433
+            },
+            {
+              "text": "signals",
+              "startMs": 16442,
+              "endMs": 16871
+            }
+          ]
+        },
+        {
+          "index": 4,
+          "text": "Administrators gain an auditable record of decisions and actions.",
+          "startMs": 17172,
+          "endMs": 20120,
+          "sceneStartFrame": 525,
+          "sceneEndFrame": 614,
+          "startFrame": 9251,
+          "endFrame": 9340,
+          "words": [
+            {
+              "text": "Administrators",
+              "startMs": 17172,
+              "endMs": 17701
+            },
+            {
+              "text": "gain",
+              "startMs": 17710,
+              "endMs": 17929
+            },
+            {
+              "text": "an",
+              "startMs": 18020,
+              "endMs": 18111
+            },
+            {
+              "text": "auditable",
+              "startMs": 18175,
+              "endMs": 18567
+            },
+            {
+              "text": "record",
+              "startMs": 18577,
+              "endMs": 18832
+            },
+            {
+              "text": "of",
+              "startMs": 18841,
+              "endMs": 18905
+            },
+            {
+              "text": "decisions",
+              "startMs": 18914,
+              "endMs": 19425
+            },
+            {
+              "text": "and",
+              "startMs": 19434,
+              "endMs": 19525
+            },
+            {
+              "text": "actions",
+              "startMs": 19535,
+              "endMs": 20000
+            }
+          ]
+        },
+        {
+          "index": 5,
+          "text": "The impact is not simply automation.",
+          "startMs": 20301,
+          "endMs": 21891,
+          "sceneStartFrame": 619,
+          "sceneEndFrame": 667,
+          "startFrame": 9345,
+          "endFrame": 9393,
+          "words": [
+            {
+              "text": "The",
+              "startMs": 20301,
+              "endMs": 20347
+            },
+            {
+              "text": "impact",
+              "startMs": 20356,
+              "endMs": 20739
+            },
+            {
+              "text": "is",
+              "startMs": 20830,
+              "endMs": 20894
+            },
+            {
+              "text": "not",
+              "startMs": 20903,
+              "endMs": 21085
+            },
+            {
+              "text": "simply",
+              "startMs": 21095,
+              "endMs": 21350
+            },
+            {
+              "text": "automation",
+              "startMs": 21360,
+              "endMs": 21771
+            }
+          ]
+        },
+        {
+          "index": 6,
+          "text": "It is a more connected, measurable, and accountable grievance redressal process.",
+          "startMs": 22071,
+          "endMs": 25478,
+          "sceneStartFrame": 672,
+          "sceneEndFrame": 775,
+          "startFrame": 9398,
+          "endFrame": 9501,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 22071,
+              "endMs": 22126
+            },
+            {
+              "text": "is",
+              "startMs": 22135,
+              "endMs": 22208
+            },
+            {
+              "text": "a",
+              "startMs": 22217,
+              "endMs": 22244
+            },
+            {
+              "text": "more",
+              "startMs": 22254,
+              "endMs": 22446
+            },
+            {
+              "text": "connected",
+              "startMs": 22454,
+              "endMs": 22874
+            },
+            {
+              "text": "measurable",
+              "startMs": 23066,
+              "endMs": 23504
+            },
+            {
+              "text": "and",
+              "startMs": 23686,
+              "endMs": 23732
+            },
+            {
+              "text": "accountable",
+              "startMs": 23741,
+              "endMs": 24152
+            },
+            {
+              "text": "grievance",
+              "startMs": 24161,
+              "endMs": 24526
+            },
+            {
+              "text": "redressal",
+              "startMs": 24535,
+              "endMs": 24854
+            },
+            {
+              "text": "process",
+              "startMs": 24863,
+              "endMs": 25328
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scene09",
+      "scene": "Scene 09",
+      "title": "Conclusion & Vision",
+      "audioFile": "assets/audio/narration/scene09.mp3",
+      "audioOffsetFrames": 15,
+      "audioDurationMs": 9600,
+      "audioDurationSeconds": 9.6,
+      "audioDurationFrames": 288,
+      "postPadFrames": 72,
+      "startFrame": 9521,
+      "endFrame": 9896,
+      "durationInFrames": 375,
+      "durationInSeconds": 12.5,
+      "captions": [
+        {
+          "index": 0,
+          "text": "Because a grievance should never disappear into a queue.",
+          "startMs": 82,
+          "endMs": 2319,
+          "sceneStartFrame": 17,
+          "sceneEndFrame": 85,
+          "startFrame": 9538,
+          "endFrame": 9606,
+          "words": [
+            {
+              "text": "Because",
+              "startMs": 82,
+              "endMs": 274
+            },
+            {
+              "text": "a",
+              "startMs": 283,
+              "endMs": 338
+            },
+            {
+              "text": "grievance",
+              "startMs": 347,
+              "endMs": 739
+            },
+            {
+              "text": "should",
+              "startMs": 830,
+              "endMs": 976
+            },
+            {
+              "text": "never",
+              "startMs": 985,
+              "endMs": 1250
+            },
+            {
+              "text": "disappear",
+              "startMs": 1259,
+              "endMs": 1706
+            },
+            {
+              "text": "into",
+              "startMs": 1715,
+              "endMs": 1897
+            },
+            {
+              "text": "a",
+              "startMs": 1907,
+              "endMs": 1943
+            },
+            {
+              "text": "queue",
+              "startMs": 1953,
+              "endMs": 2199
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "text": "It should lead to an accountable action and a meaningful resolution.",
+          "startMs": 2500,
+          "endMs": 5147,
+          "sceneStartFrame": 90,
+          "sceneEndFrame": 170,
+          "startFrame": 9611,
+          "endFrame": 9691,
+          "words": [
+            {
+              "text": "It",
+              "startMs": 2500,
+              "endMs": 2555
+            },
+            {
+              "text": "should",
+              "startMs": 2564,
+              "endMs": 2746
+            },
+            {
+              "text": "lead",
+              "startMs": 2755,
+              "endMs": 2956
+            },
+            {
+              "text": "to",
+              "startMs": 2965,
+              "endMs": 3056
+            },
+            {
+              "text": "an",
+              "startMs": 3066,
+              "endMs": 3139
+            },
+            {
+              "text": "accountable",
+              "startMs": 3148,
+              "endMs": 3568
+            },
+            {
+              "text": "action",
+              "startMs": 3577,
+              "endMs": 3915
+            },
+            {
+              "text": "and",
+              "startMs": 4042,
+              "endMs": 4097
+            },
+            {
+              "text": "a",
+              "startMs": 4106,
+              "endMs": 4133
+            },
+            {
+              "text": "meaningful",
+              "startMs": 4142,
+              "endMs": 4562
+            },
+            {
+              "text": "resolution",
+              "startMs": 4571,
+              "endMs": 5027
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "text": "Voice2Fix. In your language, on your phone. From reporting a problem to resolving it.",
+          "startMs": 5328,
+          "endMs": 9466,
+          "sceneStartFrame": 174,
+          "sceneEndFrame": 299,
+          "startFrame": 9695,
+          "endFrame": 9820,
+          "words": [
+            {
+              "text": "Voice2Fix",
+              "startMs": 5328,
+              "endMs": 6031
+            },
+            {
+              "text": "In",
+              "startMs": 6332,
+              "endMs": 6387
+            },
+            {
+              "text": "your",
+              "startMs": 6396,
+              "endMs": 6487
+            },
+            {
+              "text": "language",
+              "startMs": 6496,
+              "endMs": 6888
+            },
+            {
+              "text": "on",
+              "startMs": 7016,
+              "endMs": 7098
+            },
+            {
+              "text": "your",
+              "startMs": 7108,
+              "endMs": 7199
+            },
+            {
+              "text": "phone",
+              "startMs": 7208,
+              "endMs": 7473
+            },
+            {
+              "text": "From",
+              "startMs": 7792,
+              "endMs": 7874
+            },
+            {
+              "text": "reporting",
+              "startMs": 7883,
+              "endMs": 8193
+            },
+            {
+              "text": "a",
+              "startMs": 8203,
+              "endMs": 8239
+            },
+            {
+              "text": "problem",
+              "startMs": 8248,
+              "endMs": 8631
+            },
+            {
+              "text": "to",
+              "startMs": 8723,
+              "endMs": 8805
+            },
+            {
+              "text": "resolving",
+              "startMs": 8814,
+              "endMs": 9197
+            },
+            {
+              "text": "it",
+              "startMs": 9206,
+              "endMs": 9316
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
