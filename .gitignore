@@ -3,6 +3,12 @@ node_modules/
 **/node_modules/
 _appshot_ref/
 
+# Flutter / Dart build & tool caches
+.dart_tool/
+**/.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
 # Python caches & virtual environments
 __pycache__/
 **/__pycache__/
