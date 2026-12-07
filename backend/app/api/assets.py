@@ -1,0 +1,635 @@
+"""Data Assets, Category Master, Department Directory, Jurisdictions, and History Search endpoints."""
+
+from __future__ import annotations
+
+import csv
+import io
+import secrets
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from app.core.audit import log_human_audit
+from app.core.database import get_db, mirror_to_mongo
+from app.core.emailer import send_email
+from app.core.rbac import get_optional_user, require_admin
+from app.core.redact import mask_email
+from app.core.security import hash_password, normalize_email
+from app.db.models import CategoryMaster, DataAsset, Department, GrievanceHistory, Ticket, User, WorkOrder
+from app.services.vector import get_vector_store
+
+router = APIRouter(prefix="/api", tags=["assets"])
+
+
+class DefaultCategoryInput(BaseModel):
+    category: str = Field(min_length=2, max_length=120)
+    subcategory: str = Field(min_length=2, max_length=160)
+    sla_days: int = Field(default=5, ge=1, le=90)
+    sensitive: bool = False
+    identity_hiding: bool = False
+    default_priority: str = Field(default="MEDIUM")
+    auto_resolution_allowed: bool = True
+    policy_note: str = Field(
+        default="AI may recommend routing; closure must follow configured policy and human/customer confirmation."
+    )
+
+
+class CreateDepartmentRequest(BaseModel):
+    department_id: str | None = Field(default=None, max_length=32)
+    department_name: str = Field(min_length=2, max_length=160)
+    contact_email: str
+    service_scope: str = Field(default="", max_length=500)
+    jurisdiction_type: str = Field(default="District-wide", max_length=64)
+    jurisdictions: list[str] = Field(default_factory=list)
+    contact_channel: str = Field(default="Email + Webhook", max_length=128)
+    notes: str = Field(default="", max_length=500)
+    initial_password: str | None = Field(default=None, min_length=8, max_length=128)
+    default_category: DefaultCategoryInput | None = None
+
+    @field_validator("contact_email")
+    @classmethod
+    def _clean_email(cls, v: str) -> str:
+        return normalize_email(v)
+
+
+class UpdateDepartmentEmailRequest(BaseModel):
+    contact_email: str | None = None
+    email: str | None = None
+
+    @model_validator(mode="after")
+    def _clean_email(self) -> "UpdateDepartmentEmailRequest":
+        raw = self.contact_email or self.email or ""
+        self.contact_email = normalize_email(raw)
+        return self
+
+
+def _serialize_department(
+    dept: Department,
+    *,
+    mask_contacts: bool = False,
+    active_tickets_count: int | None = None,
+    open_workorders_count: int | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "department_id": dept.department_id,
+        "department_name": dept.department_name,
+        "service_scope": dept.service_scope,
+        "jurisdiction_type": dept.jurisdiction_type,
+        "jurisdiction_mapping": dept.jurisdiction_mapping,
+        "jurisdictions": dept.jurisdictions_json,
+        "contact_email": mask_email(dept.contact_email) if mask_contacts else dept.contact_email,
+        "contact_channel": dept.contact_channel,
+        "mock_webhook_id": dept.mock_webhook_id,
+        "is_real_contact": dept.is_real_contact,
+        "notes": dept.notes,
+        "supervisor_id": dept.supervisor_id,
+        "working_hours": dept.working_hours,
+        "is_active": dept.is_active,
+    }
+    if active_tickets_count is not None:
+        out["active_tickets_count"] = active_tickets_count
+    if open_workorders_count is not None:
+        out["open_workorders_count"] = open_workorders_count
+    return out
+
+
+def _serialize_category(cat: CategoryMaster) -> dict[str, Any]:
+    return {
+        "category_id": cat.category_id,
+        "category": cat.category,
+        "subcategory": cat.subcategory,
+        "responsible_department_id": cat.responsible_department_id,
+        "responsible_department": cat.responsible_department,
+        "default_assignee": cat.default_assignee,
+        "sla_days": cat.sla_days,
+        "sensitive": cat.sensitive,
+        "identity_hiding": cat.identity_hiding,
+        "default_priority": cat.default_priority,
+        "auto_resolution_allowed": cat.auto_resolution_allowed,
+        "policy_note": cat.policy_note,
+        "master_version": cat.master_version,
+    }
+
+
+def _serialize_history(row: GrievanceHistory) -> dict[str, Any]:
+    return {
+        "grievance_id": row.grievance_id,
+        "complaint_text": row.text_scrubbed,
+        "category_id": row.category_id,
+        "category": row.category,
+        "subcategory": row.subcategory,
+        "department_id": row.department_id,
+        "broad_location_taluka": row.broad_location_taluka,
+        "broad_location_locality": row.broad_location_locality,
+        "location_id": row.location_id,
+        "submission_date": row.submission_date.isoformat() if row.submission_date else None,
+        "resolution_date": row.resolution_date.isoformat() if row.resolution_date else None,
+        "resolution_days": row.resolution_days,
+        "status": row.status,
+        "resolution_text": row.resolution_text,
+        "citizen_feedback": row.citizen_feedback,
+        "priority": row.priority,
+        "sla_days": row.sla_days,
+        "breached": row.breached,
+        "sensitive": row.sensitive,
+        "identity_hiding": row.identity_hiding,
+        "resolution_actor": row.resolution_actor,
+        "ai_auto_closed": row.ai_auto_closed,
+        "data_origin": row.data_origin,
+    }
+
+
+@router.get("/assets")
+def list_assets(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return seeded data asset manifests and live table/vector counts."""
+    manifests = db.query(DataAsset).order_by(DataAsset.asset_name.asc()).all()
+    vs_status = get_vector_store().status()
+    return {
+        "assets": [
+            {
+                "asset_name": a.asset_name,
+                "filename": a.filename,
+                "sha256": a.sha256,
+                "row_count": a.row_count,
+                "master_version": a.master_version,
+                "loaded_at": a.loaded_at.isoformat() if a.loaded_at else None,
+                "quality_report": a.quality_report_json,
+            }
+            for a in manifests
+        ],
+        "live_counts": {
+            "departments": db.query(Department).count(),
+            "category_master": db.query(CategoryMaster).count(),
+            "grievance_history": db.query(GrievanceHistory).count(),
+        },
+        "vector_store": vs_status,
+    }
+
+
+@router.get("/assets/{name}/quality")
+def get_asset_quality(name: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return quality report for a named data asset."""
+    asset = db.get(DataAsset, name)
+    if asset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{name}' not found.")
+    return {
+        "asset_name": asset.asset_name,
+        "filename": asset.filename,
+        "sha256": asset.sha256,
+        "row_count": asset.row_count,
+        "master_version": asset.master_version,
+        "loaded_at": asset.loaded_at.isoformat() if asset.loaded_at else None,
+        "quality_report": asset.quality_report_json,
+    }
+
+
+@router.get("/categories")
+@router.get("/master/categories")
+def get_master_categories(
+    department_id: str | None = Query(default=None),
+    sensitive: bool | None = Query(default=None),
+    format: str = Query(default="json"),
+    db: Session = Depends(get_db),
+) -> Any:
+    """Return Category Master rows (source of truth) as JSON or CSV."""
+    query = db.query(CategoryMaster)
+    if department_id:
+        query = query.filter(CategoryMaster.responsible_department_id == department_id)
+    if sensitive is not None:
+        query = query.filter(CategoryMaster.sensitive.is_(sensitive))
+    rows = query.order_by(CategoryMaster.category_id.asc()).all()
+
+    if format.lower() == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "category_id",
+                "category",
+                "subcategory",
+                "responsible_department_id",
+                "responsible_department",
+                "default_assignee",
+                "sla_days",
+                "sensitive",
+                "identity_hiding",
+                "default_priority",
+                "auto_resolution_allowed",
+                "policy_note",
+            ]
+        )
+        for r in rows:
+            writer.writerow(
+                [
+                    r.category_id,
+                    r.category,
+                    r.subcategory,
+                    r.responsible_department_id,
+                    r.responsible_department,
+                    r.default_assignee,
+                    r.sla_days,
+                    r.sensitive,
+                    r.identity_hiding,
+                    r.default_priority,
+                    r.auto_resolution_allowed,
+                    r.policy_note,
+                ]
+            )
+        return Response(content=buf.getvalue(), media_type="text/csv")
+
+    return {"categories": [_serialize_category(r) for r in rows], "total": len(rows)}
+
+
+@router.get("/directory/departments")
+def list_departments(
+    active_only: bool = Query(default=True),
+    user: User | None = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return department directory entries (contact emails masked for citizen callers)."""
+    from sqlalchemy import func
+
+    query = db.query(Department)
+    if active_only:
+        query = query.filter(Department.is_active.is_(True))
+    rows = query.order_by(Department.department_id.asc()).all()
+    mask_contacts = bool(user is not None and user.role == "citizen")
+
+    ticket_counts = dict(
+        db.query(Ticket.department_id, func.count(Ticket.ticket_id))
+        .filter(Ticket.status.notin_(("CLOSED", "CLOSED_AUTO")))
+        .group_by(Ticket.department_id)
+        .all()
+    )
+    wo_counts = dict(
+        db.query(WorkOrder.department_id, func.count(WorkOrder.work_order_id))
+        .filter(WorkOrder.status.notin_(("RESOLVED", "COMPLETED", "CANCELLED")))
+        .group_by(WorkOrder.department_id)
+        .all()
+    )
+    return {
+        "departments": [
+            _serialize_department(
+                d,
+                mask_contacts=mask_contacts,
+                active_tickets_count=int(ticket_counts.get(d.department_id, 0)),
+                open_workorders_count=int(wo_counts.get(d.department_id, 0)),
+            )
+            for d in rows
+        ],
+        "total": len(rows),
+    }
+
+
+def _next_department_id(db: Session) -> str:
+    existing = [r[0] for r in db.query(Department.department_id).all()]
+    max_num = 0
+    for did in existing:
+        if did.startswith("D") and did[1:].isdigit():
+            max_num = max(max_num, int(did[1:]))
+    return f"D{max_num + 1:03d}"
+
+
+def _next_category_id(db: Session) -> str:
+    existing = [r[0] for r in db.query(CategoryMaster.category_id).all()]
+    max_num = 0
+    for cid in existing:
+        if cid.startswith("C") and cid[1:].isdigit():
+            max_num = max(max_num, int(cid[1:]))
+    return f"C{max_num + 1:03d}"
+
+
+@router.post("/directory/departments", status_code=status.HTTP_201_CREATED)
+def create_department(
+    body: CreateDepartmentRequest,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Admin-only endpoint creating a new department, login user, optional default category, and setup email."""
+    dept_id = (body.department_id or _next_department_id(db)).strip().upper()
+    if db.get(Department, dept_id) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Department '{dept_id}' already exists.")
+    if db.query(Department).filter(Department.department_name == body.department_name.strip()).first() is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Department name already exists.")
+    if db.query(User).filter(User.email == body.contact_email).first() is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Contact email already registered to a user.")
+
+    jurisdictions = [j.strip() for j in body.jurisdictions if j.strip()]
+    if not jurisdictions:
+        jurisdictions = ["Nanded"]
+    mapping_str = f"Jurisdictions: {'; '.join(jurisdictions)}"
+
+    dept = Department(
+        department_id=dept_id,
+        department_name=body.department_name.strip(),
+        service_scope=body.service_scope.strip(),
+        jurisdiction_type=body.jurisdiction_type.strip(),
+        jurisdiction_mapping=mapping_str,
+        jurisdictions_json=jurisdictions,
+        contact_email=body.contact_email,
+        contact_channel=body.contact_channel.strip(),
+        mock_webhook_id=f"MOCK-WEBHOOK-{dept_id}",
+        is_real_contact=not body.contact_email.endswith(".invalid"),
+        notes=body.notes.strip() or "Created via Admin Command Centre.",
+        supervisor_id=f"SUP-{dept_id}",
+        is_active=True,
+    )
+    db.add(dept)
+    db.flush()
+
+    raw_password = body.initial_password or f"V2F-{secrets.token_urlsafe(9)}"
+    dept_user = User(
+        user_id=f"USR-DEPT-{dept_id}",
+        full_name=f"{dept.department_name} Desk",
+        email=body.contact_email,
+        mobile_number=None,
+        password_hash=hash_password(raw_password),
+        role="department",
+        department_id=dept_id,
+        pseudonym=f"DEPT-{dept_id}",
+        preferred_language="en",
+        is_active=True,
+        email_verified=False,
+    )
+    db.add(dept_user)
+    db.flush()
+
+    created_cat: CategoryMaster | None = None
+    if body.default_category is not None:
+        dc = body.default_category
+        if (
+            db.query(CategoryMaster)
+            .filter(CategoryMaster.category == dc.category.strip(), CategoryMaster.subcategory == dc.subcategory.strip())
+            .first()
+            is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Default category/subcategory pair already exists in Category Master.",
+            )
+        cat_id = _next_category_id(db)
+        auto_allowed = False if (dc.sensitive or dc.identity_hiding) else dc.auto_resolution_allowed
+        created_cat = CategoryMaster(
+            category_id=cat_id,
+            category=dc.category.strip(),
+            subcategory=dc.subcategory.strip(),
+            responsible_department_id=dept_id,
+            responsible_department=dept.department_name,
+            default_assignee=f"{dept.department_name} - Duty Officer",
+            sla_days=dc.sla_days,
+            sensitive=dc.sensitive,
+            identity_hiding=dc.identity_hiding,
+            default_priority=dc.default_priority.upper(),
+            auto_resolution_allowed=auto_allowed,
+            policy_note=dc.policy_note,
+            master_version=1,
+        )
+        db.add(created_cat)
+        db.flush()
+
+    email_result = send_email(
+        db,
+        to_email=dept.contact_email,
+        to_name=dept.department_name,
+        subject=f"Voice2Fix Department Portal Account Provisioned ({dept_id})",
+        html_body=(
+            f"<p>Department <b>{dept.department_name}</b> ({dept_id}) has been registered on Voice2Fix.</p>"
+            f"<p>Login Email: <b>{dept.contact_email}</b></p>"
+            f"<p>Use your configured department password or request a password reset to sign in.</p>"
+        ),
+        text_body=f"Department {dept.department_name} ({dept_id}) provisioned for {dept.contact_email}.",
+        event_type="department.provisioned",
+        user_id=dept_user.user_id,
+        commit=False,
+    )
+
+    audit_row = log_human_audit(
+        db,
+        actor="HUMAN",
+        actor_id=admin_user.user_id,
+        action="DEPARTMENT_CREATED",
+        reasoning=(
+            f"Admin created department {dept_id} ({dept.department_name}) with login user "
+            f"{dept_user.user_id}" + (f" and default category {created_cat.category_id}" if created_cat else "")
+        ),
+        output_ref=f"departments/{dept_id}",
+        commit=True,
+    )
+
+    mirror_to_mongo("departments", dept.department_id, _serialize_department(dept))
+
+    return {
+        "department": _serialize_department(dept),
+        "department_user": {
+            "user_id": dept_user.user_id,
+            "email": dept_user.email,
+            "role": dept_user.role,
+            "department_id": dept_user.department_id,
+        },
+        "default_category": _serialize_category(created_cat) if created_cat else None,
+        "email_delivery": email_result,
+        "audit_id": audit_row.audit_id,
+    }
+
+
+@router.put("/directory/departments/{dept_id}/email")
+def update_department_email(
+    dept_id: str,
+    body: UpdateDepartmentEmailRequest,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Admin-only endpoint updating department contact email, linked user email, and dispatching Brevo verification."""
+    dept = db.get(Department, dept_id)
+    if dept is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Department '{dept_id}' not found.")
+
+    dept_user = (
+        db.query(User)
+        .filter(User.department_id == dept_id, User.role == "department")
+        .first()
+    )
+    conflict_query = db.query(User).filter(User.email == body.contact_email)
+    if dept_user is not None:
+        conflict_query = conflict_query.filter(User.user_id != dept_user.user_id)
+    if conflict_query.first() is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already in use by another account.")
+
+    old_email = dept.contact_email
+    dept.contact_email = body.contact_email
+    dept.is_real_contact = not body.contact_email.endswith(".invalid")
+
+    if dept_user is not None:
+        dept_user.email = body.contact_email
+        dept_user.email_verified = False
+
+    email_result = send_email(
+        db,
+        to_email=body.contact_email,
+        to_name=dept.department_name,
+        subject=f"Voice2Fix Department Contact Email Verification ({dept_id})",
+        html_body=(
+            f"<p>Hello {dept.department_name},</p>"
+            f"<p>Your department contact email has been updated to <b>{body.contact_email}</b>.</p>"
+        ),
+        text_body=f"Department {dept.department_name} contact email updated to {body.contact_email}.",
+        event_type="department.email_updated",
+        user_id=dept_user.user_id if dept_user else None,
+        commit=False,
+    )
+
+    audit_row = log_human_audit(
+        db,
+        actor="HUMAN",
+        actor_id=admin_user.user_id,
+        action="DEPARTMENT_EMAIL_UPDATED",
+        reasoning=f"Updated department {dept_id} email from {mask_email(old_email)} to {mask_email(body.contact_email)}.",
+        output_ref=f"departments/{dept_id}",
+        commit=True,
+    )
+
+    mirror_to_mongo("departments", dept.department_id, _serialize_department(dept))
+
+    return {
+        "department": _serialize_department(dept),
+        "contact_email": dept.contact_email,
+        "verification_sent": True,
+        "message": f"Department contact email updated to {dept.contact_email} and verification dispatched.",
+        "email_delivery": email_result,
+        "audit_id": audit_row.audit_id,
+    }
+
+
+@router.get("/directory/jurisdiction")
+@router.get("/directory/jurisdictions")
+def list_jurisdictions(
+    q: str | None = Query(default=None),
+    location: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return talukas, localities, and matching department routing coverage."""
+    depts = db.query(Department).filter(Department.is_active.is_(True)).order_by(Department.department_id.asc()).all()
+    taluka_set: set[str] = set()
+    for d in depts:
+        for t in d.jurisdictions_json or []:
+            taluka_set.add(t)
+
+    hist_rows = (
+        db.query(GrievanceHistory.broad_location_taluka, GrievanceHistory.broad_location_locality)
+        .distinct()
+        .all()
+    )
+    locality_map: dict[str, list[str]] = {}
+    for taluka, locality in hist_rows:
+        if taluka:
+            taluka_set.add(taluka)
+            if locality:
+                locality_map.setdefault(taluka, [])
+                if locality not in locality_map[taluka]:
+                    locality_map[taluka].append(locality)
+
+    talukas = sorted(taluka_set)
+    search_term = (q or location or "").strip().lower()
+    matched_talukas = [t for t in talukas if search_term in t.lower()] if search_term else talukas
+    matched_localities = [
+        {"taluka": tal, "locality": loc, "location_id": f"TALUKA-{tal.upper().replace(' ', '_')}"}
+        for tal, locs in sorted(locality_map.items())
+        for loc in sorted(locs)
+        if not search_term or search_term in loc.lower() or search_term in tal.lower()
+    ]
+
+    return {
+        "talukas": matched_talukas,
+        "localities": matched_localities,
+        "departments_count": len(depts),
+    }
+
+
+@router.get("/history/search")
+def search_history(
+    q: str = Query(default=""),
+    category: str | None = Query(default=None),
+    category_id: str | None = Query(default=None),
+    department_id: str | None = Query(default=None),
+    taluka: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Search historical grievances via Qdrant semantic similarity + SQLite metadata filters."""
+    cleaned_q = q.strip()
+    if cleaned_q:
+        filters: dict[str, Any] = {}
+        if category:
+            filters["category"] = category
+        if category_id:
+            filters["category_id"] = category_id
+        if department_id:
+            filters["department_id"] = department_id
+        if taluka:
+            filters["broad_location_taluka"] = taluka
+        if status_filter:
+            filters["status"] = status_filter
+
+        vs = get_vector_store()
+        hits = vs.search(cleaned_q, limit=limit, filters=filters or None)
+        case_ids = [h["case_id"] for h in hits if h.get("case_id")]
+        rows_by_id = {
+            r.grievance_id: r
+            for r in db.query(GrievanceHistory).filter(GrievanceHistory.grievance_id.in_(case_ids)).all()
+        } if case_ids else {}
+
+        results = []
+        for h in hits:
+            cid = h.get("case_id")
+            row = rows_by_id.get(cid)
+            if row is not None:
+                item = _serialize_history(row)
+                item["similarity_score"] = h["score"]
+                results.append(item)
+            else:
+                payload = dict(h["payload"])
+                payload["similarity_score"] = h["score"]
+                results.append(payload)
+
+        return {
+            "query": cleaned_q,
+            "mode": f"qdrant_{vs.mode}",
+            "total": len(results),
+            "results": results,
+        }
+
+    query = db.query(GrievanceHistory)
+    if category:
+        query = query.filter(GrievanceHistory.category == category)
+    if category_id:
+        query = query.filter(GrievanceHistory.category_id == category_id)
+    if department_id:
+        query = query.filter(GrievanceHistory.department_id == department_id)
+    if taluka:
+        query = query.filter(GrievanceHistory.broad_location_taluka == taluka)
+    if status_filter:
+        query = query.filter(GrievanceHistory.status == status_filter)
+
+    total = query.count()
+    rows = query.order_by(GrievanceHistory.grievance_id.asc()).offset(offset).limit(limit).all()
+    return {
+        "query": "",
+        "mode": "sqlite",
+        "total": total,
+        "results": [_serialize_history(r) for r in rows],
+    }
+
+
+@router.get("/history/{case_id}")
+def get_history_case(case_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return a single historical grievance precedent record."""
+    row = db.get(GrievanceHistory, case_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"History case '{case_id}' not found.")
+    return {"case": _serialize_history(row)}

@@ -1,0 +1,125 @@
+import React, { Suspense, lazy, useEffect } from 'react';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import type { UserRole } from './api/types';
+import { useAuthStore } from './store/auth';
+import { AppShell } from './components/layout/AppShell';
+import { SkeletonCard } from './components/ui/Primitives';
+import { LoginPage } from './pages/auth/LoginPage';
+
+const DepartmentPortalPage = lazy(() =>
+  import('./pages/dept/DepartmentPortalPage').then((m) => ({ default: m.DepartmentPortalPage })),
+);
+
+const OverviewPage = lazy(() =>
+  import('./pages/cmd/OverviewPage').then((m) => ({ default: m.OverviewPage })),
+);
+const ReviewQueuePage = lazy(() =>
+  import('./pages/cmd/ReviewQueuePage').then((m) => ({ default: m.ReviewQueuePage })),
+);
+const CaseDetailPage = lazy(() =>
+  import('./pages/cmd/CaseDetailPage').then((m) => ({ default: m.CaseDetailPage })),
+);
+const DuplicateGroupsMapPage = lazy(() =>
+  import('./pages/cmd/DuplicateGroupsMapPage').then((m) => ({ default: m.DuplicateGroupsMapPage })),
+);
+const PredictiveSlaPage = lazy(() =>
+  import('./pages/cmd/PredictiveSlaPage').then((m) => ({ default: m.PredictiveSlaPage })),
+);
+const ActionsOutboxPage = lazy(() =>
+  import('./pages/cmd/ActionsOutboxPage').then((m) => ({ default: m.ActionsOutboxPage })),
+);
+const DepartmentsAssetsPage = lazy(() =>
+  import('./pages/cmd/DepartmentsAssetsPage').then((m) => ({ default: m.DepartmentsAssetsPage })),
+);
+const AuditTracesPage = lazy(() =>
+  import('./pages/cmd/AuditTracesPage').then((m) => ({ default: m.AuditTracesPage })),
+);
+const PolicyConfigPage = lazy(() =>
+  import('./pages/cmd/PolicyConfigPage').then((m) => ({ default: m.PolicyConfigPage })),
+);
+
+const COMMAND_CENTRE_ROLES: UserRole[] = [
+  'admin',
+  'officer',
+  'sensitive_cell',
+  'supervisor',
+];
+
+const RouteFallback: React.FC = () => (
+  <div className="grid grid-cols-1 gap-4">
+    <SkeletonCard lines={3} />
+    <SkeletonCard lines={4} />
+  </div>
+);
+
+const ProtectedShell: React.FC<{ allowedRoles: UserRole[] }> = ({ allowedRoles }) => {
+  const { isAuthenticated, user, token, refreshMe } = useAuthStore();
+
+  useEffect(() => {
+    if (token && isAuthenticated) {
+      void refreshMe();
+    }
+  }, [token, isAuthenticated, refreshMe]);
+
+  if (!isAuthenticated || !user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (!allowedRoles.includes(user.role)) {
+    const fallback = user.role === 'department' ? '/dept' : '/cmd/overview';
+    return <Navigate to={fallback} replace />;
+  }
+
+  return (
+    <AppShell>
+      <Suspense fallback={<RouteFallback />}>
+        <Outlet />
+      </Suspense>
+    </AppShell>
+  );
+};
+
+const RootRedirect: React.FC = () => {
+  const { isAuthenticated, user } = useAuthStore();
+  if (!isAuthenticated || !user) {
+    return <Navigate to="/login" replace />;
+  }
+  return <Navigate to={user.role === 'department' ? '/dept' : '/cmd/overview'} replace />;
+};
+
+export const App: React.FC = () => {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/reset-password" element={<LoginPage />} />
+
+        {/* Department Officer Portal Routes */}
+        <Route element={<ProtectedShell allowedRoles={['department']} />}>
+          <Route path="/dept" element={<DepartmentPortalPage view="workspace" />} />
+          <Route path="/dept/work-orders" element={<DepartmentPortalPage view="work-orders" />} />
+          <Route path="/dept/account" element={<DepartmentPortalPage view="account" />} />
+        </Route>
+
+        {/* Command Centre Routes (All 9 Modules) */}
+        <Route element={<ProtectedShell allowedRoles={COMMAND_CENTRE_ROLES} />}>
+          <Route path="/cmd" element={<Navigate to="/cmd/overview" replace />} />
+          <Route path="/cmd/overview" element={<OverviewPage />} />
+          <Route path="/cmd/queue" element={<ReviewQueuePage />} />
+          <Route path="/cmd/cases" element={<CaseDetailPage />} />
+          <Route path="/cmd/cases/:ticketId" element={<CaseDetailPage />} />
+          <Route path="/cmd/duplicates" element={<DuplicateGroupsMapPage />} />
+          <Route path="/cmd/sla" element={<PredictiveSlaPage />} />
+          <Route path="/cmd/actions" element={<ActionsOutboxPage />} />
+          <Route path="/cmd/assets" element={<DepartmentsAssetsPage />} />
+          <Route path="/cmd/audit" element={<AuditTracesPage />} />
+          <Route path="/cmd/policy" element={<PolicyConfigPage />} />
+        </Route>
+
+        <Route path="*" element={<RootRedirect />} />
+      </Routes>
+    </BrowserRouter>
+  );
+};
+
+export default App;

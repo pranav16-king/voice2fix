@@ -1,5 +1,5 @@
 HACKFUSION 4.0 — SYNTHETIC DATASET PACK
-District-level Maharashtra demo scenario (illustrative Nanded district geography)
+District-level Maharashtra scenario (illustrative Nanded district geography)
 
 IMPORTANT
 All records in these files are synthetic and generated for hackathon prototyping and testing.
@@ -9,7 +9,7 @@ Do not contact the placeholder email addresses or webhook IDs. They are intentio
 
 FILES
 1. grievance_category_master.csv
-   30 category/subcategory rows. Includes responsible department, default demo assignee,
+   30 category/subcategory rows. Includes responsible department, default duty assignee,
    SLA days, sensitive and identity_hiding policy flags, priority, and auto-resolution eligibility.
 
 2. mock_grievance_history.csv
@@ -29,12 +29,12 @@ SCHEMA / POLICY NOTES
 - In the generated history, sensitive cases are never marked ai_auto_closed=true.
   Resolved/closed sensitive cases use resolution_actor=HUMAN_OFFICER.
 - Department names, taluka/locality examples, SLAs, routing and contact channels are
-  illustrative placeholders for a demo. Organisers should label these as synthetic.
+  illustrative placeholders. Organisers should label these as synthetic.
 - The HackFusion PS says the category master is the source of truth. Teams should read
   its Sensitive and Identity-Hiding flags rather than hard-code policy.
 - Use a real approved/anonymised dataset instead if the problem-statement provider later
   supplies one and authorises its use.
 
-RECOMMENDED DEMO SAFETY
+RECOMMENDED POLICY SAFETY
 Sensitive or identity-hiding cases should always be routed to human review and never
 auto-closed. Treat retrieved historical cases as supporting evidence, not as the final decision.

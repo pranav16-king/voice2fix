@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="violet" data-mode="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Voice2Fix Command Centre</title>
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <script>
+      (function () {
+        try {
+          var validThemes = { violet: true, ocean: true, forest: true, sunset: true };
+          var bgMap = {
+            violet: { light: '#FBF6E9', dark: '#120E1C' },
+            ocean: { light: '#F2F8FC', dark: '#0B1520' },
+            forest: { light: '#F5F8F1', dark: '#0D1710' },
+            sunset: { light: '#FFF7ED', dark: '#1A110B' }
+          };
+          var savedTheme = localStorage.getItem('v2f_theme') || 'violet';
+          var theme = validThemes[savedTheme] ? savedTheme : 'violet';
+          var savedMode = localStorage.getItem('v2f_mode') || 'system';
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolvedMode =
+            savedMode === 'dark' || (savedMode === 'system' && prefersDark)
+              ? 'dark'
+              : 'light';
+
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          root.dataset.mode = resolvedMode;
+          root.style.colorScheme = resolvedMode;
+          root.style.backgroundColor = bgMap[theme][resolvedMode];
+
+          var savedLang = localStorage.getItem('v2f_lang') || 'en';
+          if (savedLang === 'en' || savedLang === 'mr' || savedLang === 'hi') {
+            root.lang = savedLang;
+            root.dataset.lang = savedLang;
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

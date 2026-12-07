@@ -1,0 +1,351 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../config/api_config.dart';
+
+/// Authenticated citizen profile persisted locally & synced with `/api/auth/me`.
+@immutable
+class UserProfile {
+  const UserProfile({
+    required this.id,
+    required this.fullName,
+    required this.email,
+    required this.mobileNumber,
+    this.role = 'citizen',
+    this.preferredLanguage = 'en',
+    this.pseudonym,
+    this.emailVerified = false,
+    this.ward,
+    this.address,
+    this.avatarUrl,
+    this.channels = const <String, dynamic>{
+      'in_app': true,
+      'push': true,
+      'email': true,
+      'whatsapp': false,
+    },
+    this.createdAt,
+  });
+
+  final String id;
+  final String fullName;
+  final String email;
+  final String mobileNumber;
+  final String role;
+  final String preferredLanguage;
+  final String? pseudonym;
+  final bool emailVerified;
+  final String? ward;
+  final String? address;
+  final String? avatarUrl;
+  final Map<String, dynamic> channels;
+  final DateTime? createdAt;
+
+  String get initials {
+    final parts = fullName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'C';
+    if (parts.length == 1) return parts.first[0].toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
+
+  UserProfile copyWith({
+    String? id,
+    String? fullName,
+    String? email,
+    String? mobileNumber,
+    String? role,
+    String? preferredLanguage,
+    String? pseudonym,
+    bool? emailVerified,
+    String? ward,
+    String? address,
+    String? avatarUrl,
+    Map<String, dynamic>? channels,
+    DateTime? createdAt,
+  }) {
+    return UserProfile(
+      id: id ?? this.id,
+      fullName: fullName ?? this.fullName,
+      email: email ?? this.email,
+      mobileNumber: mobileNumber ?? this.mobileNumber,
+      role: role ?? this.role,
+      preferredLanguage: preferredLanguage ?? this.preferredLanguage,
+      pseudonym: pseudonym ?? this.pseudonym,
+      emailVerified: emailVerified ?? this.emailVerified,
+      ward: ward ?? this.ward,
+      address: address ?? this.address,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
+      channels: channels ?? this.channels,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'full_name': fullName,
+      'email': email,
+      'mobile_number': mobileNumber,
+      'role': role,
+      'preferred_language': preferredLanguage,
+      if (pseudonym != null) 'pseudonym': pseudonym,
+      'email_verified': emailVerified,
+      if (ward != null) 'ward': ward,
+      if (address != null) 'address': address,
+      if (avatarUrl != null) 'avatar_url': avatarUrl,
+      'channels': channels,
+      if (createdAt != null) 'created_at': createdAt!.toIso8601String(),
+    };
+  }
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    final rawId = json['user_id'] ?? json['id'] ?? json['sub'] ?? '';
+    final rawName =
+        json['full_name'] ?? json['fullName'] ?? json['name'] ?? '';
+    final rawEmail = json['email'] ?? '';
+    final rawMobile = json['mobile_number'] ??
+        json['mobileNumber'] ??
+        json['mobile'] ??
+        json['phone'] ??
+        '';
+    final rawLang = json['preferred_language'] ??
+        json['preferredLanguage'] ??
+        json['language'] ??
+        'en';
+    final rawCreatedAt = json['created_at'] ?? json['createdAt'];
+    final rawChannels = json['channels'] ?? json['channels_json'];
+
+    return UserProfile(
+      id: rawId.toString(),
+      fullName: rawName.toString(),
+      email: rawEmail.toString(),
+      mobileNumber: rawMobile.toString(),
+      role: (json['role'] ?? 'citizen').toString(),
+      preferredLanguage: rawLang.toString(),
+      pseudonym: json['pseudonym']?.toString(),
+      emailVerified: json['email_verified'] == true,
+      ward: json['ward']?.toString(),
+      address: json['address']?.toString(),
+      avatarUrl: (json['avatar_url'] ?? json['avatarUrl'])?.toString(),
+      channels: rawChannels is Map<String, dynamic>
+          ? Map<String, dynamic>.from(rawChannels)
+          : const <String, dynamic>{
+              'in_app': true,
+              'push': true,
+              'email': true,
+              'whatsapp': false,
+            },
+      createdAt: rawCreatedAt is String ? DateTime.tryParse(rawCreatedAt) : null,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is UserProfile &&
+        other.id == id &&
+        other.fullName == fullName &&
+        other.email == email &&
+        other.mobileNumber == mobileNumber &&
+        other.role == role &&
+        other.preferredLanguage == preferredLanguage &&
+        other.ward == ward &&
+        other.address == address &&
+        other.avatarUrl == avatarUrl;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        fullName,
+        email,
+        mobileNumber,
+        role,
+        preferredLanguage,
+        ward,
+        address,
+        avatarUrl,
+      );
+}
+
+/// JWT token & user profile persistence with FlutterSecureStorage +
+/// SharedPreferences fallback for Web, Desktop, and test environments.
+class SessionStorage {
+  SessionStorage({
+    FlutterSecureStorage? secureStorage,
+    SharedPreferences? prefs,
+  })  : _secureStorage = secureStorage ?? const FlutterSecureStorage(),
+        _prefs = prefs;
+
+  static const String _tokenKey = 'voice2fix_jwt_token';
+  static const String _userKey = 'voice2fix_user_profile';
+  static const String _rememberEmailKey = 'voice2fix_remembered_email';
+  static const String _rememberMeKey = 'voice2fix_remember_me';
+
+  final FlutterSecureStorage _secureStorage;
+  SharedPreferences? _prefs;
+  String? _cachedToken;
+
+  bool get _preferSharedPrefs {
+    if (kIsWeb) return true;
+    return defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+  }
+
+  Future<SharedPreferences?> _getPrefs() async {
+    if (_prefs != null) return _prefs;
+    try {
+      _prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      return null;
+    }
+    return _prefs;
+  }
+
+  String? get cachedToken => _cachedToken;
+
+  Future<String?> readToken() async {
+    if (_cachedToken != null && _cachedToken!.isNotEmpty) {
+      return _cachedToken;
+    }
+    if (!_preferSharedPrefs) {
+      try {
+        final secureValue = await _secureStorage.read(key: _tokenKey);
+        if (secureValue != null && secureValue.isNotEmpty) {
+          _cachedToken = secureValue;
+          return secureValue;
+        }
+      } catch (_) {
+        // Fall through to SharedPreferences fallback.
+      }
+    }
+    final prefs = await _getPrefs();
+    final fallback = prefs?.getString(_tokenKey);
+    if (fallback != null && fallback.isNotEmpty) {
+      _cachedToken = fallback;
+      return fallback;
+    }
+    return null;
+  }
+
+  Future<void> writeToken(String token) async {
+    _cachedToken = token;
+    if (!_preferSharedPrefs) {
+      try {
+        await _secureStorage.write(key: _tokenKey, value: token);
+      } catch (_) {
+        // Fall through to SharedPreferences fallback.
+      }
+    }
+    final prefs = await _getPrefs();
+    await prefs?.setString(_tokenKey, token);
+  }
+
+  Future<void> deleteToken() async {
+    _cachedToken = null;
+    if (!_preferSharedPrefs) {
+      try {
+        await _secureStorage.delete(key: _tokenKey);
+      } catch (_) {
+        // Ignore if unavailable.
+      }
+    }
+    final prefs = await _getPrefs();
+    await prefs?.remove(_tokenKey);
+  }
+
+  Future<UserProfile?> readUser() async {
+    String? raw;
+    if (!_preferSharedPrefs) {
+      try {
+        raw = await _secureStorage.read(key: _userKey);
+      } catch (_) {
+        raw = null;
+      }
+    }
+    if (raw == null || raw.isEmpty) {
+      final prefs = await _getPrefs();
+      raw = prefs?.getString(_userKey);
+    }
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return UserProfile.fromJson(decoded);
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  Future<void> writeUser(UserProfile user) async {
+    final encoded = jsonEncode(user.toJson());
+    if (!_preferSharedPrefs) {
+      try {
+        await _secureStorage.write(key: _userKey, value: encoded);
+      } catch (_) {
+        // Fall through to SharedPreferences fallback.
+      }
+    }
+    final prefs = await _getPrefs();
+    await prefs?.setString(_userKey, encoded);
+  }
+
+  Future<void> saveSession({
+    required String token,
+    required UserProfile user,
+  }) async {
+    await writeToken(token);
+    await writeUser(user);
+  }
+
+  Future<void> clearSession() async {
+    await deleteToken();
+    if (!_preferSharedPrefs) {
+      try {
+        await _secureStorage.delete(key: _userKey);
+      } catch (_) {
+        // Ignore if unavailable.
+      }
+    }
+    final prefs = await _getPrefs();
+    await prefs?.remove(_userKey);
+  }
+
+  Future<void> saveRememberedLogin({
+    required bool rememberMe,
+    required String email,
+  }) async {
+    final prefs = await _getPrefs();
+    if (prefs == null) return;
+    await prefs.setBool(_rememberMeKey, rememberMe);
+    if (rememberMe && email.trim().isNotEmpty) {
+      await prefs.setString(_rememberEmailKey, email.trim());
+    } else {
+      await prefs.remove(_rememberEmailKey);
+    }
+  }
+
+  Future<({bool rememberMe, String? email})> readRememberedLogin() async {
+    final prefs = await _getPrefs();
+    if (prefs == null) return (rememberMe: true, email: null);
+    final remember = prefs.getBool(_rememberMeKey) ?? true;
+    final email = prefs.getString(_rememberEmailKey);
+    return (rememberMe: remember, email: email);
+  }
+}
+
+final sessionStorageProvider = Provider<SessionStorage>((ref) {
+  final prefs = ref.watch(sharedPreferencesProvider);
+  return SessionStorage(prefs: prefs);
+});

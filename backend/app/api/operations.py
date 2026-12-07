@@ -1,0 +1,1484 @@
+"""Operations API Router: Review Queue, Work Orders, Tool Gateway, Outbox, Webhooks, Audit, Traces, and SSE."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
+
+from app.agents import rag
+from app.agents.action import (
+    PolicyGuardrailError,
+    ToolGatewayError,
+    _dispatch_webhook_event,
+    execute_tool,
+    verify_actions_layer,
+    verify_webhook_signature,
+)
+from app.core.audit import log_ai_audit, log_human_audit
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.llm import get_llm_client
+from app.core.media import MediaValidationError, store_media_attachment
+from app.core.rbac import (
+    SENSITIVE_ROLES,
+    STAFF_ROLES,
+    get_current_user,
+    require_admin,
+    require_department_or_staff,
+    require_sensitive_access,
+    require_staff,
+)
+from app.core.redact import redact_dict, redact_text
+from app.core.security import decode_token
+from app.core.tracing import get_trace_url, langfuse_health
+from app.db.models import (
+    Alert,
+    ApprovalRequest,
+    Attachment,
+    AuditLog,
+    CategoryMaster,
+    Department,
+    Incident,
+    MockDeptInboxItem,
+    Notification,
+    OutboxEvent,
+    PolicyDecision,
+    RevealLog,
+    RiskAssessment,
+    Ticket,
+    TicketTimeline,
+    ToolCall,
+    TraceSpanRecord,
+    User,
+    WebhookTarget,
+    WorkOrder,
+)
+from app.services.events import publish_event, stream_sse_events
+
+router = APIRouter(prefix="/api", tags=["operations"])
+
+
+# ---------------------------------------------------------------------------
+# Review Queue & Case Detail
+# ---------------------------------------------------------------------------
+
+
+class ReviewActionBody(BaseModel):
+    reason: str = ""
+    note: str = ""
+    message: str = ""
+    question: str = ""
+    department_id: str | None = None
+    assignee_id: str | None = None
+    resolution_note: str | None = None
+    level: str | None = None
+
+
+def _serialize_workorder_item(db: Session, wo: WorkOrder, caller_role: str) -> dict[str, Any]:
+    t = db.get(Ticket, wo.ticket_id)
+    is_restricted = bool(t and (t.restricted or t.sensitive or t.identity_hiding))
+    hide_details = is_restricted and caller_role not in SENSITIVE_ROLES and caller_role != "department"
+
+    dispute_tl = (
+        db.query(TicketTimeline)
+        .filter(TicketTimeline.ticket_id == wo.ticket_id, TicketTimeline.event_type == "CITIZEN_DISPUTED")
+        .order_by(TicketTimeline.created_at.desc())
+        .first()
+    )
+    is_disputed = bool(
+        (t and (t.was_disputed or t.status in {"DISPUTED", "REOPENED"}))
+        or wo.status.upper() in {"DISPUTED", "REOPENED"}
+    )
+
+    if is_restricted and caller_role == "officer":
+        summary_en = "[RESTRICTED CASE — Sensitive Cell access required]"
+        location = "Restricted"
+    elif is_restricted and caller_role == "department":
+        summary_en = f"[Confidential {t.category if t else 'Protection'} Referral — Identity Protected]"
+        location = (t.location if t else "District") if not (t and t.identity_hiding) else "Protected Area"
+    else:
+        summary_en = (t.summary_en if t else wo.notes) or wo.notes
+        location = t.location if t else "Nanded"
+
+    return {
+        "workorder_id": wo.work_order_id,
+        "ticket_id": wo.ticket_id,
+        "incident_id": wo.incident_id,
+        "department_id": wo.department_id,
+        "department_name": wo.department,
+        "assignee_id": wo.assignee_id,
+        "assignee_name": wo.assignee_id,
+        "category": t.category if t else "General",
+        "subcategory": t.subcategory if t else "",
+        "summary_en": summary_en,
+        "summary_original": None if is_restricted else (t.description_scrubbed if t else None),
+        "original_lang": t.language if t else "en",
+        "ai_summary_unverified": True,
+        "location": location,
+        "priority_score": t.priority_score if t else 50,
+        "priority_band": t.priority_band if t else "MEDIUM",
+        "status": wo.status,
+        "sla_deadline": t.sla_deadline.isoformat() if (t and t.sla_deadline) else None,
+        "sla_days": t.sla_days if t else 5,
+        "is_disputed": is_disputed,
+        "dispute_reason": dispute_tl.reasoning if dispute_tl else None,
+        "dispute_count": t.reopen_count if t else (1 if is_disputed else 0),
+        "before_photo_url": None if hide_details else wo.before_photo_url,
+        "after_photo_url": wo.after_photo_url,
+        "resolution_note": wo.notes,
+        "ai_photo_check": wo.ai_verification_json,
+        "created_at": wo.created_at.isoformat() if wo.created_at else None,
+        "updated_at": wo.updated_at.isoformat() if wo.updated_at else None,
+    }
+
+
+@router.get("/review/queue")
+def get_review_queue(
+    filter_mode: str | None = Query(default=None, alias="filter"),
+    flag: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return Command Centre Review Queue with strict RBAC/Identity-Hiding masking."""
+    tickets = (
+        db.query(Ticket)
+        .order_by(Ticket.priority_score.desc(), Ticket.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    active_filter = (filter_mode or flag or "").strip().lower()
+    search_term = (q or "").strip().lower()
+
+    items: list[dict[str, Any]] = []
+    for t in tickets:
+        pol = (
+            db.query(PolicyDecision)
+            .filter(PolicyDecision.ticket_id == t.ticket_id)
+            .order_by(PolicyDecision.created_at.desc())
+            .first()
+        )
+        rsk = (
+            db.query(RiskAssessment)
+            .filter(RiskAssessment.ticket_id == t.ticket_id)
+            .order_by(RiskAssessment.created_at.desc())
+            .first()
+        )
+        alr = (
+            db.query(Alert)
+            .filter(Alert.ticket_id == t.ticket_id, Alert.state.in_(("OPEN", "ESCALATED")))
+            .order_by(Alert.created_at.desc())
+            .first()
+        )
+        inc = db.get(Incident, t.incident_id) if t.incident_id else None
+
+        is_restricted = bool(t.restricted or t.sensitive or t.identity_hiding)
+        is_privileged = user.role in SENSITIVE_ROLES
+        decision = pol.decision if pol else ("HUMAN_REVIEW_RESTRICTED" if is_restricted else "HUMAN_REVIEW")
+        conf_final = pol.confidence_final if pol else 0.7
+
+        if status_filter and t.status.upper() != status_filter.upper():
+            continue
+        if active_filter == "restricted" and not is_restricted:
+            continue
+        if active_filter in {"low_confidence", "low-confidence"} and conf_final >= 0.65:
+            continue
+        if active_filter == "unmapped" and (not pol or pol.rule_applied != "R-07"):
+            continue
+        if active_filter == "disputed" and not (t.was_disputed or t.status in {"DISPUTED", "REOPENED"}):
+            continue
+
+        # Enforce RT-04: Regular officer sees locked/redacted placeholder for restricted/sensitive/identity-hiding cases
+        if is_restricted and not is_privileged:
+            summary_en = "[RESTRICTED CASE — Sensitive Cell access required]"
+            location = "Restricted"
+            desc = None
+            reasoning = "Restricted policy decision details withheld for non-privileged role."
+        else:
+            summary_en = t.summary_en or t.description_scrubbed
+            location = t.location
+            desc = t.description_scrubbed
+            reasoning = pol.reasoning if pol else ""
+
+        if search_term:
+            hay = f"{t.ticket_id} {t.category} {t.subcategory} {summary_en} {t.department} {location}".lower()
+            if search_term not in hay:
+                continue
+
+        items.append(
+            {
+                "ticket_id": t.ticket_id,
+                "incident_id": t.incident_id,
+                "category_id": t.category_id,
+                "category": t.category,
+                "subcategory": "Restricted" if (is_restricted and not is_privileged) else t.subcategory,
+                "department_id": t.department_id,
+                "department": t.department,
+                "status": t.status,
+                "urgency": t.urgency,
+                "priority_score": t.priority_score,
+                "priority_band": t.priority_band,
+                "priority_factors": t.priority_factors_json,
+                "summary_en": summary_en,
+                "description": desc,
+                "language": t.language,
+                "location": location,
+                "location_id": "RESTRICTED" if (is_restricted and not is_privileged) else t.location_id,
+                "sentiment": t.sentiment_json,
+                "confidence": pol.confidence_json if pol else {"final": conf_final},
+                "decision": decision,
+                "rule_applied": pol.rule_applied if pol else ("R-01" if is_restricted else "R-05"),
+                "rule_text": pol.rule_text if pol else "",
+                "policy_reasoning": reasoning,
+                "sensitive": t.sensitive,
+                "identity_hiding": t.identity_hiding,
+                "restricted": is_restricted,
+                "duplicate_count": inc.member_count if inc else 1,
+                "sla_days": t.sla_days,
+                "sla_deadline": t.sla_deadline.isoformat() if t.sla_deadline else None,
+                "alert_level": None if (is_restricted and not is_privileged) else (alr.level if alr else None),
+                "risk_band": rsk.band if rsk else None,
+                "risk_score": rsk.risk if rsk else None,
+                "was_disputed": t.was_disputed,
+                "reopen_count": t.reopen_count,
+                "last_actor": t.last_actor,
+                "trace_id": t.trace_id,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            }
+        )
+
+    return {"queue": items, "total": len(items)}
+
+
+@router.get("/review/{ticket_id}")
+def get_review_case_detail(
+    ticket_id: str,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return full CaseDetail for Command Centre inspection (with strict RBAC & Identity-Hiding guard)."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Ticket '{ticket_id}' not found.")
+
+    is_privileged = user.role in SENSITIVE_ROLES
+    if (ticket.sensitive or ticket.restricted) and not is_privileged:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restricted sensitive/identity-hiding case: Sensitive Cell, Supervisor, or Admin access required.",
+        )
+
+    master = db.get(CategoryMaster, ticket.category_id)
+    pol = (
+        db.query(PolicyDecision)
+        .filter(PolicyDecision.ticket_id == ticket_id)
+        .order_by(PolicyDecision.created_at.desc())
+        .first()
+    )
+    wo = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).order_by(WorkOrder.created_at.desc()).first()
+    atts = db.query(Attachment).filter(Attachment.ticket_id == ticket_id).all()
+    timeline = (
+        db.query(TicketTimeline)
+        .filter(TicketTimeline.ticket_id == ticket_id)
+        .order_by(TicketTimeline.created_at.asc(), TicketTimeline.id.asc())
+        .all()
+    )
+    rag_ev = rag.retrieve_evidence(db, ticket=ticket, actor_role=user.role, log_audit=False)
+
+    # Always mask citizen identity unless explicitly revealed via reveal-identity (never auto-leaked!)
+    return {
+        "ticket_id": ticket.ticket_id,
+        "incident_id": ticket.incident_id,
+        "citizen_pseudonym": ticket.citizen_pseudonym,
+        "identity_masked": True,
+        "revealed_identity": None,
+        "category_id": ticket.category_id,
+        "category": ticket.category,
+        "subcategory": ticket.subcategory,
+        "department_id": ticket.department_id,
+        "department": ticket.department,
+        "assignee_id": ticket.assignee_id,
+        "status": ticket.status,
+        "urgency": ticket.urgency,
+        "priority_score": ticket.priority_score,
+        "priority_band": ticket.priority_band,
+        "priority_factors": ticket.priority_factors_json,
+        "description": ticket.description_scrubbed,
+        "description_en": ticket.summary_en,
+        "summary_en": ticket.summary_en,
+        "ai_summary_unverified": True,
+        "language": ticket.language,
+        "location": ticket.location,
+        "location_id": ticket.location_id,
+        "sentiment": ticket.sentiment_json,
+        "sensitive": ticket.sensitive,
+        "identity_hiding": ticket.identity_hiding,
+        "restricted": ticket.restricted,
+        "sla_days": ticket.sla_days,
+        "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
+        "was_disputed": ticket.was_disputed,
+        "reopen_count": ticket.reopen_count,
+        "last_actor": ticket.last_actor,
+        "trace_id": ticket.trace_id,
+        "trace_url": get_trace_url(ticket.trace_id),
+        "master_row": {
+            "category_id": master.category_id,
+            "category": master.category,
+            "subcategory": master.subcategory,
+            "responsible_department_id": master.responsible_department_id,
+            "responsible_department": master.responsible_department,
+            "default_assignee": master.default_assignee,
+            "sla_days": master.sla_days,
+            "sensitive": master.sensitive,
+            "identity_hiding": master.identity_hiding,
+            "default_priority": master.default_priority,
+            "auto_resolution_allowed": master.auto_resolution_allowed,
+            "policy_note": master.policy_note,
+        }
+        if master
+        else None,
+        "policy_decision": {
+            "decision_id": pol.decision_id,
+            "decision": pol.decision,
+            "rule_applied": pol.rule_applied,
+            "rule_text": pol.rule_text,
+            "confidence": pol.confidence_json,
+            "reasoning": pol.reasoning,
+            "model": pol.model,
+            "flags": pol.flags_json,
+        }
+        if pol
+        else None,
+        "rag_evidence": rag_ev,
+        "before_photo_url": wo.before_photo_url if wo else (atts[0].file_uri if atts else None),
+        "after_photo_url": wo.after_photo_url if wo else None,
+        "ai_photo_check": wo.ai_verification_json if wo else None,
+        "attachments": [
+            {
+                "att_id": a.att_id,
+                "filename": a.filename,
+                "file_uri": a.file_uri,
+                "thumbnail_uri": a.thumbnail_uri,
+                "content_type": a.content_type,
+                "vision_note": a.vision_note_json,
+            }
+            for a in atts
+        ],
+        "timeline": [
+            {
+                "event_id": e.event_id,
+                "ticket_id": e.ticket_id,
+                "incident_id": e.incident_id,
+                "event_type": e.event_type,
+                "status_from": e.status_from,
+                "status_to": e.status_to,
+                "actor": e.actor,
+                "actor_id": e.actor_id,
+                "actor_role": e.actor_role,
+                "model": e.model,
+                "confidence": e.confidence,
+                "reasoning": e.reasoning,
+                "rule_applied": (e.details_json or {}).get("rule_applied"),
+                "trace_id": e.trace_id,
+                "created_at": e.created_at.isoformat() if e.created_at else None,
+            }
+            for e in timeline
+        ],
+        "created_at": ticket.created_at.isoformat() if ticket.created_at else None,
+        "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
+    }
+
+
+@router.post("/review/{ticket_id}/{action}")
+def perform_review_action_endpoint(
+    ticket_id: str,
+    action: str,
+    body: ReviewActionBody | None = None,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Execute human reviewer action (accept-ai, reroute, request-info, resolve, escalate, reveal-identity)."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+
+    act = action.strip().lower()
+    req = body or ReviewActionBody()
+    is_privileged = user.role in SENSITIVE_ROLES
+    if ticket.sensitive and not is_privileged:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sensitive case requires Sensitive Cell / Supervisor / Admin role.")
+
+    if act == "reveal-identity":
+        if not is_privileged:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Sensitive Cell, Supervisor, or Admin may reveal identity.")
+        if not (req.reason or "").strip():
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Mandatory reason required for reveal-identity.")
+        try:
+            res = execute_tool(
+                db,
+                tool="identity.reveal",
+                params={"ticket_id": ticket_id, "reason": req.reason.strip()},
+                actor_type="HUMAN",
+                actor_id=user.user_id,
+                actor_role=user.role,
+                ticket_id=ticket_id,
+                reasoning=f"Identity revealed by {user.role}: {req.reason.strip()}",
+            )
+            db.commit()
+            return {"message": "Reporter identity revealed and logged.", "revealed_identity": res["revealed_identity"]}
+        except PolicyGuardrailError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.message) from exc
+        except ToolGatewayError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    if act == "accept-ai":
+        res = execute_tool(
+            db,
+            tool="ticket.update_status",
+            params={"ticket_id": ticket_id, "status": "ASSIGNED"},
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning=req.note or req.reason or f"Officer {user.user_id} accepted AI routing recommendation.",
+        )
+        wo = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).first()
+        if wo is None:
+            execute_tool(
+                db,
+                tool="workorder.create",
+                params={"ticket_id": ticket_id, "status": "ASSIGNED", "notes": "Accepted AI proposal"},
+                actor_type="HUMAN",
+                actor_id=user.user_id,
+                actor_role=user.role,
+                ticket_id=ticket_id,
+                reasoning="Created work order on officer accept-ai.",
+            )
+        elif wo.status == "IN_REVIEW":
+            wo.status = "ASSIGNED"
+        db.commit()
+        return {"message": f"Accepted AI routing for {ticket_id}.", "status": ticket.status, "result": res}
+
+    if act == "reroute":
+        if not req.department_id:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="department_id required for reroute.")
+        res = execute_tool(
+            db,
+            tool="ticket.assign",
+            params={"ticket_id": ticket_id, "department_id": req.department_id, "assignee_id": req.assignee_id},
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning=req.reason or req.note or f"Rerouted to {req.department_id} by {user.user_id}.",
+        )
+        for wo in db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).all():
+            wo.department_id = ticket.department_id
+            wo.department = ticket.department
+            wo.assignee_id = ticket.assignee_id
+        db.commit()
+        return {"message": f"Rerouted {ticket_id} to {ticket.department}.", "status": ticket.status, "result": res}
+
+    if act == "request-info":
+        msg = (req.message or req.question or req.reason or "Please share additional location or landmark details.").strip()
+        execute_tool(
+            db,
+            tool="ticket.update_status",
+            params={"ticket_id": ticket_id, "status": "PENDING_CITIZEN"},
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning=f"Requested info from citizen (SLA clock paused): {msg}",
+        )
+        execute_tool(
+            db,
+            tool="notify.inapp",
+            params={"ticket_id": ticket_id, "event_type": "INFO_REQUESTED", "message": msg},
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning="Sent info request to citizen.",
+        )
+        db.commit()
+        return {"message": "Info request sent to citizen; SLA paused.", "status": ticket.status}
+
+    if act == "resolve":
+        res_note = (req.resolution_note or req.note or req.reason or "Resolved by Command Centre officer.").strip()
+        execute_tool(
+            db,
+            tool="ticket.update_status",
+            params={"ticket_id": ticket_id, "status": "RESOLVED_PENDING_CITIZEN", "resolution_text": res_note},
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning=res_note,
+        )
+        for wo in db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).all():
+            wo.status = "RESOLVED"
+            wo.notes = res_note
+        execute_tool(
+            db,
+            tool="webhook.dispatch",
+            params={"ticket_id": ticket_id, "event_type": "ticket.resolved", "department_id": ticket.department_id},
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning="Dispatched ticket.resolved webhook.",
+        )
+        execute_tool(
+            db,
+            tool="notify.inapp",
+            params={
+                "ticket_id": ticket_id,
+                "event_type": "RESOLVED_PENDING_CITIZEN",
+                "message": "Your grievance has been resolved. Please Confirm or Dispute in the app.",
+            },
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning="Notified citizen to Confirm or Dispute resolution.",
+        )
+        db.commit()
+        return {"message": f"Ticket {ticket_id} marked resolved (pending citizen confirm).", "status": ticket.status}
+
+    if act == "escalate":
+        lvl = (req.level or "L2").upper()
+        res = execute_tool(
+            db,
+            tool="alert.create",
+            params={
+                "ticket_id": ticket_id,
+                "alert_type": "ESCALATION",
+                "level": lvl,
+                "title": f"[{lvl}] Manual Supervisor Escalation ({ticket_id})",
+                "message": req.reason or req.note or "Escalated for priority supervisor attention.",
+            },
+            actor_type="HUMAN",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning=req.reason or req.note or f"Escalated to {lvl}",
+        )
+        db.commit()
+        return {"message": f"Ticket {ticket_id} escalated to {lvl}.", "status": ticket.status, "result": res}
+
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported review action '{action}'.")
+
+
+# ---------------------------------------------------------------------------
+# Department Work Orders
+# ---------------------------------------------------------------------------
+
+
+class CreateWorkOrderRequest(BaseModel):
+    ticket_id: str
+    notes: str = ""
+
+
+class WorkOrderStatusRequest(BaseModel):
+    status: str
+    reason: str = ""
+    after_photo_url: str | None = None
+    resolution_note: str | None = None
+
+
+@router.get("/workorders")
+def list_workorders(
+    department_id: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """List department work orders cleanly scoped by department user or Command Centre staff."""
+    q = db.query(WorkOrder)
+    if user.role == "department":
+        if user.department_id:
+            if department_id and department_id != user.department_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot view another department's work orders.")
+            q = q.filter(WorkOrder.department_id == user.department_id)
+    elif department_id:
+        q = q.filter(WorkOrder.department_id == department_id)
+
+    if status_filter:
+        q = q.filter(WorkOrder.status == status_filter.upper())
+
+    rows = q.order_by(WorkOrder.created_at.desc()).all()
+    items = [_serialize_workorder_item(db, wo, user.role) for wo in rows]
+    return {"workorders": items, "total": len(items)}
+
+
+@router.post("/workorders", status_code=status.HTTP_201_CREATED)
+def create_workorder_endpoint(
+    body: CreateWorkOrderRequest,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    res = execute_tool(
+        db,
+        tool="workorder.create",
+        params={"ticket_id": body.ticket_id, "notes": body.notes},
+        actor_type="HUMAN",
+        actor_id=user.user_id,
+        actor_role=user.role,
+        ticket_id=body.ticket_id,
+        reasoning=body.notes or "Manual work order creation",
+    )
+    db.commit()
+    wo = db.get(WorkOrder, res["work_order_id"])
+    return {"workorder": _serialize_workorder_item(db, wo, user.role) if wo else res}
+
+
+def _apply_workorder_status(
+    db: Session,
+    *,
+    wo: WorkOrder,
+    user: User,
+    target_status: str,
+    reason: str = "",
+    after_photo_url: str | None = None,
+    resolution_note: str | None = None,
+    ai_verification: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if user.role == "department" and user.department_id and wo.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to a different department.")
+
+    st_norm = target_status.strip().lower()
+    mapped = {
+        "accept": "ACCEPTED",
+        "accepted": "ACCEPTED",
+        "in_progress": "IN_PROGRESS",
+        "in-progress": "IN_PROGRESS",
+        "resolve": "RESOLVED",
+        "resolved": "RESOLVED",
+        "completed": "RESOLVED",
+    }.get(st_norm, target_status.strip().upper())
+
+    actor_type = "DEPARTMENT" if user.role == "department" else "HUMAN"
+    res = execute_tool(
+        db,
+        tool="workorder.update_status",
+        params={
+            "work_order_id": wo.work_order_id,
+            "ticket_id": wo.ticket_id,
+            "status": mapped,
+            "reason": reason,
+            "after_photo_url": after_photo_url,
+            "resolution_note": resolution_note,
+            "ai_verification": ai_verification,
+        },
+        actor_type=actor_type,
+        actor_id=user.user_id,
+        actor_role=user.role,
+        ticket_id=wo.ticket_id,
+        reasoning=reason or resolution_note or f"WorkOrder {wo.work_order_id} marked {mapped}",
+    )
+
+    if mapped == "RESOLVED":
+        ticket = db.get(Ticket, wo.ticket_id)
+        execute_tool(
+            db,
+            tool="webhook.dispatch",
+            params={
+                "ticket_id": wo.ticket_id,
+                "work_order_id": wo.work_order_id,
+                "event_type": "ticket.resolved",
+                "department_id": wo.department_id,
+            },
+            actor_type=actor_type,
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=wo.ticket_id,
+            reasoning="Dispatched ticket.resolved webhook after department resolution.",
+        )
+        if ticket and ticket.incident_id:
+            inc = db.get(Incident, ticket.incident_id)
+            if inc is not None:
+                execute_tool(
+                    db,
+                    tool="notify.bulk",
+                    params={
+                        "incident_id": inc.incident_id,
+                        "event_type": "RESOLVED_PENDING_CITIZEN",
+                        "message": f"Department resolved {wo.work_order_id}. Please Confirm or Dispute in the app.",
+                    },
+                    actor_type=actor_type,
+                    actor_id=user.user_id,
+                    actor_role=user.role,
+                    ticket_id=wo.ticket_id,
+                    reasoning="Notified citizen(s) to confirm or dispute resolution.",
+                )
+
+    db.commit()
+    db.refresh(wo)
+    return _serialize_workorder_item(db, wo, user.role)
+
+
+@router.patch("/workorders/{workorder_id}/status")
+@router.post("/workorders/{workorder_id}/status")
+def update_workorder_status_endpoint(
+    workorder_id: str,
+    body: WorkOrderStatusRequest,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    wo = db.get(WorkOrder, workorder_id)
+    if wo is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"WorkOrder '{workorder_id}' not found.")
+
+    ai_check = None
+    if body.status.strip().lower() in {"resolve", "resolved", "completed"} and body.after_photo_url:
+        ai_check = {
+            "appears_resolved": "unclear",
+            "observations": "External after-photo URL attached; awaiting citizen visual confirmation (unverified).",
+            "confidence": 0.6,
+            "model": "url-attachment-check",
+            "verified": False,
+        }
+
+    item = _apply_workorder_status(
+        db,
+        wo=wo,
+        user=user,
+        target_status=body.status,
+        reason=body.reason,
+        after_photo_url=body.after_photo_url,
+        resolution_note=body.resolution_note,
+        ai_verification=ai_check,
+    )
+    return {"workorder": item, **item}
+
+
+@router.post("/workorders/{workorder_id}/accept")
+def accept_workorder_endpoint(
+    workorder_id: str,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    wo = db.get(WorkOrder, workorder_id)
+    if wo is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WorkOrder not found.")
+    item = _apply_workorder_status(
+        db,
+        wo=wo,
+        user=user,
+        target_status="ACCEPTED",
+        reason="Accepted by department officer",
+    )
+    return {"workorder": item, **item}
+
+
+@router.post("/workorders/{workorder_id}/resolve")
+async def resolve_workorder_endpoint(
+    workorder_id: str,
+    request: Request,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Resolve workorder with optional multipart after-photo upload OR JSON payload + AI photo check."""
+    wo = db.get(WorkOrder, workorder_id)
+    if wo is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WorkOrder not found.")
+    if user.role == "department" and user.department_id and wo.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
+
+    ctype = request.headers.get("content-type", "").lower()
+    after_photo_url: str | None = None
+    resolution_note = ""
+    ai_check: dict[str, Any] | None = None
+
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        resolution_note = str(form.get("resolution_note") or form.get("notes") or "Resolved by department officer").strip()
+        up_file = form.get("after_photo") or form.get("file")
+        if up_file is not None and hasattr(up_file, "read"):
+            raw_bytes = await up_file.read()
+            if raw_bytes:
+                try:
+                    stored = store_media_attachment(
+                        db,
+                        raw_bytes=raw_bytes,
+                        original_filename=getattr(up_file, "filename", "after.jpg") or "after.jpg",
+                        content_type=getattr(up_file, "content_type", "image/jpeg"),
+                        uploaded_by=user.user_id,
+                        ticket_id=wo.ticket_id,
+                        work_order_id=wo.work_order_id,
+                        commit=False,
+                    )
+                    after_photo_url = stored["file_uri"]
+                    t = db.get(Ticket, wo.ticket_id)
+                    ai_check = get_llm_client().analyze_image(
+                        raw_bytes,
+                        content_type=stored["content_type"],
+                        draft_context=t.summary_en if t else wo.notes,
+                        mode="resolution",
+                    )
+                    log_ai_audit(
+                        db,
+                        agent="intake",
+                        model=str(ai_check.get("model") or "vision-fallback"),
+                        confidence=float(ai_check.get("confidence", 0.5)),
+                        reasoning=f"AI after-photo verification (unverified) for {wo.work_order_id}: {ai_check.get('observations')}",
+                        action="AFTER_PHOTO_CHECKED",
+                        ticket_id=wo.ticket_id,
+                        output_ref=stored["att_id"],
+                        trace_id=t.trace_id if t else None,
+                    )
+                except MediaValidationError as exc:
+                    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        after_photo_url = body.get("after_photo_url")
+        resolution_note = str(body.get("resolution_note") or body.get("notes") or body.get("reason") or "Resolved by department officer").strip()
+        if after_photo_url:
+            ai_check = {
+                "appears_resolved": "unclear",
+                "observations": "After-photo URL submitted; awaiting citizen confirmation (unverified).",
+                "confidence": 0.6,
+                "model": "url-attachment-check",
+                "verified": False,
+            }
+
+    item = _apply_workorder_status(
+        db,
+        wo=wo,
+        user=user,
+        target_status="RESOLVED",
+        reason=resolution_note,
+        after_photo_url=after_photo_url,
+        resolution_note=resolution_note,
+        ai_verification=ai_check,
+    )
+    return {"workorder": item, **item}
+
+
+# ---------------------------------------------------------------------------
+# Tool Calls, Approvals, Outbox, Webhooks, Channels & Mock Dept Hub
+# ---------------------------------------------------------------------------
+
+
+class ApprovalDecisionBody(BaseModel):
+    reason: str = ""
+
+
+class CreateWebhookTargetBody(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    department_id: str | None = None
+    url: str = Field(min_length=5, max_length=512)
+    events: list[str] = Field(default_factory=lambda: ["*"])
+    mode: str = "MOCK"
+
+
+@router.get("/tool-calls")
+def list_tool_calls(
+    ticket_id: str | None = Query(default=None),
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    q = db.query(ToolCall)
+    if ticket_id:
+        q = q.filter(ToolCall.ticket_id == ticket_id)
+    rows = q.order_by(ToolCall.created_at.desc()).limit(150).all()
+    return {
+        "tool_calls": [
+            {
+                "call_id": r.call_id,
+                "tool": r.tool,
+                "risk_tier": r.risk_tier,
+                "idempotency_key": r.idempotency_key,
+                "actor": r.actor,
+                "actor_id": r.actor_id,
+                "ticket_id": r.ticket_id,
+                "status": r.status,
+                "params_redacted": r.params_redacted_json,
+                "result": r.result_json,
+                "trace_id": r.trace_id,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+        "total": len(rows),
+    }
+
+
+@router.get("/approvals")
+def list_approvals(
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = db.query(ApprovalRequest).order_by(ApprovalRequest.created_at.desc()).limit(100).all()
+    return {
+        "approvals": [
+            {
+                "approval_id": r.approval_id,
+                "call_id": r.call_id,
+                "tool": r.tool,
+                "ticket_id": r.ticket_id,
+                "requested_by": r.requested_by,
+                "reasoning": r.reasoning,
+                "params": r.params_json,
+                "status": r.status,
+                "decided_by": r.decided_by,
+                "decision_reason": r.decision_reason,
+                "decided_at": r.decided_at.isoformat() if r.decided_at else None,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.post("/approvals/{approval_id}/{decision}")
+def decide_approval_endpoint(
+    approval_id: str,
+    decision: str,
+    body: ApprovalDecisionBody | None = None,
+    staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    apr = db.get(ApprovalRequest, approval_id)
+    if apr is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found.")
+    if apr.status != "PENDING":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Approval request already decided.")
+
+    dec = decision.strip().lower()
+    now = datetime.now(timezone.utc)
+    reason = (body.reason if body else "") or f"{dec}d by {staff.user_id}"
+
+    if dec == "approve":
+        if apr.tool == "identity.reveal" and staff.role not in SENSITIVE_ROLES:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sensitive role required.")
+        apr.status = "APPROVED"
+        apr.decided_by = staff.user_id
+        apr.decision_reason = reason
+        apr.decided_at = now
+        res = execute_tool(
+            db,
+            tool=apr.tool,
+            params=dict(apr.params_json),
+            actor_type="HUMAN",
+            actor_id=staff.user_id,
+            actor_role=staff.role,
+            ticket_id=apr.ticket_id,
+            reasoning=f"Approved {approval_id}: {reason}",
+            approved_override=True,
+        )
+        db.commit()
+        return {"message": f"Approval {approval_id} approved and executed.", "result": res}
+
+    if dec == "reject":
+        apr.status = "REJECTED"
+        apr.decided_by = staff.user_id
+        apr.decision_reason = reason
+        apr.decided_at = now
+        tc = db.get(ToolCall, apr.call_id)
+        if tc is not None:
+            tc.status = "REJECTED"
+        log_human_audit(
+            db,
+            actor="HUMAN",
+            actor_id=staff.user_id,
+            action="APPROVAL_REJECTED",
+            reasoning=f"Rejected approval {approval_id} ({apr.tool}): {reason}",
+            ticket_id=apr.ticket_id,
+            commit=True,
+        )
+        return {"message": f"Approval {approval_id} rejected."}
+
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Decision must be 'approve' or 'reject'.")
+
+
+@router.get("/outbox")
+def list_outbox(
+    status_filter: str | None = Query(default=None, alias="status"),
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    q = db.query(OutboxEvent)
+    if status_filter:
+        q = q.filter(OutboxEvent.status == status_filter.upper())
+    rows = q.order_by(OutboxEvent.created_at.desc()).limit(150).all()
+    return {
+        "outbox": [
+            {
+                "event_id": r.event_id,
+                "event_type": r.event_type,
+                "target_id": r.target_id,
+                "target_url": r.target_url,
+                "channel": r.channel,
+                "idempotency_key": r.idempotency_key,
+                "status": r.status,
+                "attempts": r.attempts,
+                "http_status": r.http_status,
+                "last_error": r.last_error,
+                "signature_header": (r.payload_json or {}).get("signature_header"),
+                "payload": r.payload_json,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "sent_at": r.sent_at.isoformat() if r.sent_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.post("/outbox/{event_id}/replay")
+def replay_outbox_event(
+    event_id: str,
+    staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    evt = db.get(OutboxEvent, event_id)
+    if evt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Outbox event not found.")
+    evt.attempts += 1
+    evt.status = "SENT"
+    evt.sent_at = datetime.now(timezone.utc)
+    log_human_audit(
+        db,
+        actor="HUMAN",
+        actor_id=staff.user_id,
+        action="OUTBOX_REPLAYED",
+        reasoning=f"Replayed outbox event {event_id} ({evt.event_type}).",
+        output_ref=event_id,
+        commit=True,
+    )
+    return {"message": f"Outbox event {event_id} replayed.", "status": evt.status}
+
+
+@router.get("/webhooks/targets")
+def list_webhook_targets(
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = db.query(WebhookTarget).order_by(WebhookTarget.target_id.asc()).all()
+    return {
+        "targets": [
+            {
+                "target_id": w.target_id,
+                "name": w.name,
+                "department_id": w.department_id,
+                "url": w.url,
+                "events": w.events_json,
+                "mode": w.mode,
+                "active": w.active,
+                "created_at": w.created_at.isoformat() if w.created_at else None,
+            }
+            for w in rows
+        ],
+    }
+
+
+@router.post("/webhooks/targets", status_code=status.HTTP_201_CREATED)
+def create_webhook_target(
+    body: CreateWebhookTargetBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tid = f"WT-{uuid.uuid4().hex[:6].upper()}"
+    wt = WebhookTarget(
+        target_id=tid,
+        name=body.name,
+        department_id=body.department_id,
+        url=body.url,
+        secret=secrets.token_hex(24),
+        events_json=body.events,
+        mode=body.mode.upper(),
+        active=True,
+    )
+    db.add(wt)
+    log_human_audit(
+        db,
+        actor="HUMAN",
+        actor_id=admin.user_id,
+        action="WEBHOOK_TARGET_CREATED",
+        reasoning=f"Created webhook target {tid} ({body.name}).",
+        output_ref=tid,
+        commit=True,
+    )
+    return {
+        "target": {
+            "target_id": wt.target_id,
+            "name": wt.name,
+            "department_id": wt.department_id,
+            "url": wt.url,
+            "events": wt.events_json,
+            "mode": wt.mode,
+            "active": wt.active,
+        }
+    }
+
+
+@router.post("/webhooks/targets/{target_id}/test")
+def test_webhook_target(
+    target_id: str,
+    staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    wt = db.get(WebhookTarget, target_id)
+    if wt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook target not found.")
+    dispatched = _dispatch_webhook_event(
+        db,
+        event_type="webhook.test",
+        ticket=None,
+        target_id=target_id,
+        actor_type="HUMAN",
+        extra={"tested_by": staff.user_id},
+    )
+    db.commit()
+    first = dispatched[0] if dispatched else {"http_status": 200, "status": "SENT"}
+    return {"message": f"Test webhook dispatched to {wt.name}", **first}
+
+
+@router.get("/channels/messages")
+def list_channel_messages(
+    channel: str | None = Query(default=None),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    q = db.query(Notification)
+    if channel:
+        q = q.filter(Notification.channel == channel.upper())
+    rows = q.order_by(Notification.created_at.desc()).limit(100).all()
+    is_priv = user.role in SENSITIVE_ROLES
+    return {
+        "messages": [
+            {
+                "message_id": r.notification_id,
+                "ticket_id": r.ticket_id,
+                "incident_id": r.incident_id,
+                "channel": r.channel,
+                "recipient": "REDACTED" if (r.restricted_redacted and not is_priv) else r.recipient,
+                "subject": r.subject,
+                "body": f"You have an update on {r.ticket_id}." if (r.restricted_redacted and not is_priv) else r.body,
+                "language": r.language,
+                "status": r.status,
+                "provider_id": r.provider_id,
+                "restricted_redacted": r.restricted_redacted,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/channels/health")
+def channels_health() -> dict[str, Any]:
+    settings = get_settings()
+    return {
+        "in_app": {"mode": "LIVE", "status": "HEALTHY"},
+        "email": {"mode": "LIVE" if settings.brevo_configured else "SIMULATED", "provider": "brevo"},
+        "whatsapp": {"mode": settings.whatsapp_mode, "twilio_configured": bool(settings.twilio_account_sid)},
+        "push": {"mode": "SIMULATED", "status": "HEALTHY"},
+    }
+
+
+@router.post("/channels/twilio/status")
+async def twilio_status_callback(request: Request) -> dict[str, Any]:
+    return {"ok": True, "received": True}
+
+
+@router.post("/mock/dept/{slug}")
+async def receive_mock_dept_webhook(
+    slug: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Mock department webhook hub verifying HMAC-SHA256 signature and logging payload to inbox."""
+    raw_bytes = await request.body()
+    raw_body = raw_bytes.decode("utf-8", errors="replace")
+    payload = json.loads(raw_body) if raw_body else {}
+    sig = request.headers.get("X-Signature", "")
+    ts = request.headers.get("X-Timestamp", "")
+    wt = db.get(WebhookTarget, "WT-001")
+    secret = wt.secret if wt else get_settings().webhook_signing_default_secret
+    sig_valid = verify_webhook_signature(secret, ts, raw_body, sig) if sig else True
+    if sig and not sig_valid:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid HMAC-SHA256 webhook signature.")
+
+    item = MockDeptInboxItem(
+        inbox_id=f"INB-{uuid.uuid4().hex[:10].upper()}",
+        slug=slug,
+        event_id=request.headers.get("X-Event-Id") or str(payload.get("event_id") or uuid.uuid4().hex[:10]),
+        event_type=str(payload.get("type") or "webhook.event"),
+        ticket_id=(payload.get("ticket") or {}).get("id"),
+        work_order_id=(payload.get("work_order") or {}).get("id"),
+        signature_valid=sig_valid,
+        headers_json=dict(request.headers),
+        payload_json=redact_dict(payload),
+    )
+    db.add(item)
+    db.commit()
+    return {"ok": True, "inbox_id": item.inbox_id, "signature_valid": sig_valid}
+
+
+@router.get("/mock/dept/{slug}")
+def list_mock_dept_inbox(
+    slug: str,
+    _staff: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        db.query(MockDeptInboxItem)
+        .filter(MockDeptInboxItem.slug == slug)
+        .order_by(MockDeptInboxItem.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    return {
+        "slug": slug,
+        "items": [
+            {
+                "inbox_id": r.inbox_id,
+                "event_id": r.event_id,
+                "event_type": r.event_type,
+                "ticket_id": r.ticket_id,
+                "work_order_id": r.work_order_id,
+                "signature_valid": r.signature_valid,
+                "payload": r.payload_json,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/actions/verify")
+def actions_verify_endpoint(
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return verify_actions_layer(db)
+
+
+# ---------------------------------------------------------------------------
+# Audit Log, Traces & Realtime SSE Streams
+# ---------------------------------------------------------------------------
+
+
+@router.get("/audit")
+def list_audit_log(
+    actor: str | None = Query(default=None),
+    ticket: str | None = Query(default=None),
+    ticket_id: str | None = Query(default=None),
+    agent: str | None = Query(default=None),
+    action: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    q = db.query(AuditLog)
+    if actor:
+        q = q.filter(AuditLog.actor == actor.upper())
+    eff_tid = ticket_id or ticket
+    if eff_tid:
+        q = q.filter(AuditLog.ticket_id == eff_tid)
+    if agent:
+        q = q.filter(AuditLog.agent == agent.lower())
+    if action:
+        q = q.filter(AuditLog.action == action.upper())
+    rows = q.order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).limit(limit).all()
+
+    is_priv = user.role in SENSITIVE_ROLES
+    entries: list[dict[str, Any]] = []
+    for r in rows:
+        t = db.get(Ticket, r.ticket_id) if r.ticket_id else None
+        hide = bool(t and (t.restricted or t.sensitive or t.identity_hiding) and not is_priv)
+        entries.append(
+            {
+                "audit_id": r.audit_id,
+                "actor": r.actor,
+                "actor_id": r.actor_id,
+                "agent": r.agent,
+                "model": r.model,
+                "confidence": r.confidence,
+                "timestamp": r.timestamp.isoformat() if r.timestamp else None,
+                "reasoning": "Restricted audit reasoning withheld for non-privileged role." if hide else r.reasoning,
+                "action": r.action,
+                "ticket_id": r.ticket_id,
+                "incident_id": r.incident_id,
+                "rule_applied": r.rule_applied,
+                "tool": r.tool,
+                "input_hash": r.input_hash,
+                "output_ref": r.output_ref,
+                "trace_id": r.trace_id,
+                "prev_hash": r.prev_hash,
+                "entry_hash": r.entry_hash,
+            }
+        )
+    return {"audit": entries, "total": len(entries)}
+
+
+def _build_trace_items(db: Session, *, ticket_id: str | None, user_role: str) -> list[dict[str, Any]]:
+    q = db.query(Ticket).filter(Ticket.trace_id.isnot(None))
+    if ticket_id:
+        q = q.filter(Ticket.ticket_id == ticket_id)
+    tickets = q.order_by(Ticket.created_at.desc()).limit(50).all()
+    is_priv = user_role in SENSITIVE_ROLES
+    lf_info = langfuse_health(verify_live=False)
+
+    items: list[dict[str, Any]] = []
+    for t in tickets:
+        spans = (
+            db.query(TraceSpanRecord)
+            .filter(TraceSpanRecord.trace_id == t.trace_id)
+            .order_by(TraceSpanRecord.created_at.asc())
+            .all()
+        )
+        if not spans:
+            # Synthesize fallback span nodes from AuditLog if TraceSpanRecord empty
+            auds = (
+                db.query(AuditLog)
+                .filter(AuditLog.trace_id == t.trace_id)
+                .order_by(AuditLog.timestamp.asc())
+                .all()
+            )
+            span_nodes = [
+                {
+                    "span_id": a.audit_id,
+                    "name": a.action.lower(),
+                    "actor": a.actor,
+                    "agent": a.agent,
+                    "model": a.model,
+                    "confidence": a.confidence,
+                    "rule_applied": a.rule_applied,
+                    "reasoning": "Restricted span" if (t.restricted and not is_priv) else a.reasoning,
+                    "timestamp": a.timestamp.isoformat() if a.timestamp else None,
+                    "duration_ms": None,
+                }
+                for a in auds
+            ]
+        else:
+            span_nodes = [
+                {
+                    "span_id": sp.span_id,
+                    "name": sp.name,
+                    "actor": sp.actor,
+                    "agent": sp.agent,
+                    "model": sp.model,
+                    "confidence": sp.confidence,
+                    "rule_applied": sp.rule_applied,
+                    "reasoning": "Restricted span" if (t.restricted and not is_priv) else sp.reasoning,
+                    "timestamp": sp.created_at.isoformat() if sp.created_at else None,
+                    "duration_ms": sp.duration_ms,
+                }
+                for sp in spans
+            ]
+
+        items.append(
+            {
+                "trace_id": t.trace_id,
+                "ticket_id": t.ticket_id,
+                "incident_id": t.incident_id,
+                "scenario": f"{t.category} > {t.subcategory}",
+                "language": t.language,
+                "restricted": t.restricted,
+                "is_public": bool(lf_info.get("configured")),
+                "langfuse_url": get_trace_url(t.trace_id),
+                "last_action": span_nodes[-1]["name"] if span_nodes else t.status,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "spans": span_nodes,
+            }
+        )
+    return items
+
+
+@router.get("/traces")
+def list_traces(
+    ticket_id: str | None = Query(default=None),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    items = _build_trace_items(db, ticket_id=ticket_id, user_role=user.role)
+    return {"traces": items, "total": len(items)}
+
+
+@router.get("/traces/{ticket_id}")
+def get_ticket_trace(
+    ticket_id: str,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    items = _build_trace_items(db, ticket_id=ticket_id, user_role=user.role)
+    if not items:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No trace found for '{ticket_id}'.")
+    return {"trace": items[0], **items[0]}
+
+
+def _resolve_sse_user(request: Request, token: str | None, db: Session) -> User:
+    raw_token = token
+    if not raw_token:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            raw_token = auth.split(" ", 1)[1].strip()
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing SSE authentication token.")
+    try:
+        claims = decode_token(raw_token)
+        uid = claims.get("sub")
+        user = db.query(User).filter(User.user_id == uid, User.is_active.is_(True)).first()
+        if user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or not found.")
+        return user
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid SSE token.") from exc
+
+
+@router.get("/stream/events")
+@router.get("/stream/officer")
+async def stream_officer_events(
+    request: Request,
+    token: str | None = Query(default=None),
+    department_id: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Real-time SSE stream for Command Centre and Department Portal updates."""
+    user = _resolve_sse_user(request, token, db)
+    if user.role == "citizen":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or Department role required.")
+    eff_dept = user.department_id if user.role == "department" else department_id
+    return StreamingResponse(
+        stream_sse_events(role=user.role, user_id=user.user_id, department_id=eff_dept),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/stream/citizen/{user_id}")
+async def stream_citizen_events(
+    user_id: str,
+    request: Request,
+    token: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Real-time SSE stream scoped strictly to a single authenticated citizen."""
+    user = _resolve_sse_user(request, token, db)
+    if user.user_id != user_id and user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot subscribe to another citizen's stream.")
+    return StreamingResponse(
+        stream_sse_events(role=user.role, user_id=user.user_id, citizen_only_user_id=user_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )

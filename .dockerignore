@@ -1,0 +1,15 @@
+**
+!backend/Dockerfile
+!backend/requirements.txt
+!backend/app/**
+!backend/seed/**
+!docs/datasets/*.csv
+**/__pycache__/
+**/*.pyc
+**/*.db
+**/*.sqlite*
+**/.env
+**/.env.*
+backend/.venv/**
+backend/data/**
+backend/tests/**

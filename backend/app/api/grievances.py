@@ -1,0 +1,562 @@
+"""Grievances & Citizen Portal API Router: dashboard, ticket tracking, attachments, resolution confirm & dispute."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.agents.action import (
+    PolicyGuardrailError,
+    ToolGatewayError,
+    execute_tool,
+    handle_citizen_confirm_resolution,
+    handle_citizen_dispute,
+)
+from app.agents.rag import index_attachment
+from app.core.audit import log_ai_audit, log_human_audit
+from app.core.database import get_db
+from app.core.llm import get_llm_client
+from app.core.media import MediaValidationError, store_media_attachment
+from app.core.rbac import (
+    SENSITIVE_ROLES,
+    STAFF_ROLES,
+    ActorPrincipal,
+    get_current_actor,
+    get_current_user,
+    require_department_or_staff,
+)
+from app.core.redact import redact_text
+from app.db.models import Attachment, Draft, Notification, Ticket, TicketTimeline, User, WorkOrder
+
+router = APIRouter(prefix="/api", tags=["grievances"])
+
+
+class DisputeRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=600)
+
+
+class ConfirmResolutionRequest(BaseModel):
+    note: str = Field(default="Citizen confirmed satisfactory resolution.", max_length=400)
+
+
+class StatusUpdateRequest(BaseModel):
+    status: str = Field(min_length=2, max_length=48)
+    reason: str = Field(default="", max_length=500)
+    resolution_text: str | None = None
+
+
+class AssignTicketRequest(BaseModel):
+    department_id: str = Field(min_length=2, max_length=32)
+    assignee_id: str | None = None
+    reason: str = Field(default="Assigned via API", max_length=400)
+
+
+class UnlinkRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=400)
+
+
+def _serialize_ticket_for_caller(ticket: Ticket, caller_role: str, caller_user_id: str) -> dict[str, Any]:
+    is_owner = ticket.user_id == caller_user_id
+    is_restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
+    is_privileged = caller_role in SENSITIVE_ROLES or is_owner
+
+    if is_restricted and not is_privileged:
+        return {
+            "ticket_id": ticket.ticket_id,
+            "incident_id": ticket.incident_id,
+            "citizen_pseudonym": "ANON-RESTRICTED",
+            "category_id": ticket.category_id,
+            "category": ticket.category,
+            "subcategory": ticket.subcategory if caller_role == "department" else "Restricted",
+            "department_id": ticket.department_id,
+            "department": ticket.department,
+            "status": ticket.status,
+            "urgency": ticket.urgency,
+            "priority_score": ticket.priority_score,
+            "priority_band": ticket.priority_band,
+            "summary_en": "[RESTRICTED CASE — Sensitive Cell access required]",
+            "description": "[REDACTED]",
+            "language": ticket.language,
+            "location": "Restricted",
+            "sensitive": ticket.sensitive,
+            "identity_hiding": ticket.identity_hiding,
+            "restricted": True,
+            "sla_days": ticket.sla_days,
+            "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
+            "was_disputed": ticket.was_disputed,
+            "reopen_count": ticket.reopen_count,
+            "last_actor": ticket.last_actor,
+            "created_at": ticket.created_at.isoformat() if ticket.created_at else None,
+            "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
+        }
+
+    return {
+        "ticket_id": ticket.ticket_id,
+        "draft_id": ticket.draft_id,
+        "incident_id": ticket.incident_id,
+        "citizen_pseudonym": ticket.citizen_pseudonym if not ticket.identity_hiding else f"ANON-{ticket.ticket_id[-4:]}",
+        "category_id": ticket.category_id,
+        "category": ticket.category,
+        "subcategory": ticket.subcategory,
+        "department_id": ticket.department_id,
+        "department": ticket.department,
+        "assignee_id": ticket.assignee_id,
+        "status": ticket.status,
+        "urgency": ticket.urgency,
+        "priority_score": ticket.priority_score,
+        "priority_band": ticket.priority_band,
+        "priority_factors": ticket.priority_factors_json,
+        "description": ticket.description if is_owner else ticket.description_scrubbed,
+        "description_en": ticket.summary_en,
+        "summary_en": ticket.summary_en,
+        "language": ticket.language,
+        "location": ticket.location,
+        "location_id": ticket.location_id,
+        "sentiment": ticket.sentiment_json,
+        "sensitive": ticket.sensitive,
+        "identity_hiding": ticket.identity_hiding,
+        "restricted": ticket.restricted,
+        "sla_days": ticket.sla_days,
+        "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
+        "was_disputed": ticket.was_disputed,
+        "reopen_count": ticket.reopen_count,
+        "resolution_text": ticket.resolution_text,
+        "last_actor": ticket.last_actor,
+        "trace_id": ticket.trace_id,
+        "created_at": ticket.created_at.isoformat() if ticket.created_at else None,
+        "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
+    }
+
+
+@router.get("/citizen/dashboard")
+def citizen_dashboard(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return authenticated citizen's own tickets, drafts, and notifications."""
+    tickets = (
+        db.query(Ticket)
+        .filter(Ticket.user_id == user.user_id)
+        .order_by(Ticket.created_at.desc())
+        .all()
+    )
+    drafts = (
+        db.query(Draft)
+        .filter(Draft.user_id == user.user_id, Draft.status != "SUBMITTED")
+        .order_by(Draft.updated_at.desc())
+        .limit(20)
+        .all()
+    )
+    notifs = (
+        db.query(Notification)
+        .filter(Notification.user_id == user.user_id)
+        .order_by(Notification.created_at.desc())
+        .limit(30)
+        .all()
+    )
+    return {
+        "citizen_pseudonym": user.pseudonym,
+        "counts": {
+            "total_tickets": len(tickets),
+            "open_tickets": sum(1 for t in tickets if t.status not in {"CLOSED", "CLOSED_AUTO"}),
+            "pending_confirmation": sum(1 for t in tickets if t.status == "RESOLVED_PENDING_CITIZEN"),
+            "active_drafts": sum(1 for d in drafts if d.status != "CANCELLED"),
+        },
+        "tickets": [_serialize_ticket_for_caller(t, user.role, user.user_id) for t in tickets],
+        "drafts": [
+            {
+                "draft_id": d.draft_id,
+                "status": d.status,
+                "version": d.version,
+                "category": d.category,
+                "subcategory": d.subcategory,
+                "location": d.location,
+                "urgency": d.urgency,
+                "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+            }
+            for d in drafts
+        ],
+        "notifications": [
+            {
+                "notification_id": n.notification_id,
+                "ticket_id": n.ticket_id,
+                "channel": n.channel,
+                "subject": n.subject,
+                "body": n.body,
+                "status": n.status,
+                "created_at": n.created_at.isoformat() if n.created_at else None,
+            }
+            for n in notifs
+        ],
+    }
+
+
+@router.get("/grievances")
+def list_grievances(
+    status_filter: str | None = Query(default=None, alias="status"),
+    dept: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """List grievances scoped cleanly by caller RBAC role."""
+    q = db.query(Ticket)
+    if user.role == "citizen":
+        q = q.filter(Ticket.user_id == user.user_id)
+    elif user.role == "department" and user.department_id:
+        q = q.filter(Ticket.department_id == user.department_id)
+    if dept and user.role in STAFF_ROLES:
+        q = q.filter(Ticket.department_id == dept)
+    if status_filter:
+        q = q.filter(Ticket.status == status_filter.upper())
+    if category:
+        q = q.filter(Ticket.category == category)
+
+    rows = q.order_by(Ticket.priority_score.desc(), Ticket.created_at.desc()).limit(200).all()
+    return {
+        "grievances": [_serialize_ticket_for_caller(t, user.role, user.user_id) for t in rows],
+        "total": len(rows),
+    }
+
+
+@router.get("/grievances/{ticket_id}")
+def get_grievance(
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return a single ticket scoped by ownership & RBAC sensitivity guard."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Ticket '{ticket_id}' not found.")
+    if user.role == "citizen" and ticket.user_id != user.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view this ticket.")
+    if user.role == "department" and user.department_id and ticket.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ticket assigned to another department.")
+    if ticket.sensitive and user.role == "officer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restricted sensitive case: Sensitive Cell, Supervisor, or Admin access required.",
+        )
+
+    payload = _serialize_ticket_for_caller(ticket, user.role, user.user_id)
+    is_restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
+    is_privileged = user.role in SENSITIVE_ROLES or ticket.user_id == user.user_id
+
+    if not is_restricted or is_privileged:
+        atts = (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id == ticket.ticket_id)
+            .order_by(Attachment.created_at.asc())
+            .all()
+        )
+        wo = (
+            db.query(WorkOrder)
+            .filter(WorkOrder.ticket_id == ticket.ticket_id)
+            .order_by(WorkOrder.created_at.desc())
+            .first()
+        )
+        if wo is None and ticket.incident_id:
+            wo = (
+                db.query(WorkOrder)
+                .filter(WorkOrder.incident_id == ticket.incident_id)
+                .order_by(WorkOrder.created_at.desc())
+                .first()
+            )
+        payload["attachments"] = [
+            {
+                "att_id": a.att_id,
+                "file_uri": a.file_uri,
+                "thumbnail_uri": a.thumbnail_uri,
+                "filename": a.filename,
+                "kind": "after" if a.work_order_id and (not wo or a.work_order_id == wo.work_order_id) else "before",
+                "vision_note_json": a.vision_note_json,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in atts
+        ]
+        if wo is not None:
+            payload["work_order"] = {
+                "work_order_id": wo.work_order_id,
+                "status": wo.status,
+                "before_photo_url": wo.before_photo_url,
+                "after_photo_url": wo.after_photo_url,
+                "ai_verification_json": wo.ai_verification_json,
+                "notes": wo.notes,
+            }
+            payload["before_photo_url"] = wo.before_photo_url or (atts[0].file_uri if atts else None)
+            payload["after_photo_url"] = wo.after_photo_url
+            payload["ai_verification"] = wo.ai_verification_json
+        elif atts:
+            payload["before_photo_url"] = atts[0].file_uri
+
+    return {"ticket": payload}
+
+
+@router.get("/grievances/{ticket_id}/timeline")
+def get_grievance_timeline(
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return ordered TicketTimeline events for a ticket."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Ticket '{ticket_id}' not found.")
+    if user.role == "citizen" and ticket.user_id != user.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
+    if ticket.sensitive and user.role == "officer":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted case timeline.")
+
+    events = (
+        db.query(TicketTimeline)
+        .filter(TicketTimeline.ticket_id == ticket_id)
+        .order_by(TicketTimeline.created_at.asc(), TicketTimeline.id.asc())
+        .all()
+    )
+    return {
+        "ticket_id": ticket_id,
+        "timeline": [
+            {
+                "event_id": e.event_id,
+                "ticket_id": e.ticket_id,
+                "incident_id": e.incident_id,
+                "event_type": e.event_type,
+                "status_from": e.status_from,
+                "status_to": e.status_to,
+                "actor": e.actor,
+                "actor_id": e.actor_id,
+                "actor_role": e.actor_role,
+                "model": e.model,
+                "confidence": e.confidence,
+                "reasoning": redact_text(e.reasoning)[0] if (ticket.restricted and user.role not in SENSITIVE_ROLES and ticket.user_id != user.user_id) else e.reasoning,
+                "rule_applied": (e.details_json or {}).get("rule_applied"),
+                "trace_id": e.trace_id,
+                "created_at": e.created_at.isoformat() if e.created_at else None,
+            }
+            for e in events
+        ],
+    }
+
+
+@router.post("/tickets/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
+@router.post("/grievances/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
+async def attach_ticket_photo(
+    ticket_id: str,
+    file: UploadFile = File(...),
+    analyse: bool = Query(default=True),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Attach post-confirmation photo evidence to an open ticket and index in Qdrant."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    if user.role == "citizen" and ticket.user_id != user.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
+    if ticket.status in {"CLOSED", "CLOSED_AUTO"}:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cannot attach photo to closed ticket.")
+
+    raw_bytes = await file.read()
+    try:
+        stored = store_media_attachment(
+            db,
+            raw_bytes=raw_bytes,
+            original_filename=file.filename or "evidence.jpg",
+            content_type=file.content_type,
+            uploaded_by=user.user_id,
+            ticket_id=ticket.ticket_id,
+            commit=False,
+        )
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    att = db.get(Attachment, stored["att_id"])
+    ai_note = None
+    if analyse and att is not None:
+        ai_note = get_llm_client().analyze_image(
+            raw_bytes,
+            content_type=stored["content_type"],
+            draft_context=ticket.summary_en or ticket.description_scrubbed,
+            mode="intake",
+        )
+        att.vision_note_json = ai_note
+        att.contains_faces = bool(ai_note.get("contains_faces", False))
+        log_ai_audit(
+            db,
+            agent="intake",
+            model=str(ai_note.get("model") or "vision-fallback"),
+            confidence=float(ai_note.get("confidence", 0.5)),
+            reasoning=f"Ticket {ticket.ticket_id} photo note (unverified): {ai_note.get('observation')}",
+            action="IMAGE_ANALYSED",
+            ticket_id=ticket.ticket_id,
+            output_ref=f"attachments/{att.att_id}",
+            trace_id=ticket.trace_id,
+        )
+        index_attachment(
+            db,
+            att,
+            category=ticket.category,
+            subcategory=ticket.subcategory,
+            restricted=ticket.restricted,
+            trace_id=ticket.trace_id,
+        )
+
+    log_human_audit(
+        db,
+        actor="CITIZEN" if user.role == "citizen" else "HUMAN",
+        actor_id=user.user_id,
+        action="IMAGE_ATTACHED",
+        reasoning=f"Attached evidence photo {stored['att_id']} to ticket {ticket.ticket_id}.",
+        ticket_id=ticket.ticket_id,
+        output_ref=f"attachments/{stored['att_id']}",
+        trace_id=ticket.trace_id,
+        commit=True,
+    )
+    return {"attachment": {**stored, "ai_note": ai_note}}
+
+
+@router.post("/tickets/{ticket_id}/confirm-resolution")
+@router.post("/grievances/{ticket_id}/confirm-resolution")
+def confirm_resolution(
+    ticket_id: str,
+    body: ConfirmResolutionRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Citizen confirms proposed/completed resolution -> closes ticket under CITIZEN actor."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    if ticket.user_id != user.user_id and user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the ticket owner may confirm resolution.")
+
+    req = body or ConfirmResolutionRequest()
+    res = handle_citizen_confirm_resolution(db, ticket=ticket, citizen_user=user, note=req.note)
+    db.commit()
+    db.refresh(ticket)
+    return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}
+
+
+@router.post("/tickets/{ticket_id}/dispute")
+@router.post("/grievances/{ticket_id}/dispute")
+def dispute_resolution(
+    ticket_id: str,
+    body: DisputeRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Citizen disputes resolution -> auto-reopens ticket into Human Review (Policy R-09)."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    if ticket.user_id != user.user_id and user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the ticket owner may dispute resolution.")
+
+    res = handle_citizen_dispute(db, ticket=ticket, citizen_user=user, reason=body.reason)
+    db.commit()
+    db.refresh(ticket)
+    return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}
+
+
+@router.patch("/tickets/{ticket_id}/status")
+@router.post("/tickets/{ticket_id}/status")
+@router.patch("/grievances/{ticket_id}/status")
+@router.post("/grievances/{ticket_id}/status")
+def update_ticket_status(
+    ticket_id: str,
+    body: StatusUpdateRequest,
+    actor: ActorPrincipal = Depends(get_current_actor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Update ticket status via Single Tool Gateway (blocks AI_SYSTEM closing sensitive tickets!)."""
+    if actor.actor_type == "CITIZEN":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Citizens use confirm-resolution or dispute endpoints.")
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+
+    target_status = body.status.strip().upper()
+    tool_name = "ticket.close" if target_status in {"CLOSED", "CLOSED_AUTO"} else "ticket.update_status"
+    try:
+        res = execute_tool(
+            db,
+            tool=tool_name,
+            params={"ticket_id": ticket_id, "status": target_status, "resolution_text": body.resolution_text},
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            actor_role=actor.role,
+            ticket_id=ticket_id,
+            reasoning=body.reason or f"Status update to {target_status}",
+            model=f"agent:{actor.agent_name}" if actor.actor_type == "AI_SYSTEM" else None,
+            confidence=0.9 if actor.actor_type == "AI_SYSTEM" else None,
+        )
+        db.commit()
+        db.refresh(ticket)
+        return {"ok": True, "result": res, "status": ticket.status}
+    except PolicyGuardrailError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.message) from exc
+    except ToolGatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post("/tickets/{ticket_id}/assign")
+@router.post("/grievances/{ticket_id}/assign")
+def assign_ticket_endpoint(
+    ticket_id: str,
+    body: AssignTicketRequest,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Assign ticket department/assignee through Single Tool Gateway."""
+    try:
+        res = execute_tool(
+            db,
+            tool="ticket.assign",
+            params={
+                "ticket_id": ticket_id,
+                "department_id": body.department_id,
+                "assignee_id": body.assignee_id,
+            },
+            actor_type="HUMAN" if user.role != "department" else "DEPARTMENT",
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=ticket_id,
+            reasoning=body.reason,
+        )
+        db.commit()
+        return {"ok": True, "result": res}
+    except ToolGatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post("/tickets/{ticket_id}/unlink-request")
+@router.post("/grievances/{ticket_id}/unlink-request")
+def request_unlink_ticket(
+    ticket_id: str,
+    body: UnlinkRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Citizen submits 'this is a different issue' unlink request for human review."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    if user.role == "citizen" and ticket.user_id != user.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
+
+    execute_tool(
+        db,
+        tool="ticket.add_timeline",
+        params={"ticket_id": ticket_id, "event_type": "UNLINK_REQUESTED", "note": f"Citizen requested incident unlink: {body.reason}"},
+        actor_type="CITIZEN",
+        actor_id=user.user_id,
+        actor_role=user.role,
+        ticket_id=ticket_id,
+        reasoning=body.reason,
+    )
+    db.commit()
+    return {"ok": True, "message": "Unlink request flagged for human Command Centre review."}

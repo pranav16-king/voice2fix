@@ -1,0 +1,242 @@
+"""Tests for per-subagent .env API key routing, multi-key backup failover, Whisper STT, and HI/MR/EN live analysis."""
+
+from __future__ import annotations
+
+import io
+import wave
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import get_settings
+from app.core.database import init_db, reset_engine_for_tests
+from app.core.llm import get_llm_client, reset_llm_client_for_tests
+from app.core.tracing import reset_tracing_for_tests
+from app.core.translate import _MEM_CACHE
+from app.main import create_app
+from app.services.events import clear_events_for_tests
+from app.services.vector import reset_vector_store_for_tests
+from seed.run import run_seed
+
+
+@pytest.fixture()
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    db_file = tmp_path / "voice_routing.db"
+    qdrant_dir = tmp_path / "qdrant"
+    uploads_dir = tmp_path / "uploads"
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+    monkeypatch.setenv("SQLITE_PATH", str(db_file))
+    monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
+    monkeypatch.setenv("QDRANT_URL", "")
+    monkeypatch.setenv("QDRANT_API_KEY", "")
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("MONGODB_URI", "")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-multilingual-voice-32b")
+
+    _MEM_CACHE.clear()
+    clear_events_for_tests()
+    get_settings.cache_clear()
+    reset_engine_for_tests()
+    reset_vector_store_for_tests()
+    reset_tracing_for_tests()
+    reset_llm_client_for_tests()
+    init_db()
+    run_seed(skip_vectors=True)
+    return monkeypatch
+
+
+def test_every_subagent_uses_dedicated_key_with_backup_chain(isolated_env: pytest.MonkeyPatch) -> None:
+    isolated_env.setenv("GROQ_API_KEY_INTAKE", "gsk_intake_test")
+    isolated_env.setenv("GROQ_API_KEY_ARENA", "gsk_arena_test")
+    isolated_env.setenv("GROQ_API_KEY_PILLARS", "gsk_pillars_test")
+    isolated_env.setenv("GROQ_API_KEY_SYNTH", "gsk_synth_test")
+    isolated_env.setenv("GROQ_API_KEY_EXTRA", "gsk_extra_test")
+    isolated_env.setenv("GROQ_API_KEY_EXTRA2", "gsk_extra2_test")
+    isolated_env.setenv("GROQ_API_KEY_FALLBACK", "gsk_fallback_test")
+    isolated_env.setenv("OPENROUTER_API_KEY", "sk-or-test-1")
+    isolated_env.setenv("OPENROUTER_API_KEY_2", "sk-or-test-2")
+    get_settings.cache_clear()
+    reset_llm_client_for_tests()
+
+    expected_primary = {
+        "intake": ("GROQ_API_KEY_INTAKE", "gsk_intake_test"),
+        "policy": ("GROQ_API_KEY_ARENA", "gsk_arena_test"),
+        "rag": ("GROQ_API_KEY_PILLARS", "gsk_pillars_test"),
+        "duplicate": ("GROQ_API_KEY_SYNTH", "gsk_synth_test"),
+        "predictive": ("GROQ_API_KEY_EXTRA", "gsk_extra_test"),
+        "action": ("GROQ_API_KEY_EXTRA2", "gsk_extra2_test"),
+    }
+
+    for agent_name, (env_slot, key_val) in expected_primary.items():
+        client = get_llm_client(agent_name)
+        chain = client.groq_key_chain()
+        assert chain[0] == (env_slot, key_val)
+        assert chain[1] == ("GROQ_API_KEY_FALLBACK", "gsk_fallback_test")
+        assert len({k for _, k in chain}) == len(chain)  # deduplicated
+        or_chain = client.openrouter_key_chain()
+        assert [s for s, _ in or_chain] == ["OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2"]
+
+    health = get_llm_client().health()
+    assert health["groq_unique_keys"] == 7
+    assert health["openrouter_keys"] == 2
+    assert set(health["agent_key_routing"].keys()) == set(expected_primary.keys())
+
+
+def test_backup_failover_rotates_groq_then_openrouter(isolated_env: pytest.MonkeyPatch) -> None:
+    isolated_env.setenv("GROQ_API_KEY_POLICY", "ignored")
+    isolated_env.setenv("GROQ_API_KEY_ARENA", "gsk_primary_rate_limited")
+    isolated_env.setenv("GROQ_API_KEY_FALLBACK", "gsk_backup_working")
+    isolated_env.setenv("OPENROUTER_API_KEY", "sk-or-backup")
+    get_settings.cache_clear()
+    reset_llm_client_for_tests()
+
+    attempted_keys: list[str] = []
+
+    def fake_groq_sdk(api_key: str) -> MagicMock:
+        mock = MagicMock()
+
+        def create(**_kwargs):
+            attempted_keys.append(api_key)
+            if api_key == "gsk_primary_rate_limited":
+                raise RuntimeError("429 Rate limit reached")
+            resp = MagicMock()
+            resp.choices = [MagicMock(message=MagicMock(content='{"fits": true, "confidence": 0.9}'))]
+            return resp
+
+        mock.chat.completions.create.side_effect = create
+        return mock
+
+    with patch("app.core.llm._get_groq_sdk", side_effect=fake_groq_sdk):
+        parsed, model = get_llm_client("policy").generate_json("sys", "usr")
+        assert parsed["fits"] is True
+        assert attempted_keys == ["gsk_primary_rate_limited", "gsk_backup_working"]
+        assert model == "openai/gpt-oss-120b"
+
+    # Now fail ALL Groq keys -> verify OpenRouter backup activates cleanly
+    or_attempts: list[str] = []
+
+    def fake_groq_fail(api_key: str) -> MagicMock:
+        mock = MagicMock()
+        mock.chat.completions.create.side_effect = RuntimeError("429 Quota exceeded")
+        return mock
+
+    def fake_or_sdk(api_key: str) -> MagicMock:
+        or_attempts.append(api_key)
+        mock = MagicMock()
+        resp = MagicMock()
+        resp.model = "openrouter/auto"
+        resp.choices = [MagicMock(message=MagicMock(content='{"fits": false, "confidence": 0.81}'))]
+        mock.chat.completions.create.return_value = resp
+        return mock
+
+    with (
+        patch("app.core.llm._get_groq_sdk", side_effect=fake_groq_fail),
+        patch("app.core.llm._get_openrouter_sdk", side_effect=fake_or_sdk),
+    ):
+        parsed2, model2 = get_llm_client("policy").generate_json("sys", "usr")
+        assert parsed2["fits"] is False
+        assert model2 == "openrouter/auto"
+        assert or_attempts == ["sk-or-backup"]
+
+
+def test_silent_wav_never_returns_fake_placeholder_transcript(isolated_env: pytest.MonkeyPatch) -> None:
+    app = create_app()
+    client = TestClient(app)
+
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Voice Citizen",
+            "email": "voice.citizen@test.local",
+            "password": "StrongPassword@123",
+            "mobile_number": "9876501234",
+            "preferred_language": "mr",
+        },
+    )
+    assert reg.status_code == 201
+    token = reg.json()["access_token"]
+    hdrs = {"Authorization": f"Bearer {token}"}
+
+    # Generate 0.5s silent WAV container -> faster-whisper decodes valid audio with zero speech -> HTTP 422 (no fake text)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 8000)
+
+    res = client.post(
+        "/api/chat/voice",
+        headers=hdrs,
+        files={"file": ("silence.wav", buf.getvalue(), "audio/wav")},
+        data={"language_hint": "auto"},
+    )
+    assert res.status_code == 422
+    assert "Voice note captured while STT provider offline" not in res.text
+
+
+def test_multilingual_hi_mr_en_live_analysis_and_spoken_reply(isolated_env: pytest.MonkeyPatch) -> None:
+    app = create_app()
+    client = TestClient(app)
+
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Pranav Khaire",
+            "email": "multilang@test.local",
+            "password": "StrongPassword@123",
+            "mobile_number": "9876504321",
+            "preferred_language": "en",
+        },
+    )
+    assert reg.status_code == 201
+    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # 1. Romanized Hindi spoken while UI is EN -> overrides to 'hi', routes to Water Supply, replies & speaks in Hindi
+    hi_res = client.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={"text": "Shivaji Nagar me paani ki pipeline toot gayi hai", "language": "en"},
+    )
+    assert hi_res.status_code == 200
+    hi_body = hi_res.json()
+    assert hi_body["analysis"]["detected_language"] == "hi"
+    assert hi_body["draft"]["language"] == "hi"
+    assert hi_body["draft"]["category_id"] == "C003"
+    assert hi_body["analysis"]["department"]
+    assert hi_body["speak_text"]
+    assert "विभाग" in hi_body["bot_message"]
+
+    # 2. Marathi Devanagari spoken -> detects 'mr', routes to Roads & Footpaths, replies & speaks in Marathi
+    mr_res = client.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={"text": "विष्णुपुरी गेट 4 जवळ रस्त्यावर मोठे खड्डे पडले आहेत", "language": "en"},
+    )
+    assert mr_res.status_code == 200
+    mr_body = mr_res.json()
+    assert mr_body["analysis"]["detected_language"] == "mr"
+    assert mr_body["draft"]["language"] == "mr"
+    assert mr_body["draft"]["category_id"] == "C001"
+    assert "विभाग" in mr_body["bot_message"]
+    assert mr_body["speak_text"]
+
+    # 3. English message -> detects 'en', returns English analysis + spoken summary
+    en_res = client.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={"text": "Streetlight not working near Vazirabad Chowk", "language": "en"},
+    )
+    assert en_res.status_code == 200
+    en_body = en_res.json()
+    assert en_body["analysis"]["detected_language"] == "en"
+    assert "Department:" in en_body["bot_message"]
+    assert en_body["speak_text"]

@@ -49,6 +49,13 @@ pnpm-debug.log*
 .env.*
 !.env.example
 
+# Local runtime databases, vector stores & compiler incremental caches
+*.db
+*.sqlite
+*.sqlite3
+backend/data/
+*.tsbuildinfo
+
 # OS & Editor artifacts
 .DS_Store
 Thumbs.db

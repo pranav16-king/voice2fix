@@ -1,0 +1,788 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ThemeProvider } from '../theme/ThemeProvider';
+import { TranslatorProvider } from '../i18n/TranslatorProvider';
+import { useAuthStore } from '../store/auth';
+import { apiClient } from '../api/client';
+import { ReviewQueuePage } from '../pages/cmd/ReviewQueuePage';
+import { DepartmentsAssetsPage } from '../pages/cmd/DepartmentsAssetsPage';
+import { AuditTracesPage } from '../pages/cmd/AuditTracesPage';
+import { CaseDetailPage } from '../pages/cmd/CaseDetailPage';
+import { PolicyConfigPage } from '../pages/cmd/PolicyConfigPage';
+import { OverviewPage } from '../pages/cmd/OverviewPage';
+import { PredictiveSlaPage } from '../pages/cmd/PredictiveSlaPage';
+import { ActionsOutboxPage } from '../pages/cmd/ActionsOutboxPage';
+import { DuplicateGroupsMapPage } from '../pages/cmd/DuplicateGroupsMapPage';
+import { LoginPage } from '../pages/auth/LoginPage';
+import { resolveNandedCoords } from '../utils/nandedGeo';
+
+function renderWithProviders(ui: React.ReactElement, initialRoute = '/') {
+  const qc = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <ThemeProvider>
+        <TranslatorProvider>
+          <MemoryRouter initialEntries={[initialRoute]}>{ui}</MemoryRouter>
+        </TranslatorProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('Voice2Fix Command Centre Phase 2', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useAuthStore.setState({
+      token: 'test-jwt-token',
+      isAuthenticated: true,
+      user: {
+        id: 'USR-STAFF-ADMIN',
+        email: 'admin@voice2fix.gov',
+        name: 'Voice2Fix Administrator',
+        role: 'admin',
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('ReviewQueuePage renders all required brief columns, unverified AI chips, and locks restricted rows for standard officers', async () => {
+    const queuePayload = {
+      queue: [
+        {
+          ticket_id: 'GRV-20261110-0015',
+          incident_id: 'INC-20261110-0004',
+          category_id: 'C003',
+          category: 'Water Supply',
+          subcategory: 'Pipeline leakage',
+          department_id: 'D002',
+          department: 'Water Supply Department',
+          status: 'IN_REVIEW',
+          urgency: 'HIGH',
+          priority_score: 76,
+          priority_band: 'HIGH',
+          summary_en: 'Burst water main in Ward 5 causing supply outage',
+          language: 'mr',
+          location: 'Ward 5, Nanded',
+          sentiment: { label: 'DISTRESSED', score: 0.86 },
+          confidence: { intake: 0.89, rag: 0.62, category_match: 0.91, final: 0.58 },
+          decision: 'HUMAN_REVIEW',
+          rule_applied: 'R-05',
+          policy_reasoning: 'Confidence below 0.70 threshold; routed to officer review.',
+          sensitive: false,
+          identity_hiding: false,
+          restricted: false,
+          duplicate_count: 4,
+          sla_days: 3,
+          sla_deadline: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+          alert_level: 'L2',
+          risk_band: 'HIGH',
+          was_disputed: false,
+          created_at: '2026-11-10T09:15:00Z',
+        },
+        {
+          ticket_id: 'GRV-20261110-0017',
+          incident_id: null,
+          category_id: 'C025',
+          category: 'Women Safety',
+          subcategory: 'Workplace harassment',
+          department_id: 'D017',
+          department: 'District Women Support Cell',
+          status: 'IN_REVIEW',
+          urgency: 'HIGH',
+          priority_score: 88,
+          priority_band: 'CRITICAL',
+          summary_en: 'Confidential harassment report inside municipal office',
+          language: 'en',
+          location: 'Nanded',
+          sentiment: { label: 'DISTRESSED', score: 0.94 },
+          confidence: { final: 0.81 },
+          decision: 'HUMAN_REVIEW_RESTRICTED',
+          rule_applied: 'R-01',
+          policy_reasoning: 'Sensitive category requires restricted human review.',
+          sensitive: true,
+          identity_hiding: true,
+          restricted: true,
+          duplicate_count: 1,
+          sla_days: 1,
+          sla_deadline: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+          was_disputed: false,
+          created_at: '2026-11-10T10:00:00Z',
+        },
+      ],
+    };
+
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: queuePayload });
+
+    // First render as standard 'officer' — restricted row summary must be masked/locked
+    useAuthStore.setState({
+      user: {
+        id: 'USR-STAFF-OFFICER',
+        email: 'officer@voice2fix.gov',
+        name: 'District Duty Officer',
+        role: 'officer',
+      },
+    });
+
+    renderWithProviders(<ReviewQueuePage />, '/cmd/queue');
+
+    await waitFor(() => {
+      expect(screen.getByText('GRV-20261110-0015')).toBeInTheDocument();
+    });
+
+    // Required brief columns
+    expect(screen.getByText('Ticket ID')).toBeInTheDocument();
+    expect(screen.getByText('AI Summary')).toBeInTheDocument();
+    expect(screen.getByText('Sentiment')).toBeInTheDocument();
+    expect(screen.getByText('Confidence')).toBeInTheDocument();
+    expect(screen.getByText('Priority')).toBeInTheDocument();
+    expect(screen.getByText('Policy Gate Rule')).toBeInTheDocument();
+    expect(screen.getByText('Duplicate Group')).toBeInTheDocument();
+    expect(screen.getByText('SLA / Alert')).toBeInTheDocument();
+
+    // Unverified AI chip + Duplicate group ×4 + Confidence + Policy Rule
+    expect(screen.getByText('Burst water main in Ward 5 causing supply outage')).toBeInTheDocument();
+    expect(screen.getByText('AI-generated, unverified')).toBeInTheDocument();
+    expect(screen.getByText('×4')).toBeInTheDocument();
+    expect(screen.getByText('0.58')).toBeInTheDocument();
+    expect(screen.getByText('R-05')).toBeInTheDocument();
+
+    // Restricted ticket is locked for 'officer'
+    expect(
+      screen.getByText('Restricted Case — Sensitive Cell or Admin access required'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Confidential harassment report inside municipal office'),
+    ).not.toBeInTheDocument();
+
+    // Filter chip test: click "Low confidence"
+    fireEvent.click(screen.getByRole('button', { name: /Low confidence/i }));
+    expect(screen.getByText('GRV-20261110-0015')).toBeInTheDocument();
+    expect(screen.queryByText('GRV-20261110-0017')).not.toBeInTheDocument();
+  });
+
+  it('DepartmentsAssetsPage submits Add New Department form to POST /api/directory/departments', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/directory/departments')) {
+        return {
+          data: {
+            departments: [
+              {
+                department_id: 'D001',
+                department_name: 'Public Works Department',
+                service_scope: 'Road maintenance',
+                jurisdiction_type: 'District-wide',
+                jurisdiction_mapping: 'All 16 sample talukas: Nanded; Ardhapur',
+                contact_email: 'pwd@example.invalid',
+                contact_channel: 'Email + Webhook',
+                mock_webhook_id: 'MOCK-WEBHOOK-D001',
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/master/categories')) {
+        return { data: { categories: [] } };
+      }
+      if (url.includes('/assets')) {
+        return {
+          data: {
+            assets: [],
+            live_counts: { departments: 1, category_master: 30, grievance_history: 800 },
+            vector_store: { mode: 'local', points_count: 800 },
+          },
+        };
+      }
+      return { data: { total: 0, mode: 'sqlite', results: [] } };
+    });
+
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      data: {
+        department: {
+          department_id: 'D021',
+          department_name: 'Solar Energy Department',
+          service_scope: 'Solar streetlights and rural microgrids',
+          jurisdiction_type: 'Taluka-specific',
+          jurisdiction_mapping: 'Jurisdictions: Nanded; Ardhapur',
+          contact_email: 'solar.nanded@example.org',
+          contact_channel: 'Email + Webhook',
+          mock_webhook_id: 'MOCK-WEBHOOK-D021',
+        },
+      },
+    });
+
+    renderWithProviders(<DepartmentsAssetsPage />, '/cmd/assets');
+
+    await waitFor(() => {
+      expect(screen.getByText('Public Works Department')).toBeInTheDocument();
+    });
+    expect(getSpy).toHaveBeenCalled();
+
+    // Open Add New Department Modal
+    fireEvent.click(screen.getAllByRole('button', { name: /Add New Department/i })[0]);
+
+    fireEvent.change(screen.getByLabelText('Department name'), {
+      target: { value: 'Solar Energy Department' },
+    });
+    fireEvent.change(screen.getByLabelText('Contact email'), {
+      target: { value: 'solar.nanded@example.org' },
+    });
+    fireEvent.change(screen.getByLabelText('Service scope'), {
+      target: { value: 'Solar streetlights and rural microgrids' },
+    });
+    fireEvent.change(screen.getByLabelText('Jurisdiction mapping'), {
+      target: { value: 'Nanded; Ardhapur' },
+    });
+    fireEvent.change(screen.getByLabelText('Department login password'), {
+      target: { value: 'SolarPass@123' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Department/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/directory/departments',
+        expect.objectContaining({
+          department_name: 'Solar Energy Department',
+          contact_email: 'solar.nanded@example.org',
+          service_scope: 'Solar streetlights and rural microgrids',
+          jurisdictions: ['Nanded', 'Ardhapur'],
+          initial_password: 'SolarPass@123',
+        }),
+      );
+    });
+  });
+
+  it('AuditTracesPage displays AI_SYSTEM actor badge, confidence, model, reasoning, and Langfuse traces', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/audit')) {
+        return {
+          data: {
+            audit: [
+              {
+                audit_id: 'AUD-000412',
+                actor: 'AI_SYSTEM',
+                actor_id: 'agent:policy',
+                agent: 'policy',
+                model: 'llama-3.3-70b-versatile',
+                confidence: 0.94,
+                timestamp: '2026-11-10T10:21:00Z',
+                reasoning: 'Routine Water Supply case mapped to D002 with 3 similar resolved cases.',
+                action: 'POLICY_DECISION',
+                ticket_id: 'GRV-20261110-0017',
+                rule_applied: 'P-ROUTE',
+                trace_id: '9f2c8e4d1234567890abcdef12345678',
+                entry_hash: 'abcdef1234567890abcdef',
+              },
+              {
+                audit_id: 'AUD-000413',
+                actor: 'HUMAN',
+                actor_id: 'USR-STAFF-ADMIN',
+                agent: null,
+                model: null,
+                confidence: null,
+                timestamp: '2026-11-10T10:25:00Z',
+                reasoning: 'Officer accepted AI routing recommendation.',
+                action: 'REVIEW_ACCEPT_AI',
+                ticket_id: 'GRV-20261110-0017',
+                rule_applied: null,
+                trace_id: '9f2c8e4d1234567890abcdef12345678',
+                entry_hash: '1234567890abcdef123456',
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/traces')) {
+        return {
+          data: {
+            traces: [
+              {
+                trace_id: '9f2c8e4d1234567890abcdef12345678',
+                ticket_id: 'GRV-20261110-0017',
+                scenario: 'scenario:auto_resolved',
+                langfuse_url: 'https://us.cloud.langfuse.com/trace/9f2c8e4d',
+                last_action: 'POLICY_DECISION',
+                spans: [
+                  {
+                    span_id: 'SP-1',
+                    name: 'policy_agent.decision',
+                    actor: 'AI_SYSTEM',
+                    model: 'llama-3.3-70b-versatile',
+                    confidence: 0.94,
+                    rule_applied: 'P-ROUTE',
+                    reasoning: 'Mapped via Category Master C003',
+                    timestamp: '2026-11-10T10:21:00Z',
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { data: [] };
+    });
+
+    renderWithProviders(<AuditTracesPage />, '/cmd/audit');
+
+    await waitFor(() => {
+      expect(screen.getByText('POLICY_DECISION')).toBeInTheDocument();
+    });
+
+    // Verify AI_SYSTEM badge + filter chip, confidence 0.94, model, reasoning, rule_applied
+    expect(screen.getAllByText('AI_SYSTEM').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('0.94').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('llama-3.3-70b-versatile')).toBeInTheDocument();
+    expect(
+      screen.getByText('Routine Water Supply case mapped to D002 with 3 similar resolved cases.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('P-ROUTE')).toBeInTheDocument();
+
+    // Verify HUMAN actor badge and Langfuse external link + fallback span tree
+    expect(screen.getByText('USR-STAFF-ADMIN')).toBeInTheDocument();
+    const lfLink = screen.getByRole('link', { name: /Open in Langfuse/i });
+    expect(lfLink).toHaveAttribute('href', 'https://us.cloud.langfuse.com/trace/9f2c8e4d');
+
+    fireEvent.click(screen.getByRole('button', { name: /View Fallback Span Tree/i }));
+    expect(screen.getByText('policy_agent.decision')).toBeInTheDocument();
+
+    // Clicking AI_SYSTEM filter chip passes actor=AI_SYSTEM to GET /api/audit
+    fireEvent.click(screen.getByRole('button', { name: 'AI_SYSTEM' }));
+    await waitFor(() => {
+      expect(apiClient.get).toHaveBeenCalledWith(
+        '/audit',
+        expect.objectContaining({
+          params: expect.objectContaining({ actor: 'AI_SYSTEM' }),
+        }),
+      );
+    });
+  });
+
+  it('CaseDetailPage displays RAG supporting-evidence disclaimer, Rule R-01 sensitive lock, and Reveal Identity control', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/review/GRV-SENS-001')) {
+        return {
+          data: {
+            ticket_id: 'GRV-SENS-001',
+            citizen_pseudonym: 'ANON-CELL-881',
+            identity_masked: true,
+            category_id: 'C025',
+            category: 'Women Safety',
+            subcategory: 'Harassment',
+            department_id: 'D017',
+            department: 'District Women Support Cell',
+            status: 'IN_REVIEW',
+            urgency: 'HIGH',
+            priority_score: 90,
+            priority_band: 'CRITICAL',
+            priority_factors: { severity: 92, urgency: 90, affected_population: 85 },
+            description: 'Harassment complaint inside ward office.',
+            description_en: 'Harassment complaint inside ward office.',
+            summary_en: 'Confidential workplace harassment report requiring human review.',
+            language: 'en',
+            location: 'Nanded',
+            sentiment: { label: 'DISTRESSED', score: 0.91 },
+            sensitive: true,
+            identity_hiding: true,
+            restricted: true,
+            sla_days: 1,
+            last_actor: 'AI_SYSTEM',
+            master_row: {
+              category_id: 'C025',
+              category: 'Women Safety',
+              subcategory: 'Harassment',
+              responsible_department_id: 'D017',
+              responsible_department: 'District Women Support Cell',
+              default_assignee: 'Sensitive Cell Lead',
+              sla_days: 1,
+              sensitive: true,
+              identity_hiding: true,
+              auto_resolution_allowed: false,
+            },
+            policy_decision: {
+              decision: 'HUMAN_REVIEW_RESTRICTED',
+              rule_applied: 'R-01',
+              confidence: { final: 0.88 },
+              reasoning: 'Sensitive flag enforced; auto-closure blocked.',
+            },
+            rag_evidence: {
+              precedents: [
+                {
+                  case_id: 'H-0112',
+                  similarity_score: 0.84,
+                  category: 'Women Safety',
+                  status: 'RESOLVED',
+                  resolution_text: 'Internal committee inquiry completed.',
+                  resolution_days: 2,
+                },
+              ],
+              median_days: 2,
+              disclaimer:
+                'Supporting evidence only — historical precedents provide context and never constitute an autonomous decision.',
+            },
+            timeline: [
+              {
+                event_id: 'EV-1',
+                ticket_id: 'GRV-SENS-001',
+                event_type: 'POLICY_DECISION',
+                actor: 'AI_SYSTEM',
+                model: 'gemini-2.5-flash',
+                confidence: 0.88,
+                reasoning: 'Routed to Sensitive Cell under Rule R-01.',
+                rule_applied: 'R-01',
+                created_at: '2026-11-10T10:00:00Z',
+              },
+            ],
+          },
+        };
+      }
+      return { data: { departments: [], queue: [] } };
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/cmd/cases/:ticketId" element={<CaseDetailPage />} />
+      </Routes>,
+      '/cmd/cases/GRV-SENS-001',
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Rule R-01 Active/i)).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(
+        'Supporting evidence only — historical precedents provide context and never constitute an autonomous decision.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reveal Identity/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Resolve/i })).toBeEnabled();
+  });
+
+  it('PolicyConfigPage displays locked R-01 Hard Safety Rule and saves updated thresholds', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/policy/config')) {
+        return {
+          data: {
+            version: 1,
+            auto_resolve_confidence_min: 0.85,
+            human_review_confidence_below: 0.6,
+            rag_min_top_similarity: 0.78,
+            rag_min_supporting_cases: 2,
+            rag_min_resolution_rate: 0.7,
+            max_urgency_for_auto_resolve: 'MEDIUM',
+            auto_resolve_enabled: true,
+            reopen_sla_days: 2,
+            dup_auto_link_threshold: 0.85,
+            dup_suggest_threshold: 0.65,
+          },
+        };
+      }
+      return { data: { queue: [] } };
+    });
+
+    const putSpy = vi.spyOn(apiClient, 'put').mockResolvedValueOnce({
+      data: {
+        version: 2,
+        auto_resolve_confidence_min: 0.9,
+        human_review_confidence_below: 0.65,
+        rag_min_top_similarity: 0.78,
+        rag_min_supporting_cases: 2,
+        rag_min_resolution_rate: 0.7,
+        max_urgency_for_auto_resolve: 'MEDIUM',
+        auto_resolve_enabled: true,
+        reopen_sla_days: 2,
+        dup_auto_link_threshold: 0.85,
+        dup_suggest_threshold: 0.65,
+      },
+    });
+
+    renderWithProviders(<PolicyConfigPage />, '/cmd/policy');
+
+    await waitFor(() => {
+      expect(screen.getByText('Sensitive Cases Never Auto-Closed')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Locked Read-Only')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Policy Config/i }));
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        '/policy/config',
+        expect.objectContaining({
+          auto_resolve_enabled: true,
+          auto_resolve_confidence_min: 0.85,
+        }),
+      );
+    });
+  });
+
+  it('OverviewPage renders 4 KPI numbers, chart container, and live activity feed', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/review/queue')) {
+        return {
+          data: {
+            queue: [
+              {
+                ticket_id: 'GRV-001',
+                category: 'Water Supply',
+                department: 'Water Supply Department',
+                status: 'IN_REVIEW',
+                priority_score: 70,
+                priority_band: 'HIGH',
+                summary_en: 'Water main leak',
+                sentiment: { label: 'NEGATIVE', score: 0.75 },
+                confidence: { final: 0.82 },
+                decision: 'HUMAN_REVIEW',
+                rule_applied: 'R-05',
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/audit')) {
+        return {
+          data: {
+            audit: [
+              {
+                audit_id: 'AUD-1',
+                actor: 'AI_SYSTEM',
+                model: 'llama-3.3-70b-versatile',
+                confidence: 0.91,
+                reasoning: 'Intake processed Marathi audio draft.',
+                action: 'INTAKE_EXTRACTED',
+                ticket_id: 'GRV-001',
+                timestamp: '2026-11-10T09:00:00Z',
+              },
+            ],
+          },
+        };
+      }
+      return { data: [] };
+    });
+
+    renderWithProviders(<OverviewPage />, '/cmd/overview');
+
+    await waitFor(() => {
+      expect(screen.getByText('Pending Human Review')).toBeInTheDocument();
+    });
+    expect(screen.getByText('SLA At-Risk / Breached')).toBeInTheDocument();
+    expect(screen.getByText('Active Duplicate Clusters')).toBeInTheDocument();
+    expect(screen.getByText('Disputed / Reopened')).toBeInTheDocument();
+    expect(screen.getByText('SLA Compliance by Department')).toBeInTheDocument();
+    expect(screen.getByText('Intake processed Marathi audio draft.')).toBeInTheDocument();
+  });
+
+  it('PredictiveSlaPage triggers predictive scan and renders alerts & baselines', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/predict/risk')) {
+        return {
+          data: {
+            risks: [
+              {
+                assessment_id: 'RSK-1',
+                ticket_id: 'GRV-0512',
+                risk: 0.91,
+                band: 'CRITICAL',
+                data_confidence: 0.84,
+                sample_size_n: 38,
+                basis_text: 'Ward 8 Drainage P75=4.2d',
+                explanation: 'Suction crew backlog exceeds 150% capacity.',
+              },
+            ],
+            baselines: [
+              {
+                category_id: 'C008',
+                category: 'Drainage and Flooding',
+                sample_size_n: 38,
+                sla_days: 2,
+                p50_days: 2.1,
+                p75_days: 4.2,
+                p90_days: 6.0,
+                breach_rate: 0.58,
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/alerts')) {
+        return {
+          data: {
+            alerts: [
+              {
+                alert_id: 'ALT-1',
+                ticket_id: 'GRV-0512',
+                level: 'L2',
+                state: 'OPEN',
+                title: 'Pre-breach warning for Drainage Choke',
+                message: '91% breach risk 24h before SLA deadline.',
+              },
+            ],
+          },
+        };
+      }
+      return { data: [] };
+    });
+
+    const scanSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      data: { message: 'Scanned 12 open tickets', scanned_count: 12 },
+    });
+
+    renderWithProviders(<PredictiveSlaPage />, '/cmd/sla');
+
+    await waitFor(() => {
+      expect(screen.getByText('Pre-breach warning for Drainage Choke')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Ward 8 Drainage P75=4.2d')).toBeInTheDocument();
+    expect(screen.getByText('Drainage and Flooding')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Predictive Scan Now/i }));
+    await waitFor(() => {
+      expect(scanSpy).toHaveBeenCalledWith('/predict/scan', {});
+    });
+  });
+
+  it('ActionsOutboxPage approves HIGH-risk action request and DuplicateGroupsMapPage renders Zero Silent Drops cluster', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/approvals')) {
+        return {
+          data: {
+            approvals: [
+              {
+                approval_id: 'APR-1',
+                call_id: 'CALL-1',
+                tool: 'escalate_ticket_priority',
+                ticket_id: 'GRV-0401',
+                requested_by: 'agent:predictive',
+                reasoning: 'Escalate high-voltage wire hazard to L3 executive engineer.',
+                params: { level: 'L3' },
+                status: 'PENDING',
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/incidents')) {
+        return {
+          data: {
+            incidents: [
+              {
+                incident_id: 'INC-20261110-0088',
+                category: 'Electricity',
+                subcategory: 'Live wire hazard',
+                department_id: 'D005',
+                department: 'Electricity Distribution Department',
+                location_label: 'Vishnupuri, Nanded',
+                member_count: 3,
+                unique_reporters: 3,
+                priority_score: 92,
+                priority_band: 'CRITICAL',
+                status: 'ASSIGNED',
+                restricted: false,
+                is_chronic: true,
+                members: [
+                  {
+                    ticket_id: 'GRV-0401',
+                    citizen_pseudonym: 'ANON-1',
+                    language: 'en',
+                    link_type: 'ROOT',
+                    dup_score: 1.0,
+                    status: 'ASSIGNED',
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { data: [] };
+    });
+
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: { message: 'Approved APR-1' },
+    });
+
+    renderWithProviders(<ActionsOutboxPage />, '/cmd/actions');
+
+    await waitFor(() => {
+      expect(screen.getByText('APR-1')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve/i }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/approvals/APR-1/approve', { reason: '' });
+    });
+
+    cleanup();
+
+    renderWithProviders(<DuplicateGroupsMapPage />, '/cmd/duplicates');
+    await waitFor(() => {
+      expect(screen.getByText('INC-20261110-0088')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Nanded District GIS Hotspot Map')).toBeInTheDocument();
+    expect(screen.getByText('×3')).toBeInTheDocument();
+  });
+
+  it('resolveNandedCoords returns null for unmapped locations, OverviewPage displays 6 agents & /health, and LoginPage supports empty-DB admin bootstrap', async () => {
+    expect(resolveNandedCoords(null, null, 'Unlisted Unknown Hamlets')).toBeNull();
+    expect(resolveNandedCoords(19.16, 77.31, 'Nanded')).toEqual([19.16, 77.31]);
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/health')) {
+        return {
+          data: {
+            status: 'ok',
+            vector_store: { points_count: 0 },
+            langfuse: { online: true },
+            llm: {
+              mode: 'live',
+              groq_llm_model: 'openai/gpt-oss-120b',
+              agent_key_routing: {
+                intake: { primary_env: 'GROQ_API_KEY_INTAKE', primary_configured: true, groq_failover_keys: 6, openrouter_backups: 2 },
+                policy: { primary_env: 'GROQ_API_KEY_ARENA', primary_configured: true, groq_failover_keys: 6, openrouter_backups: 2 },
+              },
+              agent_usage_stats: { intake: 3 },
+            },
+          },
+        };
+      }
+      if (url.includes('/auth/setup-status')) {
+        return { data: { users_count: 0, staff_initialized: false, departments_count: 0, categories_count: 0 } };
+      }
+      return { data: [] };
+    });
+
+    renderWithProviders(<OverviewPage />, '/cmd/overview');
+    await waitFor(() => {
+      expect(screen.getByText('6-Agent Intelligence Fleet & Runtime Health')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Intake Agent')).toBeInTheDocument();
+    expect(screen.getByText('Policy Gatekeeper')).toBeInTheDocument();
+    expect(screen.getByText('RAG Case Memory')).toBeInTheDocument();
+    expect(screen.getByText('Duplicate Cluster Agent')).toBeInTheDocument();
+    expect(screen.getByText('Predictive SLA Agent')).toBeInTheDocument();
+    expect(screen.getByText('Action Execution Agent')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('LLM Live')).toBeInTheDocument();
+    });
+
+    cleanup();
+    useAuthStore.setState({ token: null, isAuthenticated: false, user: null });
+    renderWithProviders(<LoginPage />, '/login');
+    await waitFor(() => {
+      expect(screen.getByText('Empty database detected — first-time setup required')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Create Admin/i })).toBeInTheDocument();
+  });
+});
