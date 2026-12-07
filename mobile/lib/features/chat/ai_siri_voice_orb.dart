@@ -110,15 +110,6 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
     }, growable: false);
   }
 
-  double _currentVolumeRatio() {
-    if (!widget.isListening || widget.waveformLevels.isEmpty) return 0.0;
-    var sum = 0.0;
-    for (final level in widget.waveformLevels) {
-      sum += level.clamp(0.0, 1.0);
-    }
-    return (sum / widget.waveformLevels.length).clamp(0.0, 1.0);
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -126,334 +117,511 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
     final isDark = colors.isDark;
 
     final Color accentColor;
+    final Color secondaryGlowColor;
+    final List<Color> coreGradient;
     final String statusText;
     final IconData orbIcon;
 
     if (widget.isProcessing) {
       accentColor = colors.warning;
+      secondaryGlowColor = colors.secondary;
+      coreGradient = isDark
+          ? const [Color(0xFFFBBF24), Color(0xFFD97706), Color(0xFFB45309)]
+          : const [Color(0xFFFCD34D), Color(0xFFF59E0B), Color(0xFFD97706)];
       statusText = widget.strings.processingStatusLabel;
       orbIcon = LucideIcons.loader;
     } else if (widget.isSpeaking) {
       accentColor = colors.success;
+      secondaryGlowColor = const Color(0xFF0EA5E9);
+      coreGradient = isDark
+          ? const [Color(0xFF34D399), Color(0xFF10B981), Color(0xFF047857)]
+          : const [Color(0xFF34D399), Color(0xFF16A34A), Color(0xFF15803D)];
       statusText = widget.strings.speakingStatusLabel;
       orbIcon = LucideIcons.volume2;
     } else if (widget.isListening) {
       accentColor = colors.primary;
+      secondaryGlowColor = const Color(0xFF36D6FF);
+      coreGradient = const [
+        Color(0xFF36D6FF),
+        Color(0xFF087BFF),
+        Color(0xFF1769E8),
+      ];
       statusText = widget.strings.listeningStatusLabel;
       orbIcon = LucideIcons.mic;
     } else {
       accentColor = colors.primary;
+      secondaryGlowColor = const Color(0xFF36D6FF);
+      coreGradient = isDark
+          ? const [Color(0xFF5B8DF8), Color(0xFF3B6EF0), Color(0xFF1D4ED8)]
+          : const [Color(0xFF38BDF8), Color(0xFF2166E8), Color(0xFF1755C8)];
       statusText = widget.strings.tapToSpeakLabel;
       orbIcon = LucideIcons.mic;
     }
 
-    final orbDiameter = widget.compact ? 84.0 : 112.0;
-    final containerHeight = widget.compact ? 132.0 : 156.0;
+    final orbDiameter = widget.compact ? 82.0 : 104.0;
+    final containerHeight = widget.compact ? 124.0 : 148.0;
     final bars = _expandedWaveformBars();
-    final volumeRatio = _currentVolumeRatio();
+    final hasTranscript =
+        widget.isListening && widget.partialTranscript.trim().isNotEmpty;
+    final hasActions = widget.isListening &&
+        (widget.onCancelListening != null || widget.onStopAndSend != null);
 
     return Container(
       width: double.infinity,
-      padding: EdgeInsets.symmetric(
-        horizontal: AppSpacing.s16,
-        vertical: widget.compact ? AppSpacing.s12 : AppSpacing.s16,
-      ),
       decoration: BoxDecoration(
         color: colors.surface,
         borderRadius: BorderRadius.circular(AppRadius.xl),
         border: Border.all(
           color: _isActive
-              ? accentColor.withValues(alpha: 0.45)
+              ? accentColor.withValues(alpha: isDark ? 0.36 : 0.24)
               : colors.border,
-          width: _isActive ? 1.5 : 1,
+          width: 1,
         ),
         boxShadow: AppShadows.card(colors),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: Stack(
         children: [
-          // Orb & Ambient Particles + Dual Pulse Rings
-          SizedBox(
-            height: containerHeight,
-            width: double.infinity,
-            child: AnimatedBuilder(
-              animation: _controller,
-              builder: (context, _) {
-                final t = disableAnim ? 0.0 : _controller.value;
-                return Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: CustomPaint(
-                          painter: _SiriAmbientParticlesPainter(
-                            progress: t,
-                            isActive: _isActive,
-                            accentColor: accentColor,
-                            isDark: isDark,
+          // Subtle top atmospheric wash anchored strictly behind the orb region
+          if (_isActive)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.xl),
+                    gradient: RadialGradient(
+                      center: const Alignment(0, -0.62),
+                      radius: 0.95,
+                      colors: [
+                        secondaryGlowColor.withValues(alpha: isDark ? 0.12 : 0.08),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: AppSpacing.s16,
+              vertical: widget.compact ? AppSpacing.s12 : AppSpacing.s16,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Sculptural Glass & Acoustic AI Voice Orb
+                SizedBox(
+                  height: containerHeight,
+                  width: double.infinity,
+                  child: AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
+                      final t = disableAnim ? 0.0 : _controller.value;
+                      final breathScale = (widget.isListening || widget.isSpeaking) &&
+                              !disableAnim
+                          ? 1.0 + 0.035 * math.sin(t * math.pi * 2)
+                          : 1.0;
+
+                      return Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          // Ethereal outer orbital sparks (outside orb radius only)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _SiriAmbientParticlesPainter(
+                                  progress: t,
+                                  isActive: _isActive,
+                                  accentColor: secondaryGlowColor,
+                                  orbDiameter: orbDiameter,
+                                  isDark: isDark,
+                                ),
+                              ),
+                            ),
+                          ),
+                          // Smooth diffused radial aura behind the orb
+                          Container(
+                            width: orbDiameter * 1.48,
+                            height: orbDiameter * 1.48,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: RadialGradient(
+                                colors: [
+                                  secondaryGlowColor.withValues(
+                                    alpha: _isActive ? 0.28 : 0.16,
+                                  ),
+                                  accentColor.withValues(
+                                    alpha: _isActive ? 0.12 : 0.05,
+                                  ),
+                                  Colors.transparent,
+                                ],
+                                stops: const [0.35, 0.68, 1.0],
+                              ),
+                            ),
+                          ),
+                          // Expanding concentric pulse rings only when actively listening/speaking
+                          if (widget.isListening || widget.isSpeaking) ...[
+                            _PulseRing(
+                              progress: t,
+                              baseSize: orbDiameter,
+                              color: secondaryGlowColor,
+                            ),
+                            _PulseRing(
+                              progress: (t + 0.5) % 1.0,
+                              baseSize: orbDiameter,
+                              color: accentColor,
+                            ),
+                          ],
+                          // Double-bezel electric gradient orb CTA
+                          Semantics(
+                            button: true,
+                            label: statusText,
+                            child: Transform.scale(
+                              scale: breathScale,
+                              child: InkWell(
+                                onTap: widget.onTapOrb,
+                                customBorder: const CircleBorder(),
+                                child: Container(
+                                  width: orbDiameter,
+                                  height: orbDiameter,
+                                  padding: const EdgeInsets.all(5),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: isDark
+                                          ? const [
+                                              Color(0xFF23375C),
+                                              Color(0xFF14213A),
+                                            ]
+                                          : const [
+                                              Color(0xFFFFFFFF),
+                                              Color(0xFFE7F0FF),
+                                            ],
+                                    ),
+                                    border: Border.all(
+                                      color: _isActive
+                                          ? secondaryGlowColor.withValues(
+                                              alpha: 0.72,
+                                            )
+                                          : (isDark
+                                              ? accentColor.withValues(alpha: 0.35)
+                                              : const Color(0xFFE4EEFF)),
+                                      width: 1.5,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: accentColor.withValues(
+                                          alpha: _isActive ? 0.24 : 0.14,
+                                        ),
+                                        blurRadius: _isActive ? 18 : 14,
+                                        spreadRadius: -2,
+                                        offset: const Offset(0, 4),
+                                      ),
+                                    ],
+                                  ),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
+                                        colors: coreGradient,
+                                      ),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(
+                                          alpha: _isActive ? 0.55 : 0.38,
+                                        ),
+                                        width: 1.2,
+                                      ),
+                                    ),
+                                    child: Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        // Top specular glass highlight
+                                        Positioned.fill(
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              gradient: RadialGradient(
+                                                center: const Alignment(
+                                                  -0.35,
+                                                  -0.45,
+                                                ),
+                                                radius: 0.85,
+                                                colors: [
+                                                  Colors.white.withValues(
+                                                    alpha: 0.28,
+                                                  ),
+                                                  Colors.white.withValues(
+                                                    alpha: 0.0,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        if (widget.isProcessing)
+                                          Transform.rotate(
+                                            angle: t * math.pi * 2,
+                                            child: Icon(
+                                              orbIcon,
+                                              size: widget.compact ? 30 : 38,
+                                              color: colors.onPrimary,
+                                            ),
+                                          )
+                                        else
+                                          Icon(
+                                            orbIcon,
+                                            size: widget.compact ? 32 : 40,
+                                            color: colors.onPrimary,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.s12),
+
+                // Symmetric Multi-Tone Acoustic Spectrum Visualizer
+                SizedBox(
+                  height: widget.compact ? 32 : 42,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: List<Widget>.generate(bars.length, (i) {
+                      final ratio = bars[i];
+                      final maxBarH = widget.compact ? 28.0 : 38.0;
+                      final barH = (widget.isListening || widget.isSpeaking)
+                          ? math.max(5.0, ratio * maxBarH)
+                          : 5.0;
+                      final centerProx = 1.0 -
+                          ((i - (bars.length - 1) / 2.0) /
+                                  (bars.length / 2.0))
+                              .abs();
+                      final barColor = _isActive
+                          ? Color.lerp(
+                              accentColor,
+                              secondaryGlowColor,
+                              centerProx * 0.72,
+                            )!
+                          : colors.textDisabled.withValues(alpha: 0.40);
+                      return AnimatedContainer(
+                        duration: const Duration(milliseconds: 90),
+                        width: 3,
+                        height: barH,
+                        margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(AppRadius.full),
+                          color: barColor,
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.s12),
+
+                // Cohesive Status & Live Timer Pill
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _isActive
+                        ? accentColor.withValues(alpha: isDark ? 0.16 : 0.09)
+                        : colors.surfaceAlt,
+                    borderRadius: BorderRadius.circular(AppRadius.full),
+                    border: Border.all(
+                      color: _isActive
+                          ? accentColor.withValues(alpha: 0.24)
+                          : colors.border,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _isActive ? accentColor : colors.textDisabled,
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s8),
+                      Text(
+                        statusText,
+                        style: context.appText.titleSmall?.copyWith(
+                          color: _isActive ? accentColor : colors.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(
+                          '·',
+                          style: context.appText.bodySmall?.copyWith(
+                            color: colors.textSecondary,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                    ),
-                    // Soft tri-tone glow halo behind the orb
-                    Container(
-                      width: orbDiameter * (1.42 + (widget.isListening ? math.sin(t * math.pi * 2) * 0.08 : 0.0)),
-                      height: orbDiameter * (1.42 + (widget.isListening ? math.sin(t * math.pi * 2) * 0.08 : 0.0)),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: RadialGradient(
-                          colors: [
-                            accentColor.withValues(alpha: _isActive ? 0.28 : 0.14),
-                            colors.secondary.withValues(alpha: _isActive ? 0.10 : 0.04),
-                            Colors.transparent,
-                          ],
+                      Text(
+                        _formatTime(widget.recordingSeconds),
+                        style: context.appText.bodySmall?.copyWith(
+                          color: _isActive ? colors.textPrimary : colors.textSecondary,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
-                      ),
-                    ),
-                    // Expanding concentric radar pulse rings while actively listening/speaking
-                    if (widget.isListening || widget.isSpeaking) ...[
-                      _PulseRing(
-                        progress: t,
-                        baseSize: orbDiameter,
-                        color: accentColor,
-                      ),
-                      _PulseRing(
-                        progress: (t + 0.5) % 1.0,
-                        baseSize: orbDiameter,
-                        color: accentColor,
                       ),
                     ],
-                    // Main Interactive Voice Orb Button
-                    Semantics(
-                      button: true,
-                      label: statusText,
-                      child: InkWell(
-                        onTap: widget.onTapOrb,
-                        customBorder: const CircleBorder(),
-                        child: AnimatedContainer(
-                          duration: AppMotion.fast,
-                          width: orbDiameter,
-                          height: orbDiameter,
+                  ),
+                ),
+
+                // Live streaming speech transcript quote card
+                if (hasTranscript) ...[
+                  const SizedBox(height: AppSpacing.s12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.s12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceAlt.withValues(
+                        alpha: isDark ? 0.85 : 0.72,
+                      ),
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      border: Border.all(
+                        color: accentColor.withValues(alpha: 0.22),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 3,
+                          height: 22,
                           decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                accentColor.withValues(
-                                  alpha: _isActive ? 0.24 : 0.14,
-                                ),
-                                accentColor.withValues(
-                                  alpha: _isActive ? 0.10 : 0.05,
-                                ),
-                              ],
-                            ),
-                            border: Border.all(
-                              color: _isActive
-                                  ? accentColor
-                                  : colors.primary.withValues(alpha: 0.35),
-                              width: 2.2,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: accentColor.withValues(
-                                  alpha: _isActive ? 0.30 : 0.14,
-                                ),
-                                blurRadius: _isActive ? 24 : 16,
-                                spreadRadius: _isActive ? 2 : 0,
-                              ),
-                            ],
-                          ),
-                          child: Center(
-                            child: widget.isProcessing
-                                ? Transform.rotate(
-                                    angle: t * math.pi * 2,
-                                    child: Icon(
-                                      orbIcon,
-                                      size: widget.compact ? 32 : 42,
-                                      color: accentColor,
-                                    ),
-                                  )
-                                : Icon(
-                                    orbIcon,
-                                    size: widget.compact ? 34 : 44,
-                                    color: _isActive
-                                        ? accentColor
-                                        : colors.primaryStrong,
-                                  ),
+                            color: accentColor,
+                            borderRadius: BorderRadius.circular(AppRadius.full),
                           ),
                         ),
+                        const SizedBox(width: AppSpacing.s12),
+                        Expanded(
+                          child: Text(
+                            widget.partialTranscript,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.appText.bodyMedium?.copyWith(
+                              color: colors.textPrimary,
+                              fontWeight: FontWeight.w500,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Balanced Cancel & Send message CTA bar while listening
+                if (hasActions) ...[
+                  const SizedBox(height: AppSpacing.s16),
+                  Row(
+                    children: [
+                      if (widget.onCancelListening != null)
+                        Expanded(
+                          flex: widget.onStopAndSend != null ? 4 : 1,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              backgroundColor: colors.surface,
+                              foregroundColor: colors.textPrimary,
+                              side: BorderSide(color: colors.border),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.button,
+                                ),
+                              ),
+                            ),
+                            onPressed: widget.onCancelListening,
+                            icon: const Icon(LucideIcons.x, size: 15),
+                            label: Text(
+                              widget.strings.cancelLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      if (widget.onCancelListening != null &&
+                          widget.onStopAndSend != null)
+                        const SizedBox(width: AppSpacing.s12),
+                      if (widget.onStopAndSend != null)
+                        Expanded(
+                          flex: widget.onCancelListening != null ? 6 : 1,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              backgroundColor: colors.primaryStrong,
+                              foregroundColor: colors.onPrimary,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.button,
+                                ),
+                              ),
+                            ),
+                            onPressed: widget.onStopAndSend,
+                            icon: const Icon(LucideIcons.send, size: 15),
+                            label: Text(
+                              widget.strings.sendMessageTooltip,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+
+                const SizedBox(height: AppSpacing.s12),
+                // Quiet AI Voice Assistant label footer
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      LucideIcons.sparkles,
+                      size: 13,
+                      color: _isActive ? accentColor : colors.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      widget.strings.aiVoiceAssistantLabel,
+                      style: context.appText.bodySmall?.copyWith(
+                        color: colors.textSecondary,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s12),
-
-          // 32-Bar Audio Waveform Visualizer
-          SizedBox(
-            height: widget.compact ? 32 : 44,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: bars.map((ratio) {
-                final maxBarH = widget.compact ? 28.0 : 40.0;
-                final barH = (widget.isListening || widget.isSpeaking)
-                    ? math.max(5.0, ratio * maxBarH)
-                    : 5.0;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 90),
-                  width: 3,
-                  height: barH,
-                  margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppRadius.full),
-                    color: _isActive
-                        ? accentColor
-                        : colors.textDisabled.withValues(alpha: 0.45),
-                  ),
-                );
-              }).toList(growable: false),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s12),
-
-          // Status Title + Monospace Timer MM:SS
-          Text(
-            statusText,
-            textAlign: TextAlign.center,
-            style: context.appText.titleMedium?.copyWith(
-              color: _isActive ? accentColor : colors.textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s4),
-          Text(
-            _formatTime(widget.recordingSeconds),
-            style: context.appText.bodySmall?.copyWith(
-              color: colors.textSecondary,
-              fontWeight: FontWeight.w600,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-
-          // Real-Time Volume Level Indicator when actively listening
-          if (widget.isListening) ...[
-            const SizedBox(height: AppSpacing.s12),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  LucideIcons.volumeX,
-                  size: 14,
-                  color: colors.textSecondary,
-                ),
-                const SizedBox(width: AppSpacing.s8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(AppRadius.full),
-                  child: Container(
-                    width: 112,
-                    height: 6,
-                    color: colors.surfaceAlt,
-                    child: FractionallySizedBox(
-                      alignment: Alignment.centerLeft,
-                      widthFactor: volumeRatio.clamp(0.08, 1.0),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: accentColor,
-                          borderRadius: BorderRadius.circular(AppRadius.full),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.s8),
-                Icon(
-                  LucideIcons.volume2,
-                  size: 14,
-                  color: colors.textSecondary,
                 ),
               ],
             ),
-          ],
-
-          // Live streaming partial speech caption
-          if (widget.isListening && widget.partialTranscript.trim().isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.s12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s12,
-                vertical: AppSpacing.s8,
-              ),
-              decoration: BoxDecoration(
-                color: colors.primaryLight.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(
-                  color: colors.primary.withValues(alpha: 0.28),
-                ),
-              ),
-              child: Text(
-                widget.partialTranscript,
-                textAlign: TextAlign.center,
-                style: context.appText.bodyMedium?.copyWith(
-                  color: colors.textPrimary,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ],
-
-          // Explicit Cancel / Send actions while listening
-          if (widget.isListening &&
-              (widget.onCancelListening != null || widget.onStopAndSend != null)) ...[
-            const SizedBox(height: AppSpacing.s12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (widget.onCancelListening != null)
-                  OutlinedButton.icon(
-                    onPressed: widget.onCancelListening,
-                    icon: const Icon(LucideIcons.x, size: 15),
-                    label: Text(widget.strings.cancelLabel),
-                  ),
-                if (widget.onCancelListening != null &&
-                    widget.onStopAndSend != null)
-                  const SizedBox(width: AppSpacing.s12),
-                if (widget.onStopAndSend != null)
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: colors.primaryStrong,
-                    ),
-                    onPressed: widget.onStopAndSend,
-                    icon: const Icon(LucideIcons.send, size: 15),
-                    label: Text(widget.strings.sendMessageTooltip),
-                  ),
-              ],
-            ),
-          ],
-
-          const SizedBox(height: AppSpacing.s12),
-          // AI Voice Assistant Sparkle Indicator
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                LucideIcons.sparkles,
-                size: 14,
-                color: _isActive ? accentColor : colors.primary,
-              ),
-              const SizedBox(width: AppSpacing.s4),
-              Text(
-                widget.strings.aiVoiceAssistantLabel,
-                style: context.appText.bodySmall?.copyWith(
-                  color: colors.textSecondary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -474,8 +642,9 @@ class _PulseRing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scale = 1.0 + progress * 0.65;
-    final opacity = (1.0 - progress).clamp(0.0, 0.55);
+    final eased = Curves.easeOutCubic.transform(progress.clamp(0.0, 1.0));
+    final scale = 1.0 + eased * 0.56;
+    final opacity = (1.0 - eased) * 0.45;
     return IgnorePointer(
       child: Transform.scale(
         scale: scale,
@@ -486,7 +655,7 @@ class _PulseRing extends StatelessWidget {
             shape: BoxShape.circle,
             border: Border.all(
               color: color.withValues(alpha: opacity),
-              width: 2,
+              width: 1.8,
             ),
           ),
         ),
@@ -500,29 +669,33 @@ class _SiriAmbientParticlesPainter extends CustomPainter {
     required this.progress,
     required this.isActive,
     required this.accentColor,
+    required this.orbDiameter,
     required this.isDark,
   });
 
   final double progress;
   final bool isActive;
   final Color accentColor;
+  final double orbDiameter;
   final bool isDark;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const count = 20;
+    const count = 14;
+    final minOrbit = orbDiameter * 0.62;
+    final maxOrbit = math.min(size.width, size.height) * 0.48;
+    final span = math.max(8.0, maxOrbit - minOrbit);
+
     for (var i = 0; i < count; i++) {
-      // Deterministic orbital/drifting layout with golden-angle distribution
+      // Strictly keep orbital sparkles outside the central voice orb
       final angle = i * 2.399963 + (isActive ? progress * math.pi * 2 : 0.0);
-      final radiusFactor = 0.24 + ((i % 5) * 0.075);
-      final rx = size.width * 0.45 * radiusFactor;
-      final ry = size.height * 0.45 * radiusFactor;
-      final cx = size.width * 0.5 + math.cos(angle) * rx;
-      final cy = size.height * 0.5 + math.sin(angle * 1.15) * ry;
-      final radius = 1.4 + (i % 3) * 0.85;
+      final r = minOrbit + span * ((i % 4) / 3.0);
+      final cx = size.width * 0.5 + math.cos(angle) * r;
+      final cy = size.height * 0.5 + math.sin(angle) * r;
+      final radius = 1.3 + (i % 3) * 0.6;
       final alpha = isActive
-          ? (0.20 + 0.30 * (0.5 + 0.5 * math.sin(progress * math.pi * 2 + i)))
-          : (isDark ? 0.22 : 0.16);
+          ? (0.22 + 0.34 * (0.5 + 0.5 * math.sin(progress * math.pi * 2 + i)))
+          : (isDark ? 0.24 : 0.18);
 
       canvas.drawCircle(
         Offset(cx, cy),
@@ -537,6 +710,7 @@ class _SiriAmbientParticlesPainter extends CustomPainter {
     return oldDelegate.progress != progress ||
         oldDelegate.isActive != isActive ||
         oldDelegate.accentColor != accentColor ||
+        oldDelegate.orbDiameter != orbDiameter ||
         oldDelegate.isDark != isDark;
   }
 }
