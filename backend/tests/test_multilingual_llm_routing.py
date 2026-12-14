@@ -184,6 +184,45 @@ def test_silent_wav_never_returns_fake_placeholder_transcript(isolated_env: pyte
 
 
 def test_multilingual_hi_mr_en_live_analysis_and_spoken_reply(isolated_env: pytest.MonkeyPatch) -> None:
+    def _mock_google_translate(self: Any, text: str) -> str:
+        tgt = getattr(self, "target", "en")
+        out_lines = []
+        for line in text.splitlines():
+            m = None
+            for idx in range(10):
+                marker = f"__TXT{idx}__"
+                if line.startswith(marker):
+                    m = marker
+                    break
+            body = line[len(m):] if m else line
+            if tgt == "en":
+                if "खड्डे" in body or "विष्णुपुरी" in body:
+                    tr = "Big potholes have appeared on the road near Vishnupuri Gate 4"
+                elif "pipeline" in body or "paani" in body:
+                    tr = "Water pipeline broke in Shivaji Nagar"
+                else:
+                    tr = body
+            elif tgt == "hi":
+                tr = (
+                    body.replace("Department:", "विभाग:")
+                    .replace("Category:", "श्रेणी:")
+                    .replace("Location:", "स्थान:")
+                    .replace("Urgency:", "तात्कालिकता:")
+                )
+            elif tgt == "mr":
+                tr = (
+                    body.replace("Department:", "विभाग:")
+                    .replace("Category:", "प्रकार:")
+                    .replace("Location:", "ठिकाण:")
+                    .replace("Urgency:", "तातडी:")
+                )
+            else:
+                tr = body
+            out_lines.append(f"{m}{tr}" if m else tr)
+        return "\n".join(out_lines)
+
+    isolated_env.setattr("app.core.translate.GoogleTranslator.translate", _mock_google_translate)
+
     app = create_app()
     client = TestClient(app)
 
@@ -240,3 +279,29 @@ def test_multilingual_hi_mr_en_live_analysis_and_spoken_reply(isolated_env: pyte
     assert en_body["analysis"]["detected_language"] == "en"
     assert "Department:" in en_body["bot_message"]
     assert en_body["speak_text"]
+    assert len(en_body["agent_steps"]) >= 3
+    assert all(step.get("tool") and int(step.get("duration_ms") or 0) > 0 for step in en_body["agent_steps"])
+
+    # 4. Intent pre-check endpoint: greeting -> query (no agent_steps); grievance -> draft + 200 confirm
+    q_intent = client.post("/api/chat/intent", headers=hdrs, json={"text": "Hello assistant", "language": "en"})
+    assert q_intent.status_code == 200
+    assert q_intent.json()["is_grievance"] is False
+
+    q_msg = client.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={"text": "Hello assistant", "language": "en", "intent": "query"},
+    )
+    assert q_msg.status_code == 200
+    q_body = q_msg.json()
+    assert q_body["intent"] == "query"
+    assert q_body["draft"] is None
+    assert q_body["agent_steps"] == []
+
+    conf = client.post(
+        f"/api/drafts/{en_body['draft']['draft_id']}/confirm",
+        headers=hdrs,
+        json={"submit_anyway": True},
+    )
+    assert conf.status_code == 200
+    assert conf.json()["ticket_id"].startswith("GRV-")

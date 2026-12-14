@@ -103,30 +103,21 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             ),
           ),
 
-          // Clearer atmospheric scrim framing top header & bottom dock while letting
-          // the central 3D robot, hologram wave, and civic dome shine crisply.
+          // Warm soft HealthOS atmospheric scrim framing top header & bottom dock
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  stops: const [0.0, 0.22, 0.48, 0.78, 1.0],
-                  colors: isDark
-                      ? [
-                          colors.background.withValues(alpha: 0.88),
-                          colors.background.withValues(alpha: 0.56),
-                          colors.background.withValues(alpha: 0.22),
-                          colors.background.withValues(alpha: 0.68),
-                          colors.background.withValues(alpha: 0.94),
-                        ]
-                      : [
-                          const Color(0xFFF3F8FF).withValues(alpha: 0.86),
-                          const Color(0xFFEAF3FF).withValues(alpha: 0.48),
-                          Colors.transparent,
-                          const Color(0xFFF3F8FF).withValues(alpha: 0.42),
-                          const Color(0xFFFFFFFF).withValues(alpha: 0.90),
-                        ],
+                  stops: const [0.0, 0.24, 0.52, 0.80, 1.0],
+                  colors: [
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.92),
+                    HealthOsTokens.blue50.withValues(alpha: 0.62),
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.25),
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.65),
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.96),
+                  ],
                 ),
               ),
             ),
@@ -179,7 +170,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                                 borderRadius: BorderRadius.circular(24),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: colors.primary.withValues(alpha: 0.16),
+                                    color:
+                                        colors.primary.withValues(alpha: 0.16),
                                     blurRadius: 24,
                                     offset: const Offset(0, 8),
                                   ),
@@ -187,7 +179,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                               ),
                               child: const Voice2FixLogoMark(
                                 size: 78,
-                                radius: 18,
+                                radius: 39,
                               ),
                             ),
                             const SizedBox(height: AppSpacing.s12),
@@ -260,16 +252,17 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                               child: AnimatedBuilder(
                                 animation: _progressAnim,
                                 builder: (context, _) {
-                                  final t = disableAnim
-                                      ? 0.5
-                                      : _progressAnim.value;
+                                  final t =
+                                      disableAnim ? 0.5 : _progressAnim.value;
                                   final floatA = math.sin(t * math.pi) * -4.0;
-                                  final floatB = math.sin((t + 0.35) * math.pi) * -4.0;
+                                  final floatB =
+                                      math.sin((t + 0.35) * math.pi) * -4.0;
                                   return Stack(
                                     children: [
                                       Positioned(
                                         left: 0,
-                                        top: constraints.maxHeight * 0.03 + floatA,
+                                        top: constraints.maxHeight * 0.03 +
+                                            floatA,
                                         width: cardWidth,
                                         child: _SplashGlassFeatureCard(
                                           icon: LucideIcons.messageSquare,
@@ -281,8 +274,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                                       ),
                                       Positioned(
                                         left: 0,
-                                        bottom:
-                                            constraints.maxHeight * 0.23 - floatB,
+                                        bottom: constraints.maxHeight * 0.23 -
+                                            floatB,
                                         width: cardWidth,
                                         child: _SplashGlassFeatureCard(
                                           icon: LucideIcons.fileCheck,
@@ -294,7 +287,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                                       ),
                                       Positioned(
                                         right: 0,
-                                        top: constraints.maxHeight * 0.03 + floatB,
+                                        top: constraints.maxHeight * 0.03 +
+                                            floatB,
                                         width: cardWidth,
                                         child: _SplashGlassFeatureCard(
                                           icon: LucideIcons.circleCheck,
@@ -306,8 +300,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                                       ),
                                       Positioned(
                                         right: 0,
-                                        bottom:
-                                            constraints.maxHeight * 0.23 - floatA,
+                                        bottom: constraints.maxHeight * 0.23 -
+                                            floatA,
                                         width: cardWidth,
                                         child: _SplashGlassFeatureCard(
                                           icon: LucideIcons.clock,
@@ -340,7 +334,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                           border: Border.all(
                             color: isDark
                                 ? colors.border.withValues(alpha: 0.85)
-                                : const Color(0xFF93C5FD).withValues(alpha: 0.55),
+                                : colors.primary.withValues(alpha: 0.35),
                           ),
                           boxShadow: AppShadows.card(colors),
                         ),
@@ -378,10 +372,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                                       widthFactor: factor,
                                       child: DecoratedBox(
                                         decoration: BoxDecoration(
-                                          gradient: const LinearGradient(
+                                          gradient: LinearGradient(
                                             colors: [
-                                              Color(0xFF06B6D4),
-                                              Color(0xFF2563EB),
+                                              colors.primaryBright,
+                                              colors.primaryDark,
                                             ],
                                           ),
                                           borderRadius: BorderRadius.circular(
@@ -497,7 +491,8 @@ class _SplashGlassFeatureCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppRadius.md),
           boxShadow: [
             BoxShadow(
-              color: const Color(0xFF0EA5E9).withValues(alpha: isDark ? 0.22 : 0.16),
+              color:
+                  colors.primaryBright.withValues(alpha: isDark ? 0.22 : 0.16),
               blurRadius: 18,
               offset: Offset(tiltY < 0 ? 6 : -6, 10),
             ),
@@ -528,14 +523,14 @@ class _SplashGlassFeatureCard extends StatelessWidget {
                         ]
                       : [
                           Colors.white.withValues(alpha: 0.90),
-                          const Color(0xFFE0F2FE).withValues(alpha: 0.74),
+                          colors.primaryLight.withValues(alpha: 0.74),
                         ],
                 ),
                 borderRadius: BorderRadius.circular(AppRadius.md),
                 border: Border.all(
                   color: isDark
-                      ? const Color(0xFF38BDF8).withValues(alpha: 0.35)
-                      : const Color(0xFF7DD3FC).withValues(alpha: 0.85),
+                      ? colors.primaryBright.withValues(alpha: 0.35)
+                      : colors.primary.withValues(alpha: 0.52),
                   width: 1.3,
                 ),
               ),
@@ -616,7 +611,7 @@ class _Splash3dAtmospherePainter extends CustomPainter {
           end: Alignment.bottomRight,
           colors: [
             colors.primary.withValues(alpha: colors.isDark ? 0.22 : 0.18),
-            const Color(0xFF38BDF8).withValues(alpha: 0.04),
+            colors.primaryBright.withValues(alpha: 0.04),
           ],
         ).createShader(Rect.fromLTWH(0, 0, w * 0.45, h * 0.25)),
     );
@@ -634,7 +629,7 @@ class _Splash3dAtmospherePainter extends CustomPainter {
           end: Alignment.topLeft,
           colors: [
             colors.primary.withValues(alpha: colors.isDark ? 0.24 : 0.20),
-            const Color(0xFF06B6D4).withValues(alpha: 0.04),
+            colors.primaryBright.withValues(alpha: 0.04),
           ],
         ).createShader(Rect.fromLTWH(w * 0.55, h * 0.75, w * 0.45, h * 0.25)),
     );
@@ -677,10 +672,10 @@ class _Splash3dAtmospherePainter extends CustomPainter {
           ..strokeWidth = 1.6
           ..shader = LinearGradient(
             colors: [
-              const Color(0xFF38BDF8).withValues(alpha: 0.05),
-              const Color(0xFF06B6D4).withValues(alpha: 0.48),
+              colors.primaryBright.withValues(alpha: 0.05),
+              colors.primary.withValues(alpha: 0.48),
               Colors.white.withValues(alpha: 0.55),
-              const Color(0xFF3B82F6).withValues(alpha: 0.10),
+              colors.primaryDark.withValues(alpha: 0.10),
             ],
           ).createShader(rect),
       );
@@ -694,7 +689,7 @@ class _Splash3dAtmospherePainter extends CustomPainter {
         orbPos,
         5.5,
         Paint()
-          ..color = const Color(0xFF38BDF8).withValues(alpha: 0.35)
+          ..color = colors.primaryBright.withValues(alpha: 0.35)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
       );
       canvas.drawCircle(

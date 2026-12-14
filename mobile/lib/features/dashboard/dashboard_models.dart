@@ -66,6 +66,8 @@ class GrievanceTicket {
     this.summaryEn = '',
     this.language = 'en',
     this.location = '',
+    this.broadLocationTaluka = '',
+    this.broadLocationLocality = '',
     this.sensitive = false,
     this.identityHiding = false,
     this.restricted = false,
@@ -100,6 +102,8 @@ class GrievanceTicket {
   final String summaryEn;
   final String language;
   final String location;
+  final String broadLocationTaluka;
+  final String broadLocationLocality;
   final bool sensitive;
   final bool identityHiding;
   final bool restricted;
@@ -143,6 +147,7 @@ class GrievanceTicket {
 
   GrievanceTicket copyWith({
     String? status,
+    String? priorityBand,
     bool? wasDisputed,
     int? reopenCount,
     String? resolutionText,
@@ -160,13 +165,15 @@ class GrievanceTicket {
       draftId: draftId,
       incidentId: incidentId,
       urgency: urgency,
-      priorityBand: priorityBand,
+      priorityBand: priorityBand ?? this.priorityBand,
       priorityScore: priorityScore,
       description: description,
       descriptionScrubbed: descriptionScrubbed,
       summaryEn: summaryEn,
       language: language,
       location: location,
+      broadLocationTaluka: broadLocationTaluka,
+      broadLocationLocality: broadLocationLocality,
       sensitive: sensitive,
       identityHiding: identityHiding,
       restricted: restricted,
@@ -218,16 +225,25 @@ class GrievanceTicket {
       draftId: json['draft_id']?.toString(),
       incidentId: json['incident_id']?.toString(),
       urgency: (json['urgency'] ?? 'MEDIUM').toString(),
-      priorityBand: (json['priority_band'] ?? json['urgency'] ?? 'MEDIUM').toString(),
+      priorityBand: (json['priority_band'] ??
+              json['priority'] ??
+              json['urgency'] ??
+              'MEDIUM')
+          .toString(),
       priorityScore: (json['priority_score'] is num)
           ? (json['priority_score'] as num).toDouble()
           : null,
-      description: (json['description'] ?? '').toString(),
-      descriptionScrubbed:
-          (json['description_scrubbed'] ?? json['description'] ?? '').toString(),
+      description: (json['description'] ?? json['complaint_text'] ?? '').toString(),
+      descriptionScrubbed: (json['description_scrubbed'] ??
+              json['description'] ??
+              json['complaint_text'] ??
+              '')
+          .toString(),
       summaryEn: (json['summary_en'] ?? json['title'] ?? '').toString(),
       language: (json['language'] ?? 'en').toString(),
       location: (json['location'] ?? json['location_label'] ?? '').toString(),
+      broadLocationTaluka: (json['broad_location_taluka'] ?? '').toString(),
+      broadLocationLocality: (json['broad_location_locality'] ?? '').toString(),
       sensitive: json['sensitive'] == true,
       identityHiding: json['identity_hiding'] == true,
       restricted: json['restricted'] == true,

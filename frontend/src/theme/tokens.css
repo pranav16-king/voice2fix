@@ -1,227 +1,124 @@
 @import "tailwindcss";
 
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: 246 245 241;
+  --surface: 255 255 255;
+  --raised: 240 238 231;
+  --border: 228 225 216;
+  --text: 28 27 24;
+  --muted: 107 103 92;
+  --accent: 242 183 5;
+  --on-accent: 28 27 24;
+  --allow: 30 123 58;
+  --block: 180 35 24;
+  --ask: 194 65 12;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: 18 20 19;
+  --surface: 26 29 28;
+  --raised: 34 38 37;
+  --border: 47 52 50;
+  --text: 232 236 233;
+  --muted: 155 163 158;
+  --accent: 227 179 65;
+  --on-accent: 20 18 10;
+  --allow: 74 222 128;
+  --block: 248 113 113;
+  --ask: 251 146 60;
+}
+
+[data-theme='black'] {
+  color-scheme: dark;
+  --bg: 0 0 0;
+  --surface: 11 11 11;
+  --raised: 22 22 22;
+  --border: 42 42 42;
+  --text: 245 245 245;
+  --muted: 154 154 154;
+  --accent: 255 255 255;
+  --on-accent: 0 0 0;
+  --allow: 74 222 128;
+  --block: 255 107 107;
+  --ask: 255 169 77;
+}
+
+[data-theme='grey'] {
+  color-scheme: light;
+  --bg: 217 220 221;
+  --surface: 236 238 238;
+  --raised: 246 247 247;
+  --border: 191 195 197;
+  --text: 31 35 37;
+  --muted: 79 87 91;
+  --accent: 47 52 55;
+  --on-accent: 255 255 255;
+  --allow: 27 110 55;
+  --block: 164 38 27;
+  --ask: 168 71 10;
+}
+
 :root {
-  color-scheme: light dark;
   --font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-devanagari: 'Noto Sans Devanagari', 'Inter', 'Nirmala UI', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --r-sm: 6px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 24px;
-  --r-full: 999px;
-
-  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --allow-bg: color-mix(in srgb, rgb(var(--allow)) 12%, rgb(var(--surface)));
+  --block-bg: color-mix(in srgb, rgb(var(--block)) 12%, rgb(var(--surface)));
+  --ask-bg: color-mix(in srgb, rgb(var(--ask)) 12%, rgb(var(--surface)));
+  --accent-bg: color-mix(in srgb, rgb(var(--accent)) 14%, rgb(var(--surface)));
+  --sent-bubble: color-mix(in srgb, rgb(var(--text)) 90%, rgb(var(--surface)));
+  --sent-text: rgb(var(--surface));
 }
 
-/* =========================================================
-   Theme 1 — Violet (Default)
-   ========================================================= */
-:root,
-[data-theme="violet"][data-mode="light"] {
-  --primary: #5B21B6;
-  --primary-hover: #4C1D95;
-  --primary-soft: #EDE4FB;
-  --primary-text: #5B21B6;
-  --on-primary: #FFFFFF;
-  --bg: #FBF6E9;
-  --surface: #FFFFFF;
-  --surface-alt: #F4ECD8;
-  --border: #EADFC4;
-  --text: #1F1730;
-  --text-muted: #6B6280;
-  --text-disabled: #A8A1B8;
+@theme inline {
+  --color-bg: rgb(var(--bg));
+  --color-surface: rgb(var(--surface));
+  --color-raised: rgb(var(--raised));
+  --color-line: rgb(var(--border));
+  --color-ink: rgb(var(--text));
+  --color-muted: rgb(var(--muted));
+  --color-accent: rgb(var(--accent));
+  --color-on-accent: rgb(var(--on-accent));
+  --color-allow: rgb(var(--allow));
+  --color-block: rgb(var(--block));
+  --color-ask: rgb(var(--ask));
+  --color-allow-bg: var(--allow-bg);
+  --color-block-bg: var(--block-bg);
+  --color-ask-bg: var(--ask-bg);
+  --color-accent-bg: var(--accent-bg);
 }
 
-[data-theme="violet"][data-mode="dark"] {
-  --primary: #7C3AED;
-  --primary-hover: #6D28D9;
-  --primary-soft: #2B2147;
-  --primary-text: #A78BFA;
-  --on-primary: #FFFFFF;
-  --bg: #120E1C;
-  --surface: #1C1628;
-  --surface-alt: #262036;
-  --border: #2E2542;
-  --text: #F3EEFF;
-  --text-muted: #B3A9C9;
-  --text-disabled: #6F6586;
-}
-
-/* =========================================================
-   Theme 2 — Ocean
-   ========================================================= */
-[data-theme="ocean"][data-mode="light"] {
-  --primary: #0369A1;
-  --primary-hover: #075985;
-  --primary-soft: #E0F2FE;
-  --primary-text: #0369A1;
-  --on-primary: #FFFFFF;
-  --bg: #F2F8FC;
-  --surface: #FFFFFF;
-  --surface-alt: #E6EFF6;
-  --border: #D3E2EE;
-  --text: #0F1F2E;
-  --text-muted: #55697C;
-  --text-disabled: #9DB0C0;
-}
-
-[data-theme="ocean"][data-mode="dark"] {
-  --primary: #0369A1;
-  --primary-hover: #0284C7;
-  --primary-soft: #12304A;
-  --primary-text: #38BDF8;
-  --on-primary: #FFFFFF;
-  --bg: #0B1520;
-  --surface: #121F2D;
-  --surface-alt: #1A2B3D;
-  --border: #23384D;
-  --text: #EAF4FB;
-  --text-muted: #9FB5C8;
-  --text-disabled: #5B7083;
-}
-
-/* =========================================================
-   Theme 3 — Forest
-   ========================================================= */
-[data-theme="forest"][data-mode="light"] {
-  --primary: #166534;
-  --primary-hover: #14532D;
-  --primary-soft: #DCFCE7;
-  --primary-text: #166534;
-  --on-primary: #FFFFFF;
-  --bg: #F5F8F1;
-  --surface: #FFFFFF;
-  --surface-alt: #E8EFE0;
-  --border: #D6E2CB;
-  --text: #14201A;
-  --text-muted: #5B6B60;
-  --text-disabled: #A0AEA4;
-}
-
-[data-theme="forest"][data-mode="dark"] {
-  --primary: #15803D;
-  --primary-hover: #166534;
-  --primary-soft: #14301E;
-  --primary-text: #4ADE80;
-  --on-primary: #FFFFFF;
-  --bg: #0D1710;
-  --surface: #14211A;
-  --surface-alt: #1D3025;
-  --border: #27402F;
-  --text: #ECF7EF;
-  --text-muted: #A3B9AA;
-  --text-disabled: #5F7566;
-}
-
-/* =========================================================
-   Theme 4 — Sunset
-   ========================================================= */
-[data-theme="sunset"][data-mode="light"] {
-  --primary: #C2410C;
-  --primary-hover: #9A3412;
-  --primary-soft: #FFEDD5;
-  --primary-text: #C2410C;
-  --on-primary: #FFFFFF;
-  --bg: #FFF7ED;
-  --surface: #FFFFFF;
-  --surface-alt: #FBEBD8;
-  --border: #F1DCC3;
-  --text: #2A1A10;
-  --text-muted: #7A6252;
-  --text-disabled: #B9A596;
-}
-
-[data-theme="sunset"][data-mode="dark"] {
-  --primary: #C2410C;
-  --primary-hover: #EA580C;
-  --primary-soft: #3A2112;
-  --primary-text: #FB923C;
-  --on-primary: #FFFFFF;
-  --bg: #1A110B;
-  --surface: #251912;
-  --surface-alt: #33241A;
-  --border: #473425;
-  --text: #FFF3E8;
-  --text-muted: #C9B3A1;
-  --text-disabled: #7D6A5B;
-}
-
-/* =========================================================
-   Shared Status, Chart & Elevation Tokens
-   ========================================================= */
-:root,
-[data-mode="light"] {
-  --success: #15803D;
-  --success-bg: #DCFCE7;
-  --warning: #B45309;
-  --warning-bg: #FEF3C7;
-  --danger: #B91C1C;
-  --danger-bg: #FEE2E2;
-  --info: #1D4ED8;
-  --info-bg: #DBEAFE;
-
-  --chart-1: #5B21B6;
-  --chart-2: #0EA5E9;
-  --chart-3: #F59E0B;
-  --chart-4: #10B981;
-  --chart-5: #EF4444;
-  --chart-6: #EC4899;
-  --chart-7: #64748B;
-
-  --shadow-e1: 0 1px 3px rgba(31, 23, 48, 0.08);
-  --shadow-e2: 0 4px 16px rgba(31, 23, 48, 0.10);
-  --shadow-e3: 0 16px 48px rgba(31, 23, 48, 0.18);
-}
-
-[data-mode="dark"] {
-  --success: #4ADE80;
-  --success-bg: #12301F;
-  --warning: #FBBF24;
-  --warning-bg: #35280B;
-  --danger: #F87171;
-  --danger-bg: #3A1517;
-  --info: #60A5FA;
-  --info-bg: #142A4A;
-
-  --chart-1: #8B5CF6;
-  --chart-2: #38BDF8;
-  --chart-3: #FBBF24;
-  --chart-4: #34D399;
-  --chart-5: #F87171;
-  --chart-6: #F472B6;
-  --chart-7: #94A3B8;
-
-  --shadow-e1: none;
-  --shadow-e2: 0 4px 16px rgba(0, 0, 0, 0.45);
-  --shadow-e3: 0 16px 48px rgba(0, 0, 0, 0.60);
-}
-
-/* =========================================================
-   Base & Typography Rules (Inter + Noto Sans Devanagari)
-   ========================================================= */
 html,
 body,
 #root {
   min-height: 100dvh;
   margin: 0;
   padding: 0;
-  background-color: var(--bg);
-  color: var(--text);
+  background-color: rgb(var(--bg));
+  color: rgb(var(--text));
   font-family: var(--font-sans);
+  font-size: 14px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-html[data-lang="mr"] body,
-html[data-lang="hi"] body {
+html[data-large='1'],
+html[data-large='1'] body {
+  font-size: 16px;
+}
+
+html[data-lang='mr'] body,
+html[data-lang='hi'] body {
   font-family: var(--font-devanagari);
   line-height: 1.65;
 }
 
-html[data-lang="mr"] *,
-html[data-lang="hi"] * {
+html[data-lang='mr'] *,
+html[data-lang='hi'] * {
   text-transform: none !important;
   font-style: normal !important;
 }
@@ -229,43 +126,41 @@ html[data-lang="hi"] * {
 .font-mono-code {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1;
+  font-feature-settings: 'tnum' 1;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1;
+  font-feature-settings: 'tnum' 1;
 }
 
-/* Quiet Hairline Borders */
 .hairline {
-  border: 1px solid var(--border);
+  border: 1px solid rgb(var(--border));
 }
 
 .hairline-b {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid rgb(var(--border));
 }
 
 .hairline-r {
-  border-right: 1px solid var(--border);
+  border-right: 1px solid rgb(var(--border));
 }
 
 .hairline-t {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid rgb(var(--border));
 }
 
-/* Dark theme tile treatment for standard OpenStreetMap tiles (markers stay uninverted) */
+/* Dark theme tile treatment for OpenStreetMap tiles without blue hues */
 .v2f-map-dark .leaflet-tile-pane {
-  filter: invert(96%) hue-rotate(180deg) brightness(92%) contrast(88%);
+  filter: grayscale(100%) invert(94%) contrast(92%);
 }
 
-/* Accessible 2px Focus Ring */
+/* Accessible focus ring strictly in --accent */
 *:focus-visible {
-  outline: 2px solid var(--primary-text);
+  outline: 2px solid rgb(var(--accent));
   outline-offset: 2px;
 }
 
-/* Skeleton Shimmer (1.2s loop, respects reduce-motion) */
 @keyframes v2f-shimmer {
   0% {
     background-position: -200% 0;
@@ -278,9 +173,9 @@ html[data-lang="hi"] * {
 .v2f-skeleton {
   background: linear-gradient(
     90deg,
-    var(--surface-alt) 25%,
-    var(--border) 50%,
-    var(--surface-alt) 75%
+    rgb(var(--raised)) 25%,
+    rgb(var(--border)) 50%,
+    rgb(var(--raised)) 75%
   );
   background-size: 200% 100%;
   animation: v2f-shimmer 1.2s linear infinite;
@@ -289,7 +184,7 @@ html[data-lang="hi"] * {
 @media (prefers-reduced-motion: reduce) {
   .v2f-skeleton {
     animation: none;
-    background: var(--surface-alt);
+    background: rgb(var(--raised));
   }
   *,
   *::before,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,19 +8,22 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/config/api_config.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/notifications_sheet.dart';
 import '../auth/auth_provider.dart';
+import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
+import '../shell/main_shell_screen.dart';
 import 'ai_agent_planning_card.dart';
-import 'ai_siri_voice_orb.dart';
 import 'chat_models.dart';
 import 'chat_provider.dart';
 import 'draft_card_widget.dart';
 import 'modify_draft_screen.dart';
+import 'voice_3d_assistant_sheet.dart';
 import 'voice_hardware_service.dart';
 
 /// Default centre tab (index 1): Voice-first conversational grievance intake,
@@ -37,6 +41,9 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
   final FocusNode _composerFocus = FocusNode();
 
   bool _hasTypedText = false;
+  Offset? _floatingAgentOffset;
+  Offset? _dragStartOffset;
+  bool _isDraggingAgent = false;
 
   @override
   void initState() {
@@ -77,6 +84,231 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     _scrollToBottom();
   }
 
+  void _startNewChat() {
+    if (ref.read(chatProvider).isRecording) {
+      unawaited(ref.read(chatProvider.notifier).cancelRecording());
+    }
+    _composerController.clear();
+    ref.read(chatProvider.notifier).startNewSession();
+    _scrollToBottom();
+  }
+
+  Future<void> _showRecentChats() async {
+    unawaited(ref.read(chatProvider.notifier).loadRecentSessions());
+    final strings = ref.read(stringsProvider);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.appColors.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Consumer(
+          builder: (context, historyRef, _) {
+            final history = historyRef.watch(chatProvider);
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.s16,
+                AppSpacing.s12,
+                AppSpacing.s16,
+                AppSpacing.s16,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(children: [
+                    Expanded(
+                        child: Text(strings.recentChatsTitle,
+                            style: context.appText.titleLarge)),
+                    IconButton(
+                      tooltip: strings.newChatLabel,
+                      onPressed: () {
+                        Navigator.of(sheetContext).pop();
+                        _startNewChat();
+                      },
+                      icon: const Icon(LucideIcons.plus),
+                    ),
+                  ]),
+                  if (history.isLoadingRecentSessions)
+                    const Padding(
+                      padding: EdgeInsets.all(AppSpacing.s24),
+                      child: CircularProgressIndicator(),
+                    )
+                  else if (history.recentSessions.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(AppSpacing.s24),
+                      child: Text(strings.noRecentChats,
+                          style: context.appText.bodyMedium),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 420),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: history.recentSessions.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final item = history.recentSessions[index];
+                          return ListTile(
+                            leading: const Icon(LucideIcons.messageCircle),
+                            title: Text(item.title,
+                                maxLines: 2, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(strings
+                                .recentChatMessageCount(item.messageCount)),
+                            onTap: () async {
+                              Navigator.of(sheetContext).pop();
+                              final opened = await ref
+                                  .read(chatProvider.notifier)
+                                  .openRecentSession(item.sessionId);
+                              if (opened) _scrollToBottom();
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showVoiceSettings() async {
+    final strings = ref.read(stringsProvider);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+      builder: (sheetContext) => Consumer(
+        builder: (context, settingsRef, _) {
+          final settings = settingsRef.watch(chatProvider);
+          final notifier = settingsRef.read(chatProvider.notifier);
+          final languages = <(String, String)>[
+            ('auto', strings.speechLangAuto),
+            ('en', strings.speechLangEn),
+            ('hi', strings.speechLangHi),
+            ('mr', strings.speechLangMr),
+          ];
+
+          return HealthOsBottomSheetFrame(
+            accent: AppScreenAccent.lavender,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.aiSettingsTitle,
+                        style: context.appText.titleLarge?.copyWith(
+                          color: HealthOsTokens.plum900,
+                        ),
+                      ),
+                    ),
+                    HealthOsCircleIconButton(
+                      icon: LucideIcons.x,
+                      tooltip: strings.closeLabel,
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.s12),
+                Text(
+                  strings.voiceSettingsDescription,
+                  style: context.appText.bodyMedium,
+                ),
+                const SizedBox(height: AppSpacing.s16),
+                Text(
+                  strings.spokenLanguageLabel,
+                  style: context.appText.titleSmall,
+                ),
+                const SizedBox(height: AppSpacing.s8),
+                Wrap(
+                  spacing: AppSpacing.s8,
+                  runSpacing: AppSpacing.s8,
+                  children: languages.map((lang) {
+                    final active = settings.speechLangCode == lang.$1;
+                    return HealthOsChip(
+                      label: lang.$2,
+                      variant: active
+                          ? HealthOsChipVariant.dark
+                          : HealthOsChipVariant.outline,
+                      onTap: () => notifier.setSpeechLanguage(lang.$1),
+                    );
+                  }).toList(growable: false),
+                ),
+                const SizedBox(height: AppSpacing.s12),
+                HealthOsCard(
+                  radius: AppRadius.md,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s16,
+                    vertical: AppSpacing.s8,
+                  ),
+                  child: Column(
+                    children: [
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        activeTrackColor: HealthOsTokens.lav400,
+                        title: Text(
+                          settings.autoSpeakReplies
+                              ? strings.speakAloudOn
+                              : strings.speakAloudMuted,
+                          style: context.appText.titleMedium,
+                        ),
+                        subtitle: Text(strings.autoSpeakRepliesDescription),
+                        value: settings.autoSpeakReplies,
+                        onChanged: (_) => notifier.toggleAutoSpeak(),
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        activeTrackColor: HealthOsTokens.lav400,
+                        title: Text(
+                          strings.listenAgainAutomaticallyLabel,
+                          style: context.appText.titleMedium,
+                        ),
+                        value: settings.liveTalkEnabled,
+                        onChanged: (_) => notifier.toggleLiveTalk(),
+                      ),
+                    ],
+                  ),
+                ),
+                if (settings.isSpeaking) ...[
+                  const SizedBox(height: AppSpacing.s12),
+                  SecondaryButton(
+                    label: strings.stopSpeakingLabel,
+                    leadingIcon: LucideIcons.square,
+                    onPressed: () => unawaited(notifier.stopSpeaking()),
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.s16),
+                Text(strings.languageLabel, style: context.appText.titleSmall),
+                const SizedBox(height: AppSpacing.s8),
+                LanguageSegmentedSwitch(
+                  selected: settingsRef.watch(localeProvider),
+                  onSelected: (next) {
+                    unawaited(settingsRef
+                        .read(localeProvider.notifier)
+                        .setLanguage(next));
+                    if (settingsRef.read(authProvider).isAuthenticated) {
+                      unawaited(settingsRef
+                          .read(authProvider.notifier)
+                          .updateProfile(preferredLanguage: next.code));
+                    }
+                  },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _openModifyDraft(
     GrievanceDraft draft, {
     ModifyDraftMode mode = ModifyDraftMode.chat,
@@ -89,6 +321,41 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
           initialDraft: draft,
         ),
       ),
+    );
+  }
+
+  Future<void> _openManualReportForm() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ModifyDraftScreen(
+          draftId: null,
+          initialMode: ModifyDraftMode.manual,
+        ),
+      ),
+    );
+    _scrollToBottom();
+  }
+
+  Future<void> _open3dVoiceModal({bool autoListen = true}) async {
+    HapticFeedback.mediumImpact();
+    await ref
+        .read(chatProvider.notifier)
+        .toggle3dAgentDock(autoListen: autoListen);
+    _scrollToBottom();
+  }
+
+  Offset _clampAgentOffset(Offset raw, BoxConstraints constraints) {
+    final maxX = math.max(
+      8.0,
+      constraints.maxWidth - Voice3dFloatingAgent.cardWidth - 8.0,
+    );
+    final maxY = math.max(
+      8.0,
+      constraints.maxHeight - Voice3dFloatingAgent.cardHeight - 78.0,
+    );
+    return Offset(
+      raw.dx.clamp(8.0, maxX),
+      raw.dy.clamp(8.0, maxY),
     );
   }
 
@@ -127,9 +394,11 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.s16),
-                Text(strings.confirmDraftSheetTitle, style: ctx.appText.titleLarge),
+                Text(strings.confirmDraftSheetTitle,
+                    style: ctx.appText.titleLarge),
                 const SizedBox(height: AppSpacing.s8),
-                Text(strings.confirmDraftSheetBody, style: ctx.appText.bodyMedium),
+                Text(strings.confirmDraftSheetBody,
+                    style: ctx.appText.bodyMedium),
                 const SizedBox(height: AppSpacing.s12),
                 Container(
                   padding: const EdgeInsets.all(AppSpacing.s12),
@@ -211,11 +480,59 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     }
   }
 
+  Future<void> _fillDraftLocation(GrievanceDraft draft) async {
+    final hardware = ref.read(voiceHardwareServiceProvider);
+    try {
+      final coordinates = await hardware.getCurrentLocationLabel();
+      if (!mounted || coordinates == null) return;
+      final location = draft.location.trim().isEmpty
+          ? 'GPS coordinates: $coordinates'
+          : '${draft.location.trim()} · GPS coordinates: $coordinates';
+      await ref.read(chatProvider.notifier).updateDraftManually(
+            draft.draftId,
+            category: draft.category,
+            subcategory: draft.subcategory,
+            location: location,
+            urgency: draft.urgency,
+            description: draft.description,
+            missingDetails: draft.missingDetails
+                .where((detail) => detail != 'location')
+                .toList(growable: false),
+          );
+    } on LocationCaptureException catch (error) {
+      if (!mounted) return;
+      final message = switch (error.issue) {
+        LocationCaptureIssue.serviceDisabled =>
+          'Turn on device location to add your current location.',
+        LocationCaptureIssue.denied =>
+          'Allow location access to add your current location.',
+        LocationCaptureIssue.deniedForever =>
+          'Location access is blocked. Enable it in app settings.',
+        LocationCaptureIssue.unavailable =>
+          'Current location is unavailable. You can enter a landmark manually.',
+      };
+      final needsSettings = error.issue != LocationCaptureIssue.unavailable;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(message),
+        action: needsSettings
+            ? SnackBarAction(
+                label: error.issue == LocationCaptureIssue.serviceDisabled
+                    ? 'Location'
+                    : 'Settings',
+                onPressed: () => unawaited(
+                  error.issue == LocationCaptureIssue.serviceDisabled
+                      ? hardware.openLocationSettings()
+                      : hardware.openAppSettings(),
+                ),
+              )
+            : null,
+      ));
+    }
+  }
+
   Future<void> _showQuickAttachSheet(GrievanceDraft? draft) async {
     if (draft == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ref.read(stringsProvider).chatGreeting)),
-      );
+      await _openManualReportForm();
       return;
     }
     final colors = context.appColors;
@@ -242,14 +559,7 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                   title: Text(strings.cameraSource),
                   onTap: () async {
                     Navigator.of(ctx).pop();
-                    final picked = await ref
-                        .read(voiceHardwareServiceProvider)
-                        .pickAndCompressImage(source: ImageSource.camera);
-                    if (picked != null && mounted) {
-                      await ref
-                          .read(chatProvider.notifier)
-                          .attachEvidenceImage(draft.draftId, picked);
-                    }
+                    await _pickEvidenceForDraft(draft, ImageSource.camera);
                   },
                 ),
                 ListTile(
@@ -257,24 +567,7 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                   title: Text(strings.gallerySource),
                   onTap: () async {
                     Navigator.of(ctx).pop();
-                    final picked = await ref
-                        .read(voiceHardwareServiceProvider)
-                        .pickAndCompressImage(source: ImageSource.gallery);
-                    if (picked != null && mounted) {
-                      await ref
-                          .read(chatProvider.notifier)
-                          .attachEvidenceImage(draft.draftId, picked);
-                    }
-                  },
-                ),
-                ListTile(
-                  leading: Icon(LucideIcons.layers, color: colors.primary),
-                  title: Text(strings.sampleEvidenceSource),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    unawaited(
-                      _openModifyDraft(draft, mode: ModifyDraftMode.manual),
-                    );
+                    await _pickEvidenceForDraft(draft, ImageSource.gallery);
                   },
                 ),
               ],
@@ -285,429 +578,731 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     );
   }
 
-  void _handleOrbTap(ChatState chatState) {
-    final notifier = ref.read(chatProvider.notifier);
-    if (chatState.isRecording) {
-      unawaited(notifier.stopAndSendRecording());
-    } else if (chatState.isSpeaking) {
-      unawaited(notifier.stopSpeaking());
-    } else if (!chatState.isSending) {
-      HapticFeedback.mediumImpact();
-      unawaited(notifier.startRecording());
+  Future<void> _pickEvidenceForDraft(
+    GrievanceDraft draft,
+    ImageSource source,
+  ) async {
+    final hardware = ref.read(voiceHardwareServiceProvider);
+    try {
+      final picked = await hardware.pickAndCompressImage(source: source);
+      if (picked != null && mounted) {
+        await ref
+            .read(chatProvider.notifier)
+            .attachEvidenceImage(draft.draftId, picked);
+      }
+    } on EvidencePermissionException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text(
+            'Allow camera or photo access in app settings to attach evidence.'),
+        action: SnackBarAction(
+          label: 'Settings',
+          onPressed: () => unawaited(hardware.openAppSettings()),
+        ),
+      ));
     }
-  }
-
-  Widget _buildSiriOrb(
-    ChatState chatState,
-    AppStrings strings, {
-    bool compact = false,
-  }) {
-    final notifier = ref.read(chatProvider.notifier);
-    return AiSiriVoiceOrb(
-      isListening: chatState.isRecording,
-      isProcessing: chatState.isSending,
-      isSpeaking: chatState.isSpeaking,
-      recordingSeconds: chatState.recordingSeconds,
-      waveformLevels: chatState.waveformLevels,
-      partialTranscript: chatState.livePartialTranscript,
-      strings: strings,
-      compact: compact,
-      onTapOrb: () => _handleOrbTap(chatState),
-      onStopAndSend: () => unawaited(notifier.stopAndSendRecording()),
-      onCancelListening: () => unawaited(notifier.cancelRecording()),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      chatProvider.select((s) => s.messages.length),
+      (prev, next) {
+        if (prev != null && next > prev) {
+          _scrollToBottom();
+        }
+      },
+    );
+    ref.listen<bool>(
+      chatProvider.select((s) => s.isSending),
+      (prev, next) {
+        if (next && prev != true) {
+          _scrollToBottom();
+        }
+      },
+    );
+
     final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final chatState = ref.watch(chatProvider);
     final unreadCount =
         ref.watch(dashboardProvider.select((s) => s.unreadCount));
-    final user = ref.watch(authProvider.select((s) => s.user));
+    final inShell = MainShellHostScope.maybeOf(context) != null;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final baseDockBottom = inShell
+        ? AppSpacing.dockHeight +
+            AppSpacing.dockBottomMargin +
+            AppSpacing.s12 +
+            safeBottom
+        : AppSpacing.s12 + safeBottom;
+    final bottomComposerSpace =
+        math.max(baseDockBottom, keyboardInset + AppSpacing.s12);
 
-    return Scaffold(
-      backgroundColor: colors.background,
-      appBar: AppBar(
-        backgroundColor: colors.background,
-        toolbarHeight: 64,
-        titleSpacing: AppSpacing.s16,
-        title: const Row(
-          children: [
-            Voice2FixLogoMark(size: 36, radius: AppRadius.md),
-            SizedBox(width: AppSpacing.s8),
-            Voice2FixWordmark(fontSize: 20),
-          ],
-        ),
-        actions: [
-          HeaderLanguagePill(
-            onLanguageChanged: (lang) {
-              if (user != null) {
-                unawaited(
-                  ref
-                      .read(authProvider.notifier)
-                      .updateProfile(preferredLanguage: lang.code),
-                );
-              }
-            },
-          ),
-          NotificationBellButton(
-            unreadCount: unreadCount,
-            tooltip: strings.notificationsTitle,
-            onPressed: () => showNotificationsSheet(context),
-          ),
-          const SizedBox(width: AppSpacing.s4),
-        ],
-      ),
-      body: Column(
-        children: [
-          _LiveVoiceControlStrip(
-            speechLangCode: chatState.speechLangCode,
-            autoSpeakReplies: chatState.autoSpeakReplies,
-            isSpeaking: chatState.isSpeaking,
-            strings: strings,
-            onSelectSpeechLang: (code) =>
-                ref.read(chatProvider.notifier).setSpeechLanguage(code),
-            onToggleAutoSpeak: () =>
-                ref.read(chatProvider.notifier).toggleAutoSpeak(),
-            onStopSpeaking: () =>
-                unawaited(ref.read(chatProvider.notifier).stopSpeaking()),
-          ),
-          if (chatState.errorBanner != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.s16,
-                AppSpacing.s4,
-                AppSpacing.s16,
-                AppSpacing.s4,
-              ),
-              child: FeedbackBanner(
-                message: chatState.errorBanner!,
-                type: FeedbackBannerType.error,
-              ),
-            ),
-          Expanded(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppSpacing.maxTabletContentWidth,
+    return HealthOsScreenBackground(
+      accent: AppScreenAccent.green,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        resizeToAvoidBottomInset: false,
+        body: SafeArea(
+          bottom: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final defaultOffset = Offset(
+                math.max(
+                  12.0,
+                  constraints.maxWidth - Voice3dFloatingAgent.cardWidth - 16.0,
                 ),
-                child: ListView(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.s16,
-                    AppSpacing.s8,
-                    AppSpacing.s16,
-                    AppSpacing.s16,
-                  ),
-                  children: [
-                    // Civic Assistant Intro & Welcoming Prompt
-                    _BotWelcomeCard(
-                      greeting: strings.chatGreeting,
-                      subtitle: strings.chatSubtitle,
-                      emptyPrompt: chatState.messages.isEmpty
-                          ? strings.voiceEmptyPrompt
-                          : null,
-                      readAloudTooltip: strings.readAloudTooltip,
-                      onReadAloud: () => ref
-                          .read(chatProvider.notifier)
-                          .readAloud(strings.chatGreeting),
-                    ),
-                    const SizedBox(height: AppSpacing.s12),
+                math.max(
+                  12.0,
+                  constraints.maxHeight -
+                      Voice3dFloatingAgent.cardHeight -
+                      bottomComposerSpace -
+                      116.0,
+                ),
+              );
+              final resolvedOffset = _floatingAgentOffset == null
+                  ? defaultOffset
+                  : _clampAgentOffset(_floatingAgentOffset!, constraints);
 
-                    if (chatState.messages.isEmpty) ...[
-                      _buildSiriOrb(chatState, strings),
-                      const SizedBox(height: AppSpacing.s12),
-                    ],
-
-                    // Conversation items
-                    ...chatState.messages.map((msg) {
-                      if (msg.kind == ChatMessageKind.draft) {
-                        final draft = chatState.activeDraft;
-                        if (draft == null || draft.isCancelled) {
-                          return const SizedBox.shrink();
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (!chatState.isSending) ...[
-                              AiAgentPlanningCard(
-                                isGenerating: false,
-                                speechLangCode: chatState.speechLangCode,
-                                strings: strings,
-                                analysis: chatState.latestAnalysis,
-                                draft: draft,
-                                errorMessage: chatState.errorBanner,
-                                initiallyExpanded: false,
-                              ),
-                              const SizedBox(height: AppSpacing.s12),
-                            ],
+              return Stack(
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: AppSpacing.maxMobileWidth,
+                      ),
+                      child: Column(
+                        children: [
+                          // HealthOS Panel 2 Chat Header (32px dark circle avatar + 36px muted circular buttons)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                              AppSpacing.s20,
+                              AppSpacing.s8,
+                              AppSpacing.s20,
+                              AppSpacing.s8,
+                            ),
+                            child: Row(
+                              children: [
+                                const Voice2FixLogoMark(size: 30, radius: 15),
+                                const SizedBox(width: AppSpacing.s8),
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          strings.appName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: context.appText.titleMedium,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: HealthOsTokens.green100,
+                                          borderRadius: BorderRadius.circular(
+                                              AppRadius.full),
+                                        ),
+                                        child: Text(
+                                          'AI',
+                                          style: context.appText.labelSmall
+                                              ?.copyWith(
+                                            color: HealthOsTokens.green700,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                HealthOsCircleIconButton(
+                                  icon: LucideIcons.history,
+                                  size: 32,
+                                  iconSize: 16,
+                                  tooltip: strings.recentChatsTitle,
+                                  onPressed: () =>
+                                      unawaited(_showRecentChats()),
+                                ),
+                                const SizedBox(width: 6),
+                                HealthOsCircleIconButton(
+                                  icon: LucideIcons.plus,
+                                  size: 32,
+                                  iconSize: 16,
+                                  tooltip: strings.newChatLabel,
+                                  onPressed: _startNewChat,
+                                ),
+                                const SizedBox(width: 6),
+                                HealthOsCircleIconButton(
+                                  icon: LucideIcons.slidersHorizontal,
+                                  size: 32,
+                                  iconSize: 16,
+                                  tooltip: strings.aiSettingsTitle,
+                                  onPressed: () =>
+                                      unawaited(_showVoiceSettings()),
+                                ),
+                                const SizedBox(width: 6),
+                                NotificationBellButton(
+                                  unreadCount: unreadCount,
+                                  tooltip: strings.notificationsTitle,
+                                  onPressed: () =>
+                                      showNotificationsSheet(context),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (chatState.errorBanner != null)
                             Padding(
-                              padding: const EdgeInsets.only(
-                                bottom: AppSpacing.s16,
+                              padding: const EdgeInsets.fromLTRB(
+                                AppSpacing.s20,
+                                AppSpacing.s4,
+                                AppSpacing.s20,
+                                AppSpacing.s4,
                               ),
-                              child: DraftCardWidget(
-                            draft: draft,
-                            strings: strings,
-                            isConfirming: chatState.isConfirming,
-                            onConfirm: () => _confirmDraftGate(draft),
-                            onModify: () => _openModifyDraft(draft),
-                            onCancel: () => _confirmCancelDraft(draft),
-                            onAddPhoto: () => _showQuickAttachSheet(draft),
-                            onRemovePhoto: (attId) => ref
-                                .read(chatProvider.notifier)
-                                .removeAttachment(draft.draftId, attId),
-                            onTapMissingDetail: (detail) {
-                              _composerController.text = '$detail: ';
-                              _composerFocus.requestFocus();
-                            },
+                              child: FeedbackBanner(
+                                message: chatState.errorBanner!,
+                                type: FeedbackBannerType.error,
                               ),
                             ),
-                          ],
-                        );
-                      }
-
-                      if (msg.kind == ChatMessageKind.ticket) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: AppSpacing.s16),
-                          child: _TicketConfirmedBannerCard(
-                            ticketId: msg.ticketId ?? '',
-                            department: msg.department ?? '',
-                            strings: strings,
-                            onViewDetails: () {
-                              if (msg.ticketId != null &&
-                                  msg.ticketId!.isNotEmpty) {
-                                context.push('/complaint/${msg.ticketId}');
-                              }
-                            },
-                            onStartNew: () =>
-                                ref.read(chatProvider.notifier).startNewSession(),
-                          ),
-                        );
-                      }
-
-                      if (msg.kind == ChatMessageKind.voice) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: AppSpacing.s12),
-                          child: _VoiceMessageBubble(
-                            message: msg,
-                            isPlaying: chatState.playingMessageId == msg.id,
-                            strings: strings,
-                            onTogglePlay: () => ref
-                                .read(chatProvider.notifier)
-                                .togglePlayVoice(msg),
-                            onRetry: msg.isFailed
-                                ? () => ref
-                                    .read(chatProvider.notifier)
-                                    .retryFailedMessage(msg)
-                                : null,
-                          ),
-                        );
-                      }
-
-                      if (msg.sender == ChatSender.system) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: AppSpacing.s12),
-                          child: FeedbackBanner(
-                            message: strings.draftCancelledMessage,
-                            type: FeedbackBannerType.info,
-                          ),
-                        );
-                      }
-
-                      final isUser = msg.sender == ChatSender.user;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.s12),
-                        child: _TextMessageBubble(
-                          message: msg,
-                          isUser: isUser,
-                          strings: strings,
-                          onReadAloud: isUser
-                              ? null
-                              : () => ref.read(chatProvider.notifier).readAloud(
-                                    msg.speakText ?? msg.text,
-                                    languageCode: msg.analysis?.detectedLanguage,
+                          Expanded(
+                            child: SingleChildScrollView(
+                              controller: _scrollController,
+                              padding: const EdgeInsets.fromLTRB(
+                                AppSpacing.s20,
+                                AppSpacing.s8,
+                                AppSpacing.s20,
+                                AppSpacing.s16,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _BotWelcomeCard(
+                                    greeting: strings.chatGreeting,
+                                    subtitle: strings.chatSubtitle,
                                   ),
-                          onRetry: msg.isFailed
-                              ? () => ref
-                                  .read(chatProvider.notifier)
-                                  .retryFailedMessage(msg)
-                              : null,
-                        ),
-                      );
-                    }),
+                                  const SizedBox(height: AppSpacing.s12),
 
-                    if (chatState.isSending)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.s16),
-                        child: AiAgentPlanningCard(
-                          isGenerating: true,
-                          speechLangCode: chatState.speechLangCode,
-                          strings: strings,
-                          analysis: chatState.latestAnalysis,
-                          draft: chatState.activeDraft,
-                          errorMessage: chatState.errorBanner,
-                          initiallyExpanded: true,
-                        ),
+                                  if (chatState.messages.isEmpty) ...[
+                                    Wrap(
+                                      spacing: AppSpacing.s8,
+                                      runSpacing: AppSpacing.s8,
+                                      children: [
+                                        HealthOsChip(
+                                          label: strings.starterReportIssue,
+                                          variant:
+                                              HealthOsChipVariant.quickReply,
+                                          onTap: () {
+                                            _composerController.text =
+                                                strings.starterReportIssue;
+                                            unawaited(_sendText());
+                                          },
+                                        ),
+                                        HealthOsChip(
+                                          label: strings.starterAskStatus,
+                                          variant:
+                                              HealthOsChipVariant.quickReply,
+                                          onTap: () {
+                                            _composerController.text =
+                                                strings.starterAskStatus;
+                                            unawaited(_sendText());
+                                          },
+                                        ),
+                                        HealthOsChip(
+                                          label: strings.starterOpenVoice3d,
+                                          variant:
+                                              HealthOsChipVariant.quickReply,
+                                          leadingIcon: LucideIcons.mic,
+                                          onTap: () => _open3dVoiceModal(
+                                              autoListen: true),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: AppSpacing.s12),
+                                  ],
+
+                                  // Conversation items
+                                  ...chatState.messages.map((msg) {
+                                    if (msg.kind == ChatMessageKind.draft) {
+                                      final draft = chatState.activeDraft;
+                                      if (draft == null || draft.isCancelled) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (!chatState.isSending &&
+                                              chatState.latestAnalysis
+                                                      ?.isQuery !=
+                                                  true &&
+                                              (chatState
+                                                          .latestAnalysis
+                                                          ?.agentSteps
+                                                          .isNotEmpty ==
+                                                      true ||
+                                                  draft.status.toUpperCase() !=
+                                                      'SUBMITTED')) ...[
+                                            AiAgentPlanningCard(
+                                              isGenerating: false,
+                                              speechLangCode:
+                                                  chatState.speechLangCode,
+                                              strings: strings,
+                                              analysis:
+                                                  chatState.latestAnalysis,
+                                              draft: draft,
+                                              errorMessage:
+                                                  chatState.errorBanner,
+                                              initiallyExpanded: false,
+                                            ),
+                                            const SizedBox(
+                                                height: AppSpacing.s12),
+                                          ],
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              bottom: AppSpacing.s16,
+                                            ),
+                                            child: DraftCardWidget(
+                                              draft: draft,
+                                              strings: strings,
+                                              isConfirming:
+                                                  chatState.isConfirming,
+                                              onConfirm: () =>
+                                                  _confirmDraftGate(draft),
+                                              onModify: () =>
+                                                  _openModifyDraft(draft),
+                                              onCancel: () =>
+                                                  _confirmCancelDraft(draft),
+                                              onAddPhoto: () =>
+                                                  _showQuickAttachSheet(draft),
+                                              onContinueWithoutPhoto: () => ref
+                                                  .read(chatProvider.notifier)
+                                                  .skipOptionalPhoto(
+                                                      draft.draftId),
+                                              onUseCurrentLocation: () =>
+                                                  _fillDraftLocation(draft),
+                                              onRemovePhoto: (attId) => ref
+                                                  .read(chatProvider.notifier)
+                                                  .removeAttachment(
+                                                      draft.draftId, attId),
+                                              onTapMissingDetail: (detail) {
+                                                _composerController.text =
+                                                    '$detail: ';
+                                                _composerFocus.requestFocus();
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    }
+
+                                    if (msg.kind == ChatMessageKind.ticket) {
+                                      final ticketId =
+                                          (msg.ticketId ?? '').trim();
+                                      return Padding(
+                                        padding: const EdgeInsets.only(
+                                            bottom: AppSpacing.s16),
+                                        child: _TicketConfirmedBannerCard(
+                                          ticketId: ticketId,
+                                          department: msg.department ?? '',
+                                          liveTicket: msg.liveTicket,
+                                          strings: strings,
+                                          onTrackStatus: () async {
+                                            if (ticketId.isEmpty) return;
+                                            final fresh = await ref
+                                                .read(chatProvider.notifier)
+                                                .refreshTicketForChat(ticketId);
+                                            if (!mounted || !context.mounted)
+                                              return;
+                                            _showTicketStatusSheet(
+                                              context,
+                                              fresh ?? msg.liveTicket,
+                                              ticketId,
+                                              strings,
+                                            );
+                                          },
+                                          onViewDetails: () {
+                                            if (ticketId.isNotEmpty) {
+                                              context
+                                                  .push('/complaint/$ticketId');
+                                            }
+                                          },
+                                          onStartNew: () => ref
+                                              .read(chatProvider.notifier)
+                                              .startNewSession(),
+                                        ),
+                                      );
+                                    }
+
+                                    if (msg.kind == ChatMessageKind.voice) {
+                                      return Padding(
+                                        padding: const EdgeInsets.only(
+                                            bottom: AppSpacing.s12),
+                                        child: _VoiceMessageBubble(
+                                          message: msg,
+                                          isPlaying:
+                                              chatState.playingMessageId ==
+                                                  msg.id,
+                                          strings: strings,
+                                          onTogglePlay: () => ref
+                                              .read(chatProvider.notifier)
+                                              .togglePlayVoice(msg),
+                                          onRetry: msg.isFailed
+                                              ? () => ref
+                                                  .read(chatProvider.notifier)
+                                                  .retryFailedMessage(msg)
+                                              : null,
+                                        ),
+                                      );
+                                    }
+
+                                    if (msg.sender == ChatSender.system) {
+                                      return Padding(
+                                        padding: const EdgeInsets.only(
+                                            bottom: AppSpacing.s12),
+                                        child: FeedbackBanner(
+                                          message:
+                                              strings.draftCancelledMessage,
+                                          type: FeedbackBannerType.info,
+                                        ),
+                                      );
+                                    }
+
+                                    final isUser =
+                                        msg.sender == ChatSender.user;
+                                    return Padding(
+                                      padding: const EdgeInsets.only(
+                                          bottom: AppSpacing.s12),
+                                      child: _TextMessageBubble(
+                                        message: msg,
+                                        isUser: isUser,
+                                        strings: strings,
+                                        onReadAloud: isUser
+                                            ? null
+                                            : () => ref
+                                                .read(chatProvider.notifier)
+                                                .readAloud(
+                                                  msg.speakText ?? msg.text,
+                                                  languageCode: msg.analysis
+                                                      ?.detectedLanguage,
+                                                ),
+                                        onRetry: msg.isFailed
+                                            ? () => ref
+                                                .read(chatProvider.notifier)
+                                                .retryFailedMessage(msg)
+                                            : null,
+                                      ),
+                                    );
+                                  }),
+
+                                  if (chatState.isSending &&
+                                      chatState.isGrievancePipelineActive)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                          bottom: AppSpacing.s16),
+                                      child: AiAgentPlanningCard(
+                                        isGenerating: true,
+                                        speechLangCode:
+                                            chatState.speechLangCode,
+                                        strings: strings,
+                                        analysis: chatState.latestAnalysis,
+                                        draft: chatState.activeDraft,
+                                        errorMessage: chatState.errorBanner,
+                                        initiallyExpanded: true,
+                                        intentElapsedMs:
+                                            chatState.intentElapsedMs,
+                                        intentReason: chatState.intentReason,
+                                        intentLanguage:
+                                            chatState.intentLanguage,
+                                        intentModel: chatState.intentModel,
+                                        queryPreview:
+                                            chatState.pendingQueryText,
+                                      ),
+                                    )
+                                  else if (chatState.isSending)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                          bottom: AppSpacing.s16),
+                                      child: Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: AppSpacing.s16,
+                                            vertical: 11,
+                                          ),
+                                          decoration: const BoxDecoration(
+                                            color: HealthOsTokens.bgSurface,
+                                            borderRadius: BorderRadius.only(
+                                              topLeft:
+                                                  Radius.circular(AppRadius.md),
+                                              topRight:
+                                                  Radius.circular(AppRadius.md),
+                                              bottomRight:
+                                                  Radius.circular(AppRadius.md),
+                                              bottomLeft: Radius.circular(6),
+                                            ),
+                                            boxShadow: AppShadows.shadow1,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              SizedBox(
+                                                width: 14,
+                                                height: 14,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: colors.primary,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Text(
+                                                chatState.isCheckingIntent
+                                                    ? 'Checking request...'
+                                                    : 'Thinking...',
+                                                style: context
+                                                    .appText.bodyMedium
+                                                    ?.copyWith(
+                                                  color: colors.textSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+
+                                  // Calm helper disclaimer + outline manual-entry chip (Section 7.5)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                        top: AppSpacing.s4),
+                                    child: Wrap(
+                                      spacing: AppSpacing.s8,
+                                      runSpacing: AppSpacing.s4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          strings.aiSummaryUnverified,
+                                          style: context.appText.bodySmall
+                                              ?.copyWith(fontSize: 11),
+                                        ),
+                                        HealthOsChip(
+                                          label: strings.manualReportButton,
+                                          variant: HealthOsChipVariant.outline,
+                                          onTap: _openManualReportForm,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+
+                          if (chatState.isSpeaking &&
+                              !chatState.is3dAgentVisible)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: AppSpacing.s8),
+                              child: Center(
+                                child: HealthOsCard(
+                                  radius: AppRadius.full,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 7,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        LucideIcons.audioLines,
+                                        size: 16,
+                                        color: colors.accent,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        strings.speakingStatusLabel,
+                                        style: context.appText.labelMedium
+                                            ?.copyWith(
+                                          color: colors.accentInk,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      InkWell(
+                                        onTap: () => unawaited(
+                                          ref
+                                              .read(chatProvider.notifier)
+                                              .stopSpeaking(),
+                                        ),
+                                        child: const Icon(
+                                          LucideIcons.square,
+                                          size: 13,
+                                          color: HealthOsTokens.ink800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                          // Bottom composer bar positioned cleanly above dock with opaque warm fade
+                          Container(
+                            width: double.infinity,
+                            padding: EdgeInsets.fromLTRB(
+                              0,
+                              AppSpacing.s4,
+                              0,
+                              bottomComposerSpace,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  HealthOsTokens.bgScreen
+                                      .withValues(alpha: 0.92),
+                                  HealthOsTokens.bgScreen,
+                                ],
+                              ),
+                            ),
+                            child: _ComposerBar(
+                              controller: _composerController,
+                              focusNode: _composerFocus,
+                              hasText: _hasTypedText,
+                              isRecording: chatState.isRecording,
+                              is3dAgentOpen: chatState.is3dAgentVisible,
+                              isSending: chatState.isSending,
+                              recordingSeconds: chatState.recordingSeconds,
+                              waveformLevels: chatState.waveformLevels,
+                              strings: strings,
+                              onOpenAttach: () => _showQuickAttachSheet(
+                                chatState.activeDraft,
+                              ),
+                              onSendText: _sendText,
+                              onStartRecording: () =>
+                                  _open3dVoiceModal(autoListen: true),
+                              onCancelRecording: () {
+                                unawaited(ref
+                                    .read(chatProvider.notifier)
+                                    .cancelRecording());
+                              },
+                              onStopAndSendRecording: () {
+                                unawaited(ref
+                                    .read(chatProvider.notifier)
+                                    .stopAndSendRecording());
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                  ],
-                ),
-              ),
-            ),
+                    ),
+                  ),
+                  if (!inShell && chatState.is3dAgentVisible)
+                    Positioned(
+                      left: resolvedOffset.dx,
+                      top: resolvedOffset.dy,
+                      child: Voice3dFloatingAgent(
+                        isDraggingPosition: _isDraggingAgent,
+                        onPanStart: (_) {
+                          setState(() => _isDraggingAgent = true);
+                        },
+                        onPanUpdate: (details) {
+                          final base = _floatingAgentOffset ?? defaultOffset;
+                          setState(() {
+                            _floatingAgentOffset = _clampAgentOffset(
+                              base + details.delta,
+                              constraints,
+                            );
+                          });
+                        },
+                        onPanEnd: (_) {
+                          setState(() => _isDraggingAgent = false);
+                        },
+                        onLongPressStart: (_) {
+                          HapticFeedback.heavyImpact();
+                          setState(() {
+                            _isDraggingAgent = true;
+                            _dragStartOffset = resolvedOffset;
+                          });
+                        },
+                        onLongPressMoveUpdate: (details) {
+                          final base = _dragStartOffset ?? resolvedOffset;
+                          setState(() {
+                            _floatingAgentOffset = _clampAgentOffset(
+                              base + details.offsetFromOrigin,
+                              constraints,
+                            );
+                          });
+                        },
+                        onLongPressEnd: (_) {
+                          setState(() {
+                            _isDraggingAgent = false;
+                            _dragStartOffset = null;
+                          });
+                        },
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
-
-          if (chatState.messages.isNotEmpty &&
-              (chatState.isRecording || chatState.isSpeaking))
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.s16,
-                0,
-                AppSpacing.s16,
-                AppSpacing.s8,
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppSpacing.maxTabletContentWidth,
-                ),
-                child: _buildSiriOrb(chatState, strings, compact: true),
-              ),
-            ),
-
-          // Bottom composer bar (Idle or Recording)
-          _ComposerBar(
-            controller: _composerController,
-            focusNode: _composerFocus,
-            hasText: _hasTypedText,
-            isRecording: chatState.isRecording,
-            isSending: chatState.isSending,
-            recordingSeconds: chatState.recordingSeconds,
-            waveformLevels: chatState.waveformLevels,
-            strings: strings,
-            onAttach: () => _showQuickAttachSheet(chatState.activeDraft),
-            onSendText: _sendText,
-            onStartRecording: () {
-              HapticFeedback.mediumImpact();
-              unawaited(ref.read(chatProvider.notifier).startRecording());
-            },
-            onCancelRecording: () {
-              unawaited(ref.read(chatProvider.notifier).cancelRecording());
-            },
-            onStopAndSendRecording: () {
-              unawaited(ref.read(chatProvider.notifier).stopAndSendRecording());
-            },
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
 class _BotWelcomeCard extends StatelessWidget {
-  const _BotWelcomeCard({
-    required this.greeting,
-    required this.subtitle,
-    this.emptyPrompt,
-    required this.readAloudTooltip,
-    required this.onReadAloud,
-  });
+  const _BotWelcomeCard({required this.greeting, required this.subtitle});
 
   final String greeting;
   final String subtitle;
-  final String? emptyPrompt;
-  final String readAloudTooltip;
-  final VoidCallback onReadAloud;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.s16),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: colors.border),
-        boxShadow: AppShadows.card(colors),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: colors.primaryLight,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-            ),
-            child: Icon(LucideIcons.bot, size: 22, color: colors.primary),
+    final maxWidth = MediaQuery.sizeOf(context).width * 0.80;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s16,
+            vertical: AppSpacing.s12,
           ),
-          const SizedBox(width: AppSpacing.s12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  subtitle,
-                  style: context.appText.labelSmall?.copyWith(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
+          decoration: const BoxDecoration(
+            color: HealthOsTokens.bgSurface,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(AppRadius.md),
+              topRight: Radius.circular(AppRadius.md),
+              bottomRight: Radius.circular(AppRadius.md),
+              bottomLeft: Radius.circular(6),
+            ),
+            boxShadow: AppShadows.shadow1,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.appText.labelSmall?.copyWith(
+                  color: HealthOsTokens.green700,
                 ),
-                const SizedBox(height: AppSpacing.s4),
-                Text(
-                  greeting,
-                  style: context.appText.bodyLarge,
-                ),
-                if (emptyPrompt != null) ...[
-                  const SizedBox(height: AppSpacing.s8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.s12,
-                      vertical: AppSpacing.s8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.primaryLight,
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          LucideIcons.mic,
-                          size: 14,
-                          color: colors.primary,
-                        ),
-                        const SizedBox(width: AppSpacing.s8),
-                        Flexible(
-                          child: Text(
-                            emptyPrompt!,
-                            style: context.appText.bodySmall?.copyWith(
-                              color: colors.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
+              ),
+              const SizedBox(height: AppSpacing.s4),
+              Text(greeting, style: context.appText.bodyLarge),
+            ],
           ),
-          IconButton(
-            tooltip: readAloudTooltip,
-            constraints: const BoxConstraints(
-              minWidth: AppSpacing.minTouchTarget,
-              minHeight: AppSpacing.minTouchTarget,
-            ),
-            onPressed: onReadAloud,
-            icon: Icon(
-              LucideIcons.volume2,
-              size: 18,
-              color: colors.textSecondary,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -731,7 +1326,7 @@ class _TextMessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final maxWidth = MediaQuery.sizeOf(context).width * 0.80;
+    final maxWidth = MediaQuery.sizeOf(context).width * (isUser ? 0.75 : 0.80);
 
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -747,14 +1342,15 @@ class _TextMessageBubble extends StatelessWidget {
                 vertical: AppSpacing.s12,
               ),
               decoration: BoxDecoration(
-                color: isUser ? colors.sentBubble : colors.receivedBubble,
+                color:
+                    isUser ? HealthOsTokens.ink800 : HealthOsTokens.bgSurface,
                 borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(AppRadius.lg),
-                  topRight: const Radius.circular(AppRadius.lg),
-                  bottomLeft: Radius.circular(isUser ? AppRadius.lg : 4),
-                  bottomRight: Radius.circular(isUser ? 4 : AppRadius.lg),
+                  topLeft: const Radius.circular(AppRadius.md),
+                  topRight: const Radius.circular(AppRadius.md),
+                  bottomLeft: Radius.circular(isUser ? AppRadius.md : 6),
+                  bottomRight: Radius.circular(isUser ? 6 : AppRadius.md),
                 ),
-                border: isUser ? null : Border.all(color: colors.border),
+                boxShadow: isUser ? null : AppShadows.shadow1,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -766,11 +1362,11 @@ class _TextMessageBubble extends StatelessWidget {
                     children: [
                       Flexible(
                         child: isUser || message.analysis != null
-                            ? Text(
-                                message.text,
+                            ? _FormattedChatText(
+                                text: message.text,
                                 style: context.appText.bodyLarge?.copyWith(
                                   color: isUser
-                                      ? colors.onPrimary
+                                      ? HealthOsTokens.onDark
                                       : colors.textPrimary,
                                 ),
                               )
@@ -782,22 +1378,25 @@ class _TextMessageBubble extends StatelessWidget {
                               ),
                       ),
                       if (!isUser && onReadAloud != null) ...[
-                        const SizedBox(width: AppSpacing.s4),
+                        const SizedBox(width: AppSpacing.s8),
                         InkWell(
                           onTap: onReadAloud,
+                          borderRadius: BorderRadius.circular(AppRadius.full),
                           child: Padding(
-                            padding: const EdgeInsets.all(4),
+                            padding: const EdgeInsets.all(2),
                             child: Icon(
                               LucideIcons.volume2,
                               size: 16,
-                              color: colors.primary,
+                              color: colors.accent,
                             ),
                           ),
                         ),
                       ],
                     ],
                   ),
-                  if (!isUser && message.analysis != null) ...[
+                  if (!isUser &&
+                      message.analysis != null &&
+                      !message.analysis!.isQuery) ...[
                     const SizedBox(height: AppSpacing.s8),
                     _LiveAnalysisSummaryPill(
                       analysis: message.analysis!,
@@ -816,7 +1415,8 @@ class _TextMessageBubble extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(LucideIcons.circleAlert, size: 14, color: colors.danger),
+                    Icon(LucideIcons.circleAlert,
+                        size: 14, color: colors.danger),
                     const SizedBox(width: AppSpacing.s4),
                     Text(
                       message.queuedOffline
@@ -824,7 +1424,7 @@ class _TextMessageBubble extends StatelessWidget {
                           : strings.retryLabel,
                       style: context.appText.bodySmall?.copyWith(
                         color: colors.danger,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ],
@@ -963,93 +1563,558 @@ class _VoiceMessageBubble extends StatelessWidget {
   }
 }
 
-class _TicketConfirmedBannerCard extends StatelessWidget {
+void _showTicketStatusSheet(
+  BuildContext context,
+  GrievanceTicket? ticket,
+  String ticketId,
+  AppStrings strings,
+) {
+  showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) {
+      final statusVal = ticket?.status ?? 'RECEIVED';
+      final priorityVal = ticket?.priorityBand ?? 'MEDIUM';
+      final deptVal = ticket?.department ?? '';
+      return HealthOsBottomSheetFrame(
+        accent: AppScreenAccent.green,
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.s20,
+          AppSpacing.s12,
+          AppSpacing.s20,
+          AppSpacing.s24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        strings.trackStatusLabel,
+                        style: ctx.appText.titleLarge,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        ticketId,
+                        style: ctx.appText.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                StatusChip.fromStatus(statusVal, strings),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.s12),
+            HealthOsCard(
+              radius: AppRadius.md,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(strings.priorityField, style: ctx.appText.bodySmall),
+                      StatusChip(
+                        label: priorityVal,
+                        variant: priorityVal.toUpperCase() == 'HIGH' ||
+                                priorityVal.toUpperCase() == 'CRITICAL'
+                            ? StatusChipVariant.severe
+                            : StatusChipVariant.neutral,
+                      ),
+                    ],
+                  ),
+                  if (deptVal.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.s8),
+                    Text(
+                      '${strings.departmentLabel}: $deptVal',
+                      style: ctx.appText.bodyMedium,
+                    ),
+                  ],
+                  if (ticket?.resolutionText != null &&
+                      ticket!.resolutionText!.trim().isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.s8),
+                    Text(
+                      ticket.resolutionText!,
+                      style: ctx.appText.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _TicketConfirmedBannerCard extends ConsumerStatefulWidget {
   const _TicketConfirmedBannerCard({
     required this.ticketId,
     required this.department,
     required this.strings,
     required this.onViewDetails,
     required this.onStartNew,
+    this.liveTicket,
+    this.onTrackStatus,
   });
 
   final String ticketId;
   final String department;
+  final GrievanceTicket? liveTicket;
   final AppStrings strings;
+  final VoidCallback? onTrackStatus;
   final VoidCallback onViewDetails;
   final VoidCallback onStartNew;
 
   @override
+  ConsumerState<_TicketConfirmedBannerCard> createState() =>
+      _TicketConfirmedBannerCardState();
+}
+
+class _TicketConfirmedBannerCardState
+    extends ConsumerState<_TicketConfirmedBannerCard> {
+  bool _expandedComplaint = false;
+
+  StatusChipVariant _priorityVariant(String raw) {
+    switch (raw.trim().toUpperCase()) {
+      case 'CRITICAL':
+      case 'HIGH':
+        return StatusChipVariant.severe;
+      case 'LOW':
+        return StatusChipVariant.neutral;
+      default:
+        return StatusChipVariant.pending;
+    }
+  }
+
+  void _openFullImageViewer(
+    BuildContext context,
+    String imageUrl,
+  ) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (dlgCtx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: Image.network(imageUrl, fit: BoxFit.contain),
+              ),
+            ),
+            Positioned(
+              top: 24,
+              right: 20,
+              child: IconButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(),
+                icon: const Icon(LucideIcons.x, color: Colors.white),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final strings = widget.strings;
+    final dashTickets = ref.watch(dashboardProvider.select((s) => s.tickets));
+    final syncedTicket =
+        dashTickets.where((t) => t.ticketId == widget.ticketId).firstOrNull ??
+            widget.liveTicket;
+    final baseUrl = ref.watch(apiBaseUrlProvider);
+
+    final statusVal = syncedTicket?.status ?? 'RECEIVED';
+    final priorityVal = syncedTicket?.priorityBand ?? 'MEDIUM';
+    final complaintText = (syncedTicket?.description ?? '').trim();
+    final categoryVal = (syncedTicket?.category ?? '').trim();
+    final subcategoryVal = (syncedTicket?.subcategory ?? '').trim();
+    final talukaVal = (syncedTicket?.broadLocationTaluka ?? '').trim();
+    final localityVal =
+        (syncedTicket?.broadLocationLocality ?? syncedTicket?.location ?? '')
+            .trim();
+    final attachments = syncedTicket?.attachments ?? const <TicketAttachment>[];
+
     return Container(
-      padding: const EdgeInsets.all(AppSpacing.s16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: colors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: colors.success.withValues(alpha: 0.5)),
-        boxShadow: AppShadows.card(colors),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: AppShadows.shadow1,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Header: compact check badge + Grievance registered + Status pill + single-line GRV ID
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: const BoxDecoration(
+                  color: HealthOsTokens.green100,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  LucideIcons.circleCheck,
+                  size: 14,
+                  color: HealthOsTokens.green700,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.s8),
+              Expanded(
+                child: Text(
+                  strings.grievanceRegisteredTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.appText.labelLarge?.copyWith(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              StatusChip.fromStatus(statusVal, strings),
+            ],
+          ),
+          const SizedBox(height: 6),
           Row(
             children: [
               Container(
-                width: 36,
-                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: colors.successBg,
-                  shape: BoxShape.circle,
+                  color: HealthOsTokens.bgSurfaceMuted,
+                  borderRadius: BorderRadius.circular(AppRadius.xs),
                 ),
-                child: Icon(
-                  LucideIcons.circleCheck,
-                  size: 18,
-                  color: colors.success,
-                ),
-              ),
-              const SizedBox(width: AppSpacing.s12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      strings.ticketCreatedTitle,
-                      style: context.appText.titleMedium,
-                    ),
-                    Text(
-                      ticketId,
-                      style: context.appText.titleLarge?.copyWith(
-                        color: colors.primary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  widget.ticketId,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.appText.labelMedium?.copyWith(
+                    color: HealthOsTokens.ink900,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
+              const SizedBox(width: 4),
+              InkWell(
+                borderRadius: BorderRadius.circular(AppRadius.full),
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: widget.ticketId));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(strings.copiedIdBanner)),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    LucideIcons.copy,
+                    size: 13,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+              const Spacer(),
               StatusChip(
-                label: strings.statusReceived,
-                variant: StatusChipVariant.pending,
+                label: priorityVal,
+                variant: _priorityVariant(priorityVal),
               ),
             ],
           ),
-          if (department.isNotEmpty) ...[
+
+          if (complaintText.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s8),
+            Divider(height: 1, color: colors.border),
             const SizedBox(height: AppSpacing.s8),
             Text(
-              '${strings.departmentLabel}: $department',
-              style: context.appText.bodyMedium,
+              complaintText,
+              maxLines: _expandedComplaint ? null : 2,
+              overflow: _expandedComplaint
+                  ? TextOverflow.visible
+                  : TextOverflow.ellipsis,
+              style: context.appText.bodyMedium?.copyWith(
+                color: colors.textPrimary,
+                height: 1.38,
+              ),
+            ),
+            if (complaintText.length > 95)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: InkWell(
+                  onTap: () =>
+                      setState(() => _expandedComplaint = !_expandedComplaint),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      _expandedComplaint ? strings.showLess : strings.readMore,
+                      style: context.appText.labelSmall?.copyWith(
+                        color: HealthOsTokens.green700,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+
+          // Compact metadata strip for Classification + Taluka + Locality
+          if (categoryVal.isNotEmpty ||
+              subcategoryVal.isNotEmpty ||
+              talukaVal.isNotEmpty ||
+              localityVal.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: HealthOsTokens.bgScreen,
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (categoryVal.isNotEmpty || subcategoryVal.isNotEmpty)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${strings.categoryField}: ',
+                          style: context.appText.labelSmall?.copyWith(
+                            color: colors.textMuted,
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            subcategoryVal.isNotEmpty
+                                ? '$categoryVal · $subcategoryVal'
+                                : categoryVal,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.appText.labelMedium?.copyWith(
+                              color: colors.textPrimary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  if ((categoryVal.isNotEmpty || subcategoryVal.isNotEmpty) &&
+                      (talukaVal.isNotEmpty || localityVal.isNotEmpty))
+                    const SizedBox(height: 6),
+                  if (talukaVal.isNotEmpty || localityVal.isNotEmpty)
+                    Row(
+                      children: [
+                        if (talukaVal.isNotEmpty)
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Text(
+                                  '${strings.talukaField}: ',
+                                  style: context.appText.labelSmall?.copyWith(
+                                    color: colors.textMuted,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    talukaVal,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        context.appText.labelMedium?.copyWith(
+                                      color: colors.textPrimary,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (talukaVal.isNotEmpty && localityVal.isNotEmpty)
+                          const SizedBox(width: AppSpacing.s8),
+                        if (localityVal.isNotEmpty)
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Text(
+                                  '${strings.localityField}: ',
+                                  style: context.appText.labelSmall?.copyWith(
+                                    color: colors.textMuted,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    localityVal,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        context.appText.labelMedium?.copyWith(
+                                      color: colors.textPrimary,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
             ),
           ],
-          const SizedBox(height: AppSpacing.s16),
-          PrimaryButton(
-            label: strings.viewComplaintDetails,
-            leadingIcon: LucideIcons.eye,
-            onPressed: onViewDetails,
-          ),
-          const SizedBox(height: AppSpacing.s8),
-          SecondaryButton(
-            label: strings.startNewComplaint,
-            leadingIcon: LucideIcons.plus,
-            onPressed: onStartNew,
+
+          // Image evidence: hidden completely when no images exist
+          if (attachments.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s8),
+            SizedBox(
+              height: 52,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: attachments.map((att) {
+                  final rawUrl =
+                      (att.thumbnailUri != null && att.thumbnailUri!.isNotEmpty)
+                          ? att.thumbnailUri!
+                          : att.fileUri;
+                  final resolvedUrl = rawUrl.isNotEmpty
+                      ? ApiConfig.resolveMediaUrl(baseUrl, rawUrl)
+                      : '';
+                  return Padding(
+                    padding: const EdgeInsets.only(right: AppSpacing.s8),
+                    child: GestureDetector(
+                      onTap: resolvedUrl.isNotEmpty
+                          ? () => _openFullImageViewer(context, resolvedUrl)
+                          : null,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(AppRadius.xs),
+                        child: Container(
+                          width: 52,
+                          height: 52,
+                          color: colors.surfaceAlt,
+                          child: resolvedUrl.isNotEmpty
+                              ? Image.network(
+                                  resolvedUrl,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Icon(
+                                    LucideIcons.image,
+                                    size: 18,
+                                    color: colors.textSecondary,
+                                  ),
+                                )
+                              : Icon(
+                                  LucideIcons.image,
+                                  size: 18,
+                                  color: colors.textSecondary,
+                                ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(growable: false),
+              ),
+            ),
+          ],
+
+          const SizedBox(height: AppSpacing.s12),
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: SizedBox(
+                  height: 38,
+                  child: OutlinedButton(
+                    onPressed: widget.onTrackStatus ?? widget.onViewDetails,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: HealthOsTokens.ink900,
+                      backgroundColor: HealthOsTokens.bgSurfaceMuted,
+                      side: BorderSide(color: colors.border),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.full),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    child: Text(
+                      strings.trackStatusLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.appText.labelMedium?.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.s8),
+              Expanded(
+                flex: 3,
+                child: SizedBox(
+                  height: 38,
+                  child: FilledButton.icon(
+                    onPressed: widget.onViewDetails,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: HealthOsTokens.ink800,
+                      foregroundColor: HealthOsTokens.onDark,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.full),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    icon: const Icon(LucideIcons.eye, size: 13),
+                    label: Text(
+                      strings.viewDetailsLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.appText.labelMedium?.copyWith(
+                        fontSize: 12,
+                        color: HealthOsTokens.onDark,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              PopupMenuButton<String>(
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 140),
+                icon: Icon(
+                  LucideIcons.ellipsisVertical,
+                  size: 16,
+                  color: colors.textSecondary,
+                ),
+                onSelected: (value) {
+                  if (value == 'copy') {
+                    Clipboard.setData(ClipboardData(text: widget.ticketId));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(strings.copiedIdBanner)),
+                    );
+                  } else if (value == 'new') {
+                    widget.onStartNew();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem<String>(
+                    value: 'copy',
+                    child: Text(strings.copyIdLabel),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'new',
+                    child: Text(strings.startNewComplaint),
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ),
@@ -1063,11 +2128,12 @@ class _ComposerBar extends StatelessWidget {
     required this.focusNode,
     required this.hasText,
     required this.isRecording,
+    this.is3dAgentOpen = false,
     required this.isSending,
     required this.recordingSeconds,
     required this.waveformLevels,
     required this.strings,
-    required this.onAttach,
+    required this.onOpenAttach,
     required this.onSendText,
     required this.onStartRecording,
     required this.onCancelRecording,
@@ -1078,11 +2144,12 @@ class _ComposerBar extends StatelessWidget {
   final FocusNode focusNode;
   final bool hasText;
   final bool isRecording;
+  final bool is3dAgentOpen;
   final bool isSending;
   final int recordingSeconds;
   final List<double> waveformLevels;
   final AppStrings strings;
-  final VoidCallback onAttach;
+  final VoidCallback onOpenAttach;
   final VoidCallback onSendText;
   final VoidCallback onStartRecording;
   final VoidCallback onCancelRecording;
@@ -1098,42 +2165,33 @@ class _ComposerBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.s16,
-        AppSpacing.s8,
-        AppSpacing.s16,
-        AppSpacing.s12,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(
-            maxWidth: AppSpacing.maxTabletContentWidth,
-            minHeight: 56,
+            maxWidth: AppSpacing.maxMobileWidth,
+            minHeight: 48,
           ),
           child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.s8,
-              vertical: AppSpacing.s4,
-            ),
+            height: 48,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             decoration: BoxDecoration(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(28),
+              color: HealthOsTokens.bgSurface,
+              borderRadius: BorderRadius.circular(AppRadius.full),
               border: Border.all(
-                color: isRecording ? colors.danger : colors.border,
+                color:
+                    isRecording ? colors.danger : HealthOsTokens.borderHairline,
               ),
-              boxShadow: AppShadows.card(colors),
+              boxShadow: AppShadows.shadow1,
             ),
             child: isRecording
                 ? Row(
                     children: [
-                      IconButton(
+                      HealthOsCircleIconButton(
+                        icon: LucideIcons.x,
                         tooltip: strings.cancelRecordingTooltip,
-                        constraints: const BoxConstraints(
-                          minWidth: AppSpacing.minTouchTarget,
-                          minHeight: AppSpacing.minTouchTarget,
-                        ),
+                        iconColor: colors.danger,
                         onPressed: onCancelRecording,
-                        icon: Icon(LucideIcons.x, color: colors.danger),
                       ),
                       Expanded(
                         child: Row(
@@ -1142,10 +2200,10 @@ class _ComposerBar extends StatelessWidget {
                             ...waveformLevels.map((lvl) {
                               return Container(
                                 width: 3,
-                                height: (lvl.clamp(0.15, 1.0) * 24).toDouble(),
+                                height: (lvl.clamp(0.15, 1.0) * 20).toDouble(),
                                 margin: const EdgeInsets.only(right: 3),
                                 decoration: BoxDecoration(
-                                  color: colors.primaryStrong,
+                                  color: HealthOsTokens.green500,
                                   borderRadius: BorderRadius.circular(2),
                                 ),
                               );
@@ -1163,40 +2221,24 @@ class _ComposerBar extends StatelessWidget {
                           ],
                         ),
                       ),
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: colors.primaryStrong,
-                            padding: EdgeInsets.zero,
-                            shape: const CircleBorder(),
-                          ),
-                          onPressed: onStopAndSendRecording,
-                          child: Icon(
-                            LucideIcons.send,
-                            size: 18,
-                            color: colors.onPrimary,
-                          ),
-                        ),
+                      HealthOsCircleIconButton(
+                        icon: LucideIcons.arrowUp,
+                        tooltip: strings.sendMessageTooltip,
+                        backgroundColor: HealthOsTokens.ink800,
+                        iconColor: HealthOsTokens.onDark,
+                        onPressed: onStopAndSendRecording,
                       ),
                     ],
                   )
                 : Row(
                     children: [
-                      IconButton(
-                        tooltip: strings.attachPhotoTooltip,
-                        constraints: const BoxConstraints(
-                          minWidth: AppSpacing.minTouchTarget,
-                          minHeight: AppSpacing.minTouchTarget,
-                        ),
-                        onPressed: onAttach,
-                        icon: Icon(
-                          LucideIcons.paperclip,
-                          size: 20,
-                          color: colors.textSecondary,
-                        ),
+                      // Leading circular add button (36px, --bg-surface-muted)
+                      HealthOsCircleIconButton(
+                        icon: LucideIcons.plus,
+                        tooltip: strings.manualReportButton,
+                        onPressed: onOpenAttach,
                       ),
+                      const SizedBox(width: AppSpacing.s8),
                       Expanded(
                         child: TextField(
                           controller: controller,
@@ -1205,39 +2247,46 @@ class _ComposerBar extends StatelessWidget {
                           onSubmitted: (_) => onSendText(),
                           style: context.appText.bodyLarge,
                           decoration: InputDecoration(
-                            hintText: strings.chatHint,
-                            hintStyle: context.appText.bodyMedium?.copyWith(
-                              color: colors.textDisabled,
+                            filled: false,
+                            hintText: strings.askOrReportHint,
+                            hintStyle: context.appText.bodyLarge?.copyWith(
+                              color: HealthOsTokens.ink400,
                             ),
                             border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
                             isDense: true,
+                            contentPadding: EdgeInsets.zero,
                           ),
                         ),
                       ),
-                      const SizedBox(width: AppSpacing.s4),
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Semantics(
-                          button: true,
-                          label: hasText
+                      const SizedBox(width: AppSpacing.s8),
+                      // Trailing circular action button (36px, --bg-surface-muted / ink800 when sending)
+                      Semantics(
+                        button: true,
+                        label: hasText
+                            ? strings.sendMessageTooltip
+                            : strings.startRecordingTooltip,
+                        child: HealthOsCircleIconButton(
+                          icon: hasText
+                              ? LucideIcons.arrowUp
+                              : (is3dAgentOpen
+                                  ? LucideIcons.micOff
+                                  : LucideIcons.mic),
+                          tooltip: hasText
                               ? strings.sendMessageTooltip
                               : strings.startRecordingTooltip,
-                          child: FilledButton(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: colors.primaryStrong,
-                              padding: EdgeInsets.zero,
-                              shape: const CircleBorder(),
-                            ),
-                            onPressed: isSending
-                                ? null
-                                : (hasText ? onSendText : onStartRecording),
-                            child: Icon(
-                              hasText ? LucideIcons.send : LucideIcons.mic,
-                              size: 18,
-                              color: colors.onPrimary,
-                            ),
-                          ),
+                          backgroundColor: hasText
+                              ? HealthOsTokens.ink800
+                              : (is3dAgentOpen
+                                  ? HealthOsTokens.lav100
+                                  : HealthOsTokens.bgSurfaceMuted),
+                          iconColor: hasText
+                              ? HealthOsTokens.onDark
+                              : HealthOsTokens.ink800,
+                          onPressed: isSending
+                              ? null
+                              : (hasText ? onSendText : onStartRecording),
                         ),
                       ),
                     ],
@@ -1249,157 +2298,230 @@ class _ComposerBar extends StatelessWidget {
   }
 }
 
-class _LiveVoiceControlStrip extends StatelessWidget {
-  const _LiveVoiceControlStrip({
-    required this.speechLangCode,
-    required this.autoSpeakReplies,
-    required this.isSpeaking,
-    required this.strings,
-    required this.onSelectSpeechLang,
-    required this.onToggleAutoSpeak,
-    required this.onStopSpeaking,
+class _FormattedChatText extends StatelessWidget {
+  const _FormattedChatText({
+    required this.text,
+    required this.style,
   });
 
-  final String speechLangCode;
-  final bool autoSpeakReplies;
-  final bool isSpeaking;
-  final AppStrings strings;
-  final ValueChanged<String> onSelectSpeechLang;
-  final VoidCallback onToggleAutoSpeak;
-  final VoidCallback onStopSpeaking;
+  final String text;
+  final TextStyle? style;
+
+  static final RegExp _tokenRe = RegExp(
+    r'\b(GRV-\d{6,8}-\d{3,6}|DRF-\d{6,8}-\d{3,6}|PENDING|IN_REVIEW|HUMAN_REVIEW|HUMAN_REVIEW_RESTRICTED|WITH_OFFICER|IN_PROGRESS|RESOLUTION_PROPOSED|RESOLVED_PENDING_CITIZEN|CLOSED_AUTO|REOPENED_DISPUTED|RECEIVED|ASSIGNED|RESOLVED|CLOSED|REOPENED|REJECTED|CRITICAL|HIGH|MEDIUM|LOW|DRAFT)\b',
+  );
+
+  ({Color bg, Color fg, Color? border, String label, bool isId})? _badgeSpec(
+    String token,
+  ) {
+    if (token.startsWith('GRV-') || token.startsWith('DRF-')) {
+      return (
+        bg: HealthOsTokens.bgSurfaceMuted,
+        fg: HealthOsTokens.ink900,
+        border: HealthOsTokens.borderHairline,
+        label: token,
+        isId: true,
+      );
+    }
+    switch (token) {
+      case 'PENDING':
+      case 'IN_REVIEW':
+      case 'HUMAN_REVIEW':
+      case 'HUMAN_REVIEW_RESTRICTED':
+      case 'RECEIVED':
+      case 'DRAFT':
+      case 'MEDIUM':
+        return (
+          bg: const Color(0xFFFEF3C7),
+          fg: const Color(0xFF92400E),
+          border: const Color(0xFFFDE68A),
+          label: _prettyStatus(token),
+          isId: false,
+        );
+      case 'ASSIGNED':
+      case 'WITH_OFFICER':
+      case 'IN_PROGRESS':
+        return (
+          bg: HealthOsTokens.blue100,
+          fg: HealthOsTokens.blue800,
+          border: null,
+          label: _prettyStatus(token),
+          isId: false,
+        );
+      case 'RESOLVED':
+      case 'RESOLUTION_PROPOSED':
+      case 'RESOLVED_PENDING_CITIZEN':
+      case 'CLOSED':
+      case 'CLOSED_AUTO':
+        return (
+          bg: HealthOsTokens.green100,
+          fg: HealthOsTokens.green700,
+          border: null,
+          label: _prettyStatus(token),
+          isId: false,
+        );
+      case 'CRITICAL':
+      case 'HIGH':
+      case 'REOPENED':
+      case 'REOPENED_DISPUTED':
+      case 'REJECTED':
+        return (
+          bg: HealthOsTokens.dangerBg,
+          fg: HealthOsTokens.danger,
+          border: null,
+          label: _prettyStatus(token),
+          isId: false,
+        );
+      case 'LOW':
+        return (
+          bg: HealthOsTokens.chipNeutralBg,
+          fg: HealthOsTokens.ink600,
+          border: null,
+          label: 'Low',
+          isId: false,
+        );
+      default:
+        return null;
+    }
+  }
+
+  static String _prettyStatus(String raw) {
+    final words = raw.toLowerCase().split('_').where((w) => w.isNotEmpty);
+    return words.map((w) => '${w[0].toUpperCase()}${w.substring(1)}').join(' ');
+  }
+
+  List<InlineSpan> _appendHighlightedSegment(
+    String segment, {
+    required bool isBold,
+  }) {
+    final out = <InlineSpan>[];
+    final segStyle =
+        isBold ? const TextStyle(fontWeight: FontWeight.w600) : null;
+    var pos = 0;
+    for (final m in _tokenRe.allMatches(segment)) {
+      if (m.start > pos) {
+        out.add(
+            TextSpan(text: segment.substring(pos, m.start), style: segStyle));
+      }
+      final token = m.group(0)!;
+      final spec = _badgeSpec(token);
+      if (spec == null) {
+        out.add(TextSpan(text: token, style: segStyle));
+      } else if (spec.isId) {
+        out.add(
+          TextSpan(
+            text: '\u00A0${spec.label}\u00A0',
+            style: TextStyle(
+              backgroundColor: spec.bg,
+              color: spec.fg,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        );
+      } else {
+        out.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              padding: EdgeInsets.symmetric(
+                horizontal: spec.isId ? 7 : 8,
+                vertical: 2,
+              ),
+              decoration: BoxDecoration(
+                color: spec.bg,
+                borderRadius: BorderRadius.circular(
+                  spec.isId ? AppRadius.xs : AppRadius.full,
+                ),
+                border: spec.border != null
+                    ? Border.all(color: spec.border!, width: 1)
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!spec.isId) ...[
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: spec.fg,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Text(
+                    spec.label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.15,
+                      fontWeight: FontWeight.w600,
+                      color: spec.fg,
+                      fontFeatures: spec.isId
+                          ? const [FontFeature.tabularFigures()]
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+      pos = m.end;
+    }
+    if (pos < segment.length) {
+      out.add(TextSpan(text: segment.substring(pos), style: segStyle));
+    }
+    return out;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final langs = <(String, String)>[
-      ('auto', strings.speechLangAuto),
-      ('en', strings.speechLangEn),
-      ('hi', strings.speechLangHi),
-      ('mr', strings.speechLangMr),
-    ];
+    final normalizedLines = text.split('\n').map((rawLine) {
+      var line = rawLine.replaceFirst(RegExp(r'^\s*#{1,4}\s+'), '');
+      line = line.replaceFirstMapped(RegExp(r'^(\s*)[-*]\s+'), (m) {
+        final indent = (m.group(1)?.isNotEmpty ?? false) ? '  ' : '';
+        return '$indent• ';
+      });
+      return line;
+    }).join('\n');
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.s16,
-        AppSpacing.s4,
-        AppSpacing.s16,
-        AppSpacing.s4,
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: AppSpacing.maxTabletContentWidth,
+    final spans = <InlineSpan>[];
+    final boldRe = RegExp(r'\*\*(.+?)\*\*');
+    var cursor = 0;
+    for (final match in boldRe.allMatches(normalizedLines)) {
+      if (match.start > cursor) {
+        spans.addAll(
+          _appendHighlightedSegment(
+            normalizedLines.substring(cursor, match.start),
+            isBold: false,
           ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                Icon(
-                  LucideIcons.mic,
-                  size: 14,
-                  color: colors.primary,
-                ),
-                const SizedBox(width: AppSpacing.s4),
-                ...langs.map((item) {
-                  final selected = speechLangCode == item.$1;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: AppSpacing.s4),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(AppRadius.full),
-                      onTap: () => onSelectSpeechLang(item.$1),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? colors.primaryLight
-                              : colors.surface,
-                          borderRadius: BorderRadius.circular(AppRadius.full),
-                          border: Border.all(
-                            color: selected ? colors.primary : colors.border,
-                          ),
-                        ),
-                        child: Text(
-                          item.$2,
-                          style: context.appText.bodySmall?.copyWith(
-                            color: selected
-                                ? colors.primaryStrong
-                                : colors.textSecondary,
-                            fontWeight:
-                                selected ? FontWeight.w700 : FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-                const SizedBox(width: AppSpacing.s4),
-                InkWell(
-                  borderRadius: BorderRadius.circular(AppRadius.full),
-                  onTap: isSpeaking ? onStopSpeaking : onToggleAutoSpeak,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSpeaking
-                          ? colors.secondarySoft
-                          : (autoSpeakReplies
-                              ? colors.primaryLight
-                              : colors.surface),
-                      borderRadius: BorderRadius.circular(AppRadius.full),
-                      border: Border.all(
-                        color: isSpeaking
-                            ? colors.secondary
-                            : (autoSpeakReplies
-                                ? colors.primary
-                                : colors.border),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isSpeaking
-                              ? LucideIcons.square
-                              : (autoSpeakReplies
-                                  ? LucideIcons.volume2
-                                  : LucideIcons.volumeX),
-                          size: 13,
-                          color: isSpeaking
-                              ? colors.secondary
-                              : (autoSpeakReplies
-                                  ? colors.primaryStrong
-                                  : colors.textSecondary),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          isSpeaking
-                              ? strings.stopSpeakingLabel
-                              : (autoSpeakReplies
-                                  ? strings.speakAloudOn
-                                  : strings.speakAloudMuted),
-                          style: context.appText.bodySmall?.copyWith(
-                            color: isSpeaking
-                                ? colors.secondary
-                                : (autoSpeakReplies
-                                    ? colors.primaryStrong
-                                    : colors.textSecondary),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        );
+      }
+      spans.addAll(
+        _appendHighlightedSegment(
+          match.group(1) ?? '',
+          isBold: true,
         ),
-      ),
+      );
+      cursor = match.end;
+    }
+    if (cursor < normalizedLines.length) {
+      spans.addAll(
+        _appendHighlightedSegment(
+          normalizedLines.substring(cursor),
+          isBold: false,
+        ),
+      );
+    }
+    if (spans.isEmpty) {
+      return Text(normalizedLines, style: style);
+    }
+    return Text.rich(
+      TextSpan(style: style, children: spans),
     );
   }
 }
@@ -1415,15 +2537,13 @@ class _LiveAnalysisSummaryPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
     final confPct = (analysis.confidence * 100).round();
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(AppSpacing.s8),
       decoration: BoxDecoration(
-        color: colors.primaryLight.withValues(alpha: 0.6),
+        color: HealthOsTokens.green50,
         borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: colors.primary.withValues(alpha: 0.25)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1431,7 +2551,11 @@ class _LiveAnalysisSummaryPill extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(LucideIcons.sparkles, size: 13, color: colors.primaryStrong),
+              const Icon(
+                LucideIcons.sparkles,
+                size: 13,
+                color: HealthOsTokens.green700,
+              ),
               const SizedBox(width: AppSpacing.s4),
               Expanded(
                 child: Text(
@@ -1439,16 +2563,16 @@ class _LiveAnalysisSummaryPill extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: context.appText.bodySmall?.copyWith(
-                    color: colors.primaryStrong,
-                    fontWeight: FontWeight.w700,
+                    color: HealthOsTokens.green700,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
               Text(
                 '${strings.languageDisplayName(analysis.detectedLanguage)} · $confPct%',
                 style: context.appText.bodySmall?.copyWith(
-                  color: colors.primaryStrong,
-                  fontWeight: FontWeight.w600,
+                  color: HealthOsTokens.green700,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
@@ -1458,7 +2582,7 @@ class _LiveAnalysisSummaryPill extends StatelessWidget {
             Text(
               '${strings.departmentLabel}: ${analysis.department}',
               style: context.appText.bodySmall?.copyWith(
-                color: colors.textSecondary,
+                color: HealthOsTokens.ink600,
                 fontWeight: FontWeight.w500,
               ),
             ),

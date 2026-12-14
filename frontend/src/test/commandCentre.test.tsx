@@ -728,13 +728,13 @@ describe('Voice2Fix Command Centre Phase 2', () => {
 
     renderWithProviders(<DuplicateGroupsMapPage />, '/cmd/duplicates');
     await waitFor(() => {
-      expect(screen.getByText('INC-20261110-0088')).toBeInTheDocument();
+      expect(screen.getAllByText('INC-20261110-0088').length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getByText('Nanded District GIS Hotspot Map')).toBeInTheDocument();
     expect(screen.getByText('×3')).toBeInTheDocument();
   });
 
-  it('resolveNandedCoords returns null for unmapped locations, OverviewPage displays 6 agents & /health, and LoginPage supports empty-DB admin bootstrap', async () => {
+  it('resolveNandedCoords returns null for unmapped locations, OverviewPage omits fleet and quick navigation, and LoginPage supports empty-DB admin bootstrap', async () => {
     expect(resolveNandedCoords(null, null, 'Unlisted Unknown Hamlets')).toBeNull();
     expect(resolveNandedCoords(19.16, 77.31, 'Nanded')).toEqual([19.16, 77.31]);
 
@@ -743,17 +743,6 @@ describe('Voice2Fix Command Centre Phase 2', () => {
         return {
           data: {
             status: 'ok',
-            vector_store: { points_count: 0 },
-            langfuse: { online: true },
-            llm: {
-              mode: 'live',
-              groq_llm_model: 'openai/gpt-oss-120b',
-              agent_key_routing: {
-                intake: { primary_env: 'GROQ_API_KEY_INTAKE', primary_configured: true, groq_failover_keys: 6, openrouter_backups: 2 },
-                policy: { primary_env: 'GROQ_API_KEY_ARENA', primary_configured: true, groq_failover_keys: 6, openrouter_backups: 2 },
-              },
-              agent_usage_stats: { intake: 3 },
-            },
           },
         };
       }
@@ -764,18 +753,9 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     });
 
     renderWithProviders(<OverviewPage />, '/cmd/overview');
-    await waitFor(() => {
-      expect(screen.getByText('6-Agent Intelligence Fleet & Runtime Health')).toBeInTheDocument();
-    });
-    expect(screen.getByText('Intake Agent')).toBeInTheDocument();
-    expect(screen.getByText('Policy Gatekeeper')).toBeInTheDocument();
-    expect(screen.getByText('RAG Case Memory')).toBeInTheDocument();
-    expect(screen.getByText('Duplicate Cluster Agent')).toBeInTheDocument();
-    expect(screen.getByText('Predictive SLA Agent')).toBeInTheDocument();
-    expect(screen.getByText('Action Execution Agent')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByText('LLM Live')).toBeInTheDocument();
-    });
+    expect(await screen.findByText('Live Activity Feed')).toBeInTheDocument();
+    expect(screen.queryByText('6-Agent Intelligence Fleet & System Integrity')).not.toBeInTheDocument();
+    expect(screen.queryByText('Quick Navigation')).not.toBeInTheDocument();
 
     cleanup();
     useAuthStore.setState({ token: null, isAuthenticated: false, user: null });

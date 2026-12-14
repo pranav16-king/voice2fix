@@ -178,6 +178,8 @@ class Draft(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     description_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
     location: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    broad_location_taluka: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    broad_location_locality: Mapped[str] = mapped_column(String(160), nullable=False, default="")
     location_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     urgency: Mapped[str] = mapped_column(String(32), nullable=False, default="MEDIUM")
     missing_details_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
@@ -204,6 +206,29 @@ class DraftVersion(Base):
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.user_id", ondelete="CASCADE"), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class ChatSessionMessage(Base):
+    __tablename__ = "chat_session_messages"
+    __table_args__ = (Index("ix_chat_messages_session_created", "session_id", "created_at"),)
+
+    message_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(64), ForeignKey("chat_sessions.session_id", ondelete="CASCADE"), index=True, nullable=False)
+    sender: Mapped[str] = mapped_column(String(16), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="text")
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
@@ -271,6 +296,8 @@ class Ticket(Base):
     summary_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
     language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
     location: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    broad_location_taluka: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    broad_location_locality: Mapped[str] = mapped_column(String(160), nullable=False, default="")
     location_id: Mapped[str] = mapped_column(String(120), index=True, nullable=False, default="UNKNOWN")
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)

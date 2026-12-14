@@ -22,6 +22,31 @@ from app.services.vector import deterministic_hashed_embedding, get_vector_store
 
 _RESOLVED_STATUSES = frozenset({"resolved", "closed", "resolved_pending_citizen", "closed_auto"})
 _IMAGE_COLLECTION = "grievance_images_v1"
+_SYNTHETIC_ORIGIN_MARKERS = ("synthetic", "mock", "fixture", "evaluation", "demo", "sample", "test")
+
+
+def _verified_dataset_provenance() -> bool:
+    """Allow archived precedents only after the operator verifies their source."""
+    settings = get_settings()
+    note = settings.datasets_dir / "README_dataset_notes.txt"
+    try:
+        text = note.read_text(encoding="utf-8-sig").lower()
+    except OSError:
+        return False
+    return (
+        "all records in these files are synthetic" not in text
+        and any(line.strip() == "source_verified=true" for line in text.splitlines())
+    )
+
+
+def _approved_precedent_origin(payload: dict[str, Any]) -> bool:
+    """Never use sample or unknown provenance as real grievance evidence."""
+    origin = str(payload.get("data_origin") or "").strip().lower()
+    if origin == "live_database":
+        return True
+    if not origin or any(marker in origin for marker in _SYNTHETIC_ORIGIN_MARKERS):
+        return False
+    return _verified_dataset_provenance()
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -43,7 +68,7 @@ def build_canonical_ticket_text(
     """Build PII-scrubbed canonical text for embedding & retrieval (excludes resolution text)."""
     raw = (
         f"Category: {category} > {subcategory} | "
-        f"Location: {location or 'Nanded'} | "
+        f"Location: {location or 'not provided'} | "
         f"Complaint: {description_en or description_orig}"
     )
     if description_orig and description_orig != description_en:
@@ -88,12 +113,13 @@ def index_ticket(
         "case_id": ticket.ticket_id,
         "ticket_id": ticket.ticket_id,
         "source_type": "LIVE",
+        "data_origin": "LIVE_DATABASE",
         "category_id": ticket.category_id,
         "category": ticket.category,
         "subcategory": ticket.subcategory,
         "department_id": ticket.department_id,
-        "broad_location_taluka": (ticket.location or "Nanded").split(",")[0].strip(),
-        "broad_location_locality": ticket.location or "Nanded",
+        "broad_location_taluka": (ticket.location or "").split(",")[0].strip(),
+        "broad_location_locality": ticket.location or "",
         "location_id": ticket.location_id,
         "language": ticket.language,
         "status": ticket.status,
@@ -226,6 +252,8 @@ def _rerank_hit(
         "status": str(payload.get("status") or "Resolved"),
         "resolution_text": str(payload.get("resolution_text") or ""),
         "citizen_feedback": payload.get("citizen_feedback"),
+        "source_type": str(payload.get("source_type") or "history"),
+        "data_origin": str(payload.get("data_origin") or "UNKNOWN_SOURCE"),
         "sensitive": bool(payload.get("sensitive")),
         "identity_hiding": bool(payload.get("identity_hiding")),
         "restricted": bool(payload.get("restricted") or payload.get("sensitive") or payload.get("identity_hiding")),
@@ -244,6 +272,7 @@ def _fallback_sql_precedents(
     """Fallback cosine search directly over GrievanceHistory if Qdrant history index is empty (e.g. fast tests)."""
     q_vec = deterministic_hashed_embedding(query_text, dim=get_settings().embed_dim)
     query = db.query(GrievanceHistory)
+    verified_dataset = _verified_dataset_provenance()
     if category_id:
         rows = query.filter(GrievanceHistory.category_id == category_id).limit(80).all()
     elif category:
@@ -253,6 +282,11 @@ def _fallback_sql_precedents(
 
     scored: list[dict[str, Any]] = []
     for r in rows:
+        origin = str(r.data_origin or "").strip().lower()
+        if not origin or any(marker in origin for marker in _SYNTHETIC_ORIGIN_MARKERS):
+            continue
+        if not verified_dataset:
+            continue
         if (r.status or "").strip().lower() not in _RESOLVED_STATUSES:
             continue
         doc = f"{r.category} {r.subcategory} {r.broad_location_taluka} {r.text_scrubbed}"
@@ -276,6 +310,7 @@ def _fallback_sql_precedents(
                     "sensitive": bool(r.sensitive),
                     "identity_hiding": bool(r.identity_hiding),
                     "restricted": bool(r.sensitive or r.identity_hiding),
+                    "data_origin": r.data_origin,
                 },
             }
         )
@@ -326,12 +361,16 @@ def retrieve_evidence(
         raw_hits = vs.search(canonical_q, limit=24)
 
         # Exclude self and keep resolved precedents
-        resolved_hits = [
-            h
-            for h in raw_hits
-            if h.get("case_id") != (ticket.ticket_id if ticket else None)
-            and str((h.get("payload") or {}).get("status", "")).strip().lower() in _RESOLVED_STATUSES
-        ]
+        resolved_hits = []
+        for hit in raw_hits:
+            payload = dict(hit.get("payload") or {})
+            if hit.get("case_id") == (ticket.ticket_id if ticket else None):
+                continue
+            if not _approved_precedent_origin(payload):
+                continue
+            if str(payload.get("status", "")).strip().lower() not in _RESOLVED_STATUSES:
+                continue
+            resolved_hits.append(hit)
 
         if not resolved_hits:
             resolved_hits = _fallback_sql_precedents(

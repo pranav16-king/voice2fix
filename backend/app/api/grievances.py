@@ -58,13 +58,31 @@ class UnlinkRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=400)
 
 
-def _serialize_ticket_for_caller(ticket: Ticket, caller_role: str, caller_user_id: str) -> dict[str, Any]:
+def _serialize_attachment_summary(att: Attachment) -> dict[str, Any]:
+    return {
+        "att_id": att.att_id,
+        "filename": att.filename,
+        "file_uri": att.file_uri,
+        "thumbnail_uri": att.thumbnail_uri,
+        "kind": "after" if att.work_order_id and "after" in (att.filename or "").lower() else "before",
+        "ai_note": att.vision_note_json,
+        "created_at": att.created_at.isoformat() if att.created_at else None,
+    }
+
+
+def _serialize_ticket_for_caller(
+    ticket: Ticket,
+    caller_role: str,
+    caller_user_id: str,
+    db: Session | None = None,
+) -> dict[str, Any]:
     is_owner = ticket.user_id == caller_user_id
     is_restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
     is_privileged = caller_role in SENSITIVE_ROLES or is_owner
 
     if is_restricted and not is_privileged:
         return {
+            "grievance_id": ticket.ticket_id,
             "ticket_id": ticket.ticket_id,
             "incident_id": ticket.incident_id,
             "citizen_pseudonym": "ANON-RESTRICTED",
@@ -75,12 +93,17 @@ def _serialize_ticket_for_caller(ticket: Ticket, caller_role: str, caller_user_i
             "department": ticket.department,
             "status": ticket.status,
             "urgency": ticket.urgency,
+            "priority": ticket.priority_band,
             "priority_score": ticket.priority_score,
             "priority_band": ticket.priority_band,
             "summary_en": "[RESTRICTED CASE — Sensitive Cell access required]",
+            "complaint_text": "[REDACTED]",
             "description": "[REDACTED]",
             "language": ticket.language,
             "location": "Restricted",
+            "broad_location_taluka": "Restricted",
+            "broad_location_locality": "Restricted",
+            "attachments": [],
             "sensitive": ticket.sensitive,
             "identity_hiding": ticket.identity_hiding,
             "restricted": True,
@@ -93,7 +116,19 @@ def _serialize_ticket_for_caller(ticket: Ticket, caller_role: str, caller_user_i
             "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
         }
 
+    desc_val = ticket.description if is_owner else ticket.description_scrubbed
+    serialized_atts: list[dict[str, Any]] = []
+    if db is not None:
+        atts = (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id == ticket.ticket_id)
+            .order_by(Attachment.created_at.asc())
+            .all()
+        )
+        serialized_atts = [_serialize_attachment_summary(a) for a in atts]
+
     return {
+        "grievance_id": ticket.ticket_id,
         "ticket_id": ticket.ticket_id,
         "draft_id": ticket.draft_id,
         "incident_id": ticket.incident_id,
@@ -106,15 +141,20 @@ def _serialize_ticket_for_caller(ticket: Ticket, caller_role: str, caller_user_i
         "assignee_id": ticket.assignee_id,
         "status": ticket.status,
         "urgency": ticket.urgency,
+        "priority": ticket.priority_band,
         "priority_score": ticket.priority_score,
         "priority_band": ticket.priority_band,
         "priority_factors": ticket.priority_factors_json,
-        "description": ticket.description if is_owner else ticket.description_scrubbed,
+        "complaint_text": desc_val,
+        "description": desc_val,
         "description_en": ticket.summary_en,
         "summary_en": ticket.summary_en,
         "language": ticket.language,
         "location": ticket.location,
+        "broad_location_taluka": ticket.broad_location_taluka or "",
+        "broad_location_locality": ticket.broad_location_locality or "",
         "location_id": ticket.location_id,
+        "attachments": serialized_atts,
         "sentiment": ticket.sentiment_json,
         "sensitive": ticket.sensitive,
         "identity_hiding": ticket.identity_hiding,
@@ -165,7 +205,7 @@ def citizen_dashboard(
             "pending_confirmation": sum(1 for t in tickets if t.status == "RESOLVED_PENDING_CITIZEN"),
             "active_drafts": sum(1 for d in drafts if d.status != "CANCELLED"),
         },
-        "tickets": [_serialize_ticket_for_caller(t, user.role, user.user_id) for t in tickets],
+        "tickets": [_serialize_ticket_for_caller(t, user.role, user.user_id, db=db) for t in tickets],
         "drafts": [
             {
                 "draft_id": d.draft_id,
@@ -217,7 +257,7 @@ def list_grievances(
 
     rows = q.order_by(Ticket.priority_score.desc(), Ticket.created_at.desc()).limit(200).all()
     return {
-        "grievances": [_serialize_ticket_for_caller(t, user.role, user.user_id) for t in rows],
+        "grievances": [_serialize_ticket_for_caller(t, user.role, user.user_id, db=db) for t in rows],
         "total": len(rows),
     }
 

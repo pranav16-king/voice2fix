@@ -16,7 +16,7 @@ import { useTr } from '../../i18n/TranslatorProvider';
 import { Button, Card } from '../ui/Primitives';
 
 /* =========================================================
-   PageHeader (56-72px clean header)
+   PageHeader
    ========================================================= */
 export interface PageHeaderProps {
   title: string;
@@ -31,16 +31,11 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ title, subtitle, actions
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-h-[56px]">
       <div className="min-w-0">
-        <h1
-          className="text-[22px] lg:text-[24px] font-bold leading-8 truncate"
-          style={{ color: 'var(--text)' }}
-        >
+        <h1 className="text-[22px] lg:text-[24px] font-bold leading-8 truncate text-ink">
           {trTitle}
         </h1>
         {subtitle ? (
-          <p className="text-[13px] lg:text-[14px] leading-5 mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            {trSubtitle}
-          </p>
+          <p className="text-[13px] leading-5 mt-0.5 text-muted">{trSubtitle}</p>
         ) : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div> : null}
@@ -49,7 +44,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ title, subtitle, actions
 };
 
 /* =========================================================
-   PriorityChip (Rule 02 holistic score + tooltip)
+   PriorityChip (Rule 02 holistic score + strict allow/ask/block)
    ========================================================= */
 export const PriorityChip: React.FC<{
   score: number;
@@ -60,12 +55,12 @@ export const PriorityChip: React.FC<{
 
   const tone =
     band === 'CRITICAL'
-      ? { bg: 'var(--danger-bg)', fg: 'var(--danger)', Icon: Flame }
+      ? { cls: 'bg-block-bg text-block border-block/25', Icon: Flame }
       : band === 'HIGH'
-        ? { bg: 'var(--warning-bg)', fg: 'var(--warning)', Icon: AlertTriangle }
+        ? { cls: 'bg-ask-bg text-ask border-ask/25', Icon: AlertTriangle }
         : band === 'MEDIUM'
-          ? { bg: 'var(--info-bg)', fg: 'var(--info)', Icon: Info }
-          : { bg: 'var(--surface-alt)', fg: 'var(--text-muted)', Icon: CheckCircle2 };
+          ? { cls: 'bg-raised text-ink border-line', Icon: Info }
+          : { cls: 'bg-allow-bg text-allow border-allow/25', Icon: CheckCircle2 };
 
   const Icon = tone.Icon;
 
@@ -76,12 +71,7 @@ export const PriorityChip: React.FC<{
   return (
     <span
       title={tooltip}
-      style={{
-        backgroundColor: tone.bg,
-        color: tone.fg,
-        border: '1px solid var(--border)',
-      }}
-      className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] text-[12px] font-semibold whitespace-nowrap tabular-nums"
+      className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] border text-[12px] font-semibold whitespace-nowrap tabular-nums ${tone.cls}`}
     >
       <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
       <span>{Math.round(score)}</span>
@@ -100,12 +90,12 @@ export const SentimentChip: React.FC<{ sentiment: SentimentInfo }> = ({ sentimen
 
   const meta =
     label === 'DISTRESSED'
-      ? { bg: 'var(--danger-bg)', fg: 'var(--danger)', Icon: AlertCircle }
+      ? { cls: 'bg-block-bg text-block border-block/25', Icon: AlertCircle }
       : label === 'NEGATIVE'
-        ? { bg: 'var(--warning-bg)', fg: 'var(--warning)', Icon: Frown }
+        ? { cls: 'bg-ask-bg text-ask border-ask/25', Icon: Frown }
         : label === 'POSITIVE'
-          ? { bg: 'var(--success-bg)', fg: 'var(--success)', Icon: Smile }
-          : { bg: 'var(--surface-alt)', fg: 'var(--text-muted)', Icon: Meh };
+          ? { cls: 'bg-allow-bg text-allow border-allow/25', Icon: Smile }
+          : { cls: 'bg-raised text-muted border-line', Icon: Meh };
 
   const Icon = meta.Icon;
 
@@ -113,18 +103,13 @@ export const SentimentChip: React.FC<{ sentiment: SentimentInfo }> = ({ sentimen
     <div className="inline-flex flex-col items-start gap-0.5">
       <span
         title={`AI-estimated sentiment (unverified). Score: ${sentiment.score.toFixed(2)}. Does not alter priority directly.`}
-        style={{
-          backgroundColor: meta.bg,
-          color: meta.fg,
-          border: '1px solid var(--border)',
-        }}
-        className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] text-[12px] font-semibold whitespace-nowrap tabular-nums"
+        className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] border text-[12px] font-semibold whitespace-nowrap tabular-nums ${meta.cls}`}
       >
         <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span>{trLabel}</span>
         <span className="font-mono-code text-[11px] opacity-80">{sentiment.score.toFixed(2)}</span>
       </span>
-      <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+      <span className="inline-flex items-center gap-1 text-[10px] text-muted">
         <ShieldAlert className="w-2.5 h-2.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span>{trAiNote}</span>
       </span>
@@ -147,19 +132,12 @@ export const EmptyState: React.FC<{
   return (
     <Card className="py-10 px-6">
       <div className="flex flex-col items-center text-center gap-3 max-w-[460px] mx-auto">
-        <div
-          className="w-12 h-12 rounded-[12px] inline-flex items-center justify-center"
-          style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-        >
+        <div className="w-12 h-12 rounded-[12px] bg-raised text-muted border border-line inline-flex items-center justify-center">
           {icon}
         </div>
-        <h3 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
-          {trTitle}
-        </h3>
+        <h3 className="text-[16px] font-semibold text-ink">{trTitle}</h3>
         {description ? (
-          <p className="text-[13px] leading-5" style={{ color: 'var(--text-muted)' }}>
-            {trDesc}
-          </p>
+          <p className="text-[13px] leading-5 text-muted">{trDesc}</p>
         ) : null}
         {action ? <div className="pt-1">{action}</div> : null}
       </div>
@@ -175,12 +153,7 @@ export const ErrorBanner: React.FC<{
   return (
     <div
       role="alert"
-      className="rounded-[12px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-      style={{
-        backgroundColor: 'var(--danger-bg)',
-        border: '1px solid var(--danger)',
-        color: 'var(--danger)',
-      }}
+      className="rounded-[12px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-block-bg border border-block text-block"
     >
       <div className="flex items-start gap-2.5 text-[13px] font-medium">
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />

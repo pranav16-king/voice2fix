@@ -11,76 +11,6 @@ from app.core.redact import redact_text
 from app.core.translate import translate_text
 from app.db.models import CategoryMaster, Department, GrievanceHistory
 
-# Marathi/Hindi/English civic vocabulary bridge so offline normalization works seamlessly
-_CIVIC_TERM_MAP: dict[str, str] = {
-    "खड्डे": "potholes",
-    "खड्डा": "pothole",
-    "रस्त्यावर": "on road",
-    "रस्ता": "road",
-    "पाइपलाइन": "pipeline",
-    "पाणीपुरवठा": "water supply",
-    "पाणी": "water",
-    "गळती": "leakage",
-    "फुटली": "burst leaking",
-    "कचरा": "garbage waste",
-    "गटार": "drainage",
-    "नाली": "drainage",
-    "दिवा": "streetlight",
-    "स्ट्रीटलाइट": "streetlight",
-    "वीज": "electricity",
-    "तार": "exposed wire",
-    "छळवणूक": "harassment",
-    "छळ": "harassment",
-    "महिला": "women safety",
-    "बाल": "child safety",
-    "मुलां": "child safety",
-    "मुलगी": "girl child safety",
-    "शाळा": "school",
-    "रुग्णालय": "hospital health centre",
-    "राशन": "ration shop",
-    "पूर": "flooding",
-    "धोका": "hazard threat",
-    "खूप": "many severe",
-    "तातडीने": "urgent",
-    "रात्री": "at night",
-    "बंद": "not working closed",
-    "येत नाही": "not coming irregular",
-    "गढूळ": "contaminated dirty",
-    "गड्ढे": "potholes",
-    "गड्ढा": "pothole",
-    "सड़क": "road",
-    "पानी": "water",
-    "रिसाव": "leakage",
-    "शिकायत": "complaint",
-    "बिजली": "electricity",
-    "महिलाओं": "women",
-    "बच्चों": "children",
-    "उत्पीड़न": "harassment",
-    "धमकी": "threat",
-    "कपड़े": "clothes",
-    "बदल": "change",
-    "नाही": "not",
-    "आहे": "is",
-    "जवळ": "near",
-    "गेट": "gate",
-    "वॉर्ड": "ward",
-    "नगर": "nagar",
-    "khadda": "pothole",
-    "khadde": "potholes",
-    "rasta": "road",
-    "paani": "water",
-    "pani": "water",
-    "kachra": "garbage",
-    "gatar": "drainage",
-    "bijli": "electricity",
-    "taar": "wire",
-    "galat": "wrong",
-    "badlo": "change",
-    "karo": "do",
-}
-
-_MARATHI_CHARS_RE = re.compile(r"[ळ]|\b(आहे|आहेत|नाही|मध्ये|जवळ|खड्डे|पाणी|रस्त्यावर|तक्रार|गळती|बंद|मुलां|महिला|तातडीने|दुचाकी|बदल)\b")
-_HINDI_CHARS_RE = re.compile(r"\b(है|हैं|नहीं|में|पास|गड्ढे|पानी|शिकायत|सड़क|रिसाव|बिजली|बच्चों|महिलाओं|उत्पीड़न|तुरंत|बदलें)\b")
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -128,55 +58,48 @@ _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "C030": ("confidential medical", "hiv", "mental health", "reproductive", "private medical", "stigma"),
 }
 
-_NANDED_TALUKAS: tuple[str, ...] = (
-    "Nanded",
-    "Ardhapur",
-    "Mudkhed",
-    "Bhokar",
-    "Biloli",
-    "Degloor",
-    "Kandhar",
-    "Loha",
-    "Naigaon",
-    "Hadgaon",
-    "Kinwat",
-    "Mahur",
-    "Dharmabad",
-    "Umri",
-    "Himayatnagar",
-    "Mukhed",
+_GATE_WARD_RE = re.compile(
+    r"(?:ward\s*(?:no\.?|number)?\s*\d+|वॉर्ड\s*\d+|प्रभाग\s*[\d०-९]+|gate\s*(?:no\.?)?\s*\d+|गेट\s*(?:क्रमांक)?\s*[\d०-९]+|sector\s*\d+|colony\s+[a-z]+)",
+    re.IGNORECASE,
 )
 
-_NANDED_LOCALITIES: dict[str, tuple[str, float, float]] = {
-    "vishnupuri": ("Vishnupuri, Nanded", 19.1116, 77.2912),
-    "shivaji nagar": ("Shivaji Nagar, Nanded", 19.1572, 77.3095),
-    "shivajinagar": ("Shivaji Nagar, Nanded", 19.1572, 77.3095),
-    "शिवाजी नगर": ("Shivaji Nagar, Nanded", 19.1572, 77.3095),
-    "विष्णुपुरी": ("Vishnupuri, Nanded", 19.1116, 77.2912),
-    "vazirabad": ("Vazirabad, Nanded", 19.1525, 77.3175),
-    "cidco": ("CIDCO, Nanded", 19.1744, 77.3282),
-    "taroda": ("Taroda, Nanded", 19.1714, 77.3005),
-    "wajegaon": ("Wajegaon, Nanded", 19.1247, 77.3422),
-    "itwara": ("Itwara, Nanded", 19.1496, 77.3256),
-    "ardhapur": ("Ardhapur", 19.2775, 77.3765),
-    "mudkhed": ("Mudkhed", 19.1674, 77.5159),
-    "bhokar": ("Bhokar", 19.2179, 77.6695),
-    "biloli": ("Biloli", 18.7729, 77.7289),
-    "degloor": ("Degloor", 18.5499, 77.5754),
-    "kandhar": ("Kandhar", 18.8825, 77.1995),
-    "loha": ("Loha", 18.9532, 77.1079),
-    "naigaon": ("Naigaon", 18.8861, 77.5037),
-    "hadgaon": ("Hadgaon", 19.4932, 77.6656),
-    "kinwat": ("Kinwat", 19.6227, 78.2044),
-    "mahur": ("Mahur", 19.8322, 77.9163),
-    "dharmabad": ("Dharmabad", 18.9022, 77.8495),
-    "umri": ("Umri", 19.0468, 77.6844),
-    "himayatnagar": ("Himayatnagar", 19.4193, 77.9636),
-    "mukhed": ("Mukhed", 18.7048, 77.3679),
+_TALUKA_ALIASES: dict[str, str] = {
+    "nanded": "Nanded",
+    "नांदेड": "Nanded",
+    "ardhapur": "Ardhapur",
+    "अर्धापूर": "Ardhapur",
+    "mudkhed": "Mudkhed",
+    "मुदखेड": "Mudkhed",
+    "bhokar": "Bhokar",
+    "भोकर": "Bhokar",
+    "biloli": "Biloli",
+    "बिलोली": "Biloli",
+    "degloor": "Degloor",
+    "देगलूर": "Degloor",
+    "kandhar": "Kandhar",
+    "कंधार": "Kandhar",
+    "loha": "Loha",
+    "लोहा": "Loha",
+    "naigaon": "Naigaon",
+    "नायगाव": "Naigaon",
+    "hadgaon": "Hadgaon",
+    "हदगाव": "Hadgaon",
+    "kinwat": "Kinwat",
+    "किनवट": "Kinwat",
+    "mahur": "Mahur",
+    "माहूर": "Mahur",
+    "dharmabad": "Dharmabad",
+    "धर्माबाद": "Dharmabad",
+    "umri": "Umri",
+    "उमरी": "Umri",
+    "himayatnagar": "Himayatnagar",
+    "हिमायतनगर": "Himayatnagar",
+    "mukhed": "Mukhed",
+    "मुखेड": "Mukhed",
 }
 
-_GATE_WARD_RE = re.compile(
-    r"(?:ward\s*(?:no\.?|number)?\s*\d+|वॉर्ड\s*\d+|gate\s*(?:no\.?)?\s*\d+|गेट\s*(?:क्रमांक)?\s*[\d०-९]+|sector\s*\d+|colony\s+[a-z]+)",
+_LOCALITY_PHRASE_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9\-']*(?:\s+[A-Za-z0-9\-']+){0,3}\s+(?:town|nagar|colony|road|marg|lane|chowk|bazaar|market|village|gram|sector|ward|gate|society|camp|peth|wadi|pada|stop))\b",
     re.IGNORECASE,
 )
 
@@ -208,78 +131,99 @@ def strip_prompt_injections(text: str) -> tuple[str, bool]:
 
 
 def normalize_to_english(text: str, *, source_lang: str = "auto", db: Session | None = None) -> str:
-    """Translate MR/HI/mixed text to English via translate.py with civic glossary fallback."""
-    from app.core.multilingual import enrich_english_for_classification
-
+    """Translate MR/HI/mixed text dynamically to English via GoogleTranslator + cache."""
     if not text or not text.strip():
         return ""
     raw = text.strip()
     if source_lang == "en" and not _DEVANAGARI_RE.search(raw):
-        return enrich_english_for_classification(raw, raw)
+        return raw
 
     translated, _provider = translate_text(raw, source=source_lang, target="en", db=db)
-    # If offline fallback returned untranslated Devanagari or Romanized terms, apply civic word bridge
-    if _DEVANAGARI_RE.search(translated) or any(
-        k in translated.lower() for k in ("khadde", "paani", "gatar", "aahe", "nahi", "sadak", "naali", "bijli")
-    ):
-        bridge = translated
-        for src_tok, en_tok in sorted(_CIVIC_TERM_MAP.items(), key=lambda kv: len(kv[0]), reverse=True):
-            bridge = re.sub(re.escape(src_tok), f" {en_tok} ", bridge, flags=re.IGNORECASE)
-        bridge = re.sub(r"\s+", " ", bridge).strip()
-        if bridge:
-            return enrich_english_for_classification(bridge, raw)
-    return enrich_english_for_classification(translated.strip(), raw)
+    return (translated or raw).strip()
 
 
-def extract_location(db: Session, text: str) -> tuple[str, str, float | None, float | None]:
-    """Extract stated Nanded locality/taluka/ward from text. Never guesses if absent."""
+def extract_taluka_and_locality(
+    db: Session, text: str
+) -> tuple[str, str, str, str, float | None, float | None]:
+    """Extract grounded (combined_location, taluka, locality, location_id, lat, lng) from citizen text."""
     raw = (text or "").strip()
     if not raw:
-        return "", "UNKNOWN", None, None
+        return "", "", "", "UNKNOWN", None, None
 
     lower = raw.lower()
-    found_parts: list[str] = []
+    taluka = ""
+    locality = ""
     loc_id = "UNKNOWN"
     lat: float | None = None
     lng: float | None = None
 
-    # Check known Nanded localities & talukas
-    for key, (label, k_lat, k_lng) in _NANDED_LOCALITIES.items():
-        if key in lower:
-            found_parts.append(label)
-            loc_id = f"LOC-{key.upper().replace(' ', '_')}"
-            lat, lng = k_lat, k_lng
+    # 1. Resolve Taluka against active Department jurisdictions + localized taluka aliases.
+    depts = db.query(Department.jurisdictions_json).all()
+    taluka_map: dict[str, str] = dict(_TALUKA_ALIASES)
+    for (jlist,) in depts:
+        for item in jlist or []:
+            clean = str(item or "").strip()
+            if clean:
+                taluka_map.setdefault(clean.lower(), clean)
+
+    for token_lower, canonical in sorted(taluka_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if token_lower.isascii():
+            if re.search(rf"\b{re.escape(token_lower)}\b", lower):
+                taluka = canonical
+                loc_id = f"JURISDICTION-{canonical.upper().replace(' ', '_')}"
+                break
+        elif token_lower in lower:
+            taluka = canonical
+            loc_id = f"JURISDICTION-{canonical.upper().replace(' ', '_')}"
             break
 
-    if not found_parts:
-        # Check DB jurisdictions dynamically
-        depts = db.query(Department.jurisdictions_json).all()
-        db_places: set[str] = set(_NANDED_TALUKAS)
-        for (jlist,) in depts:
-            for item in jlist or []:
-                if item:
-                    db_places.add(str(item).strip())
-        for place in sorted(db_places, key=len, reverse=True):
-            if place.lower() in lower:
-                found_parts.append(place)
-                loc_id = f"TALUKA-{place.upper().replace(' ', '_')}"
-                break
+    # 2. Match known localities from GrievanceHistory + explicit area/road/ward/gate phrases.
+    known_localities = [
+        str(r[0]).strip()
+        for r in db.query(GrievanceHistory.broad_location_locality).distinct().all()
+        if r[0] and str(r[0]).strip()
+    ]
+    matched_locs: list[str] = []
+    for cand in sorted(known_localities, key=len, reverse=True):
+        if len(cand) < 4:
+            continue
+        if re.search(rf"\b{re.escape(cand.lower())}\b", lower):
+            matched_locs.append(cand)
+            break
 
-    # Extract specific gate / ward / sector qualifiers
+    for m in _LOCALITY_PHRASE_RE.finditer(raw):
+        phrase = re.sub(r"^(?:near|at|in|on|from|around|for)\s+", "", m.group(1).strip(), flags=re.IGNORECASE).strip()
+        if phrase and phrase.lower() != taluka.lower() and phrase not in matched_locs:
+            matched_locs.append(phrase)
+
     qualifiers = [m.group(0).strip() for m in _GATE_WARD_RE.finditer(raw)]
-    if qualifiers:
-        qual_str = ", ".join(dict.fromkeys(qualifiers))
-        if found_parts:
-            full_loc = f"{found_parts[0]} ({qual_str})"
-        else:
-            full_loc = qual_str
-            loc_id = f"AREA-{qualifiers[0].upper().replace(' ', '_')}"
-        return full_loc, loc_id, lat, lng
+    if matched_locs:
+        locality = matched_locs[0]
+        if qualifiers:
+            extra_quals = [q for q in qualifiers if q.lower() not in locality.lower()]
+            if extra_quals:
+                locality = f"{locality} ({', '.join(dict.fromkeys(extra_quals))})"
+    elif qualifiers:
+        locality = ", ".join(dict.fromkeys(qualifiers))
 
-    if found_parts:
-        return found_parts[0], loc_id, lat, lng
+    if taluka and locality:
+        combined = locality if taluka.lower() in locality.lower() else f"{locality}, {taluka}"
+    elif locality:
+        combined = locality
+        if loc_id == "UNKNOWN":
+            loc_id = f"AREA-{locality.split()[0].upper().replace(' ', '_')}"
+    elif taluka:
+        combined = taluka
+    else:
+        combined = ""
 
-    return "", "UNKNOWN", None, None
+    return combined, taluka, locality, loc_id, lat, lng
+
+
+def extract_location(db: Session, text: str) -> tuple[str, str, float | None, float | None]:
+    """Extract a stated locality/taluka/ward. Never manufacture coordinates."""
+    combined, _, _, loc_id, lat, lng = extract_taluka_and_locality(db, text)
+    return combined, loc_id, lat, lng
 
 
 def extract_urgency(text_en: str, text_orig: str) -> str:
@@ -345,11 +289,7 @@ def match_category_master(
                 return r, 0.94, f"Matched exact Category Master entry {r.category_id}."
 
     combined = f"{text_en} {text_orig}".lower()
-    # Bridge any remaining non-English words for matching
     bridged = combined
-    for src_tok, en_tok in _CIVIC_TERM_MAP.items():
-        if src_tok in combined:
-            bridged += f" {en_tok}"
 
     best_row: CategoryMaster | None = None
     best_score = 0.0
@@ -387,16 +327,27 @@ def match_category_master(
     return best_row, confidence, reason
 
 
-def compute_missing_details(location: str, description_en: str, has_photos: bool = False) -> list[str]:
+def compute_missing_details(
+    location: str,
+    description_en: str,
+    *,
+    taluka: str = "",
+    locality: str = "",
+    has_photos: bool = False,
+    photo_declined: bool = False,
+) -> list[str]:
     """Determine missing details list (location is critical if missing; photo is optional)."""
     missing: list[str] = []
-    if not location or not location.strip():
+    has_loc = bool((location or "").strip() or (taluka or "").strip() or (locality or "").strip())
+    if not has_loc:
         missing.append("location")
     if len((description_en or "").strip()) < 15:
         missing.append("more_description")
-    if not _GATE_WARD_RE.search(location or "") and location:
+    if has_loc and not (taluka or "").strip() and not (locality or "").strip():
+        pass
+    elif has_loc and not _GATE_WARD_RE.search(location or "") and not (locality or "").strip():
         missing.append("landmark_or_ward")
-    if not has_photos:
+    if not has_photos and not photo_declined:
         missing.append("photo_optional")
     return missing
 

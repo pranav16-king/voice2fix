@@ -2,28 +2,35 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.agents.intake import (
     cancel_draft,
+    classify_intent_via_ai,
     confirm_draft_and_run_pipeline,
+    create_manual_draft,
     manual_edit_and_polish_draft,
     patch_draft_by_instruction,
     polish_text_for_draft,
     process_intake_message,
     serialize_draft,
+    skip_photo_for_draft,
 )
 from app.agents.rag import index_attachment
+from app.api.grievances import _serialize_ticket_for_caller
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.database import get_db
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.core.rbac import STAFF_ROLES, get_current_user
-from app.db.models import Attachment, CategoryMaster, Draft, User
+from app.db.models import Attachment, CategoryMaster, ChatSession, ChatSessionMessage, Draft, Ticket, User
 
 router = APIRouter(prefix="/api", tags=["intake"])
 
@@ -34,6 +41,9 @@ class ChatMessageRequest(BaseModel):
     draft_id: str | None = None
     language: str | None = None
     source_mode: str = Field(default="TEXT")
+    intent: str | None = None
+    intent_ms: int | None = None
+    intent_reason: str | None = None
 
 
 class PatchDraftRequest(BaseModel):
@@ -45,8 +55,26 @@ class ManualEditDraftRequest(BaseModel):
     category: str | None = None
     subcategory: str | None = None
     location: str | None = None
+    broad_location_taluka: str | None = None
+    broad_location_locality: str | None = None
+    ward: str | None = None
     urgency: str | None = None
     description: str | None = None
+    missing_details: list[str] | None = None
+
+
+class ManualCreateDraftRequest(BaseModel):
+    category_id: str | None = None
+    category: str | None = None
+    subcategory: str | None = None
+    location: str = Field(default="", max_length=255)
+    broad_location_taluka: str | None = None
+    broad_location_locality: str | None = None
+    ward: str | None = None
+    urgency: str = Field(default="MEDIUM")
+    description: str = Field(min_length=1, max_length=1500)
+    session_id: str | None = None
+    language: str | None = None
 
 
 class PolishDraftRequest(BaseModel):
@@ -58,6 +86,71 @@ class ConfirmDraftRequest(BaseModel):
     submit_anyway: bool = True
 
 
+def _ensure_chat_session(db: Session, user: User, requested_id: str | None) -> ChatSession:
+    session_id = (requested_id or f"SES-{uuid.uuid4().hex[:16].upper()}").strip()
+    if not session_id or len(session_id) > 64:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid chat session id.")
+    session = db.get(ChatSession, session_id)
+    if session is not None:
+        if session.user_id != user.user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this chat.")
+        return session
+    session = ChatSession(session_id=session_id, user_id=user.user_id)
+    db.add(session)
+    db.flush()
+    return session
+
+
+def _persist_chat_turn(
+    db: Session,
+    *,
+    session: ChatSession,
+    user_text: str,
+    source_mode: str,
+    response: dict[str, Any],
+) -> None:
+    draft = response.get("draft") if isinstance(response.get("draft"), dict) else None
+    reply = str(response.get("bot_message") or response.get("reply") or response.get("speak_text") or "").strip()
+    user_text = user_text.strip()
+    if not session.title and user_text:
+        session.title = user_text[:180]
+    session.updated_at = datetime.now(timezone.utc)
+    db.add(ChatSessionMessage(
+        message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+        sender="user", kind="voice" if source_mode == "VOICE" else "text",
+        content=user_text, metadata_json={"source_mode": source_mode},
+    ))
+    if reply:
+        db.add(ChatSessionMessage(
+            message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+            sender="assistant", kind="text", content=reply,
+            metadata_json={
+                "intent": response.get("intent"),
+                "speak_text": response.get("speak_text"),
+                "analysis": response.get("analysis"),
+                "agent_steps": response.get("agent_steps"),
+                "source_mode": source_mode,
+            },
+        ))
+    if draft and draft.get("draft_id"):
+        db.add(ChatSessionMessage(
+            message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+            sender="assistant", kind="draft", content="",
+            metadata_json={"draft_id": draft["draft_id"], "version": draft.get("version")},
+        ))
+    db.commit()
+
+
+def _serialize_session(session: ChatSession, message_count: int) -> dict[str, Any]:
+    return {
+        "session_id": session.session_id,
+        "title": session.title,
+        "created_at": session.created_at.isoformat(),
+        "updated_at": session.updated_at.isoformat(),
+        "message_count": message_count,
+    }
+
+
 def _get_authorized_draft(db: Session, draft_id: str, user: User) -> Draft:
     draft = db.get(Draft, draft_id)
     if draft is None:
@@ -67,23 +160,54 @@ def _get_authorized_draft(db: Session, draft_id: str, user: User) -> Draft:
     return draft
 
 
-@router.post("/chat/message")
-def chat_message(
+@router.post("/chat/intent")
+def classify_chat_intent(
     body: ChatMessageRequest,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Process citizen text grievance into a structured, editable Draft (never creates ticket directly)."""
+    """Fast AI intent classification ('query' vs 'grievance') prior to heavy grievance UI."""
     try:
-        return process_intake_message(
+        return classify_intent_via_ai(
             db,
             user=user,
             text=body.text,
             session_id=body.session_id,
             draft_id=body.draft_id,
             language_hint=body.language,
-            source_mode=body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT",
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/chat/message")
+def chat_message(
+    body: ChatMessageRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Process citizen text query or grievance into Q&A response or structured editable Draft."""
+    try:
+        session = _ensure_chat_session(db, user, body.session_id)
+        response = process_intake_message(
+            db,
+            user=user,
+            text=body.text,
+            session_id=session.session_id,
+            draft_id=body.draft_id,
+            language_hint=body.language,
+            source_mode=body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT",
+            intent_hint=body.intent,
+            intent_ms=body.intent_ms,
+            intent_reason=body.intent_reason,
+        )
+        _persist_chat_turn(
+            db, session=session, user_text=body.text,
+            source_mode=body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT",
+            response=response,
+        )
+        response["session_id"] = session.session_id
+        return response
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
@@ -96,11 +220,11 @@ async def chat_voice(
     session_id: str | None = Form(default=None),
     draft_id: str | None = Form(default=None),
     language_hint: str | None = Form(default=None),
-    transcript_hint: str | None = Form(default=None),
+    intent: str | None = Form(default=None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Transcribe citizen voice complaint (Groq Whisper / Gemini / fallback) and generate Draft."""
+    """Transcribe citizen voice complaint or query and route via Intent Router or Intake Agent."""
     audio_bytes = await file.read()
     llm = get_llm_client("intake")
     try:
@@ -109,24 +233,171 @@ async def chat_voice(
             filename=file.filename or "voice.webm",
             content_type=file.content_type or "audio/webm",
             language_hint=language_hint or user.preferred_language,
-            fallback_transcript=transcript_hint,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+    session = _ensure_chat_session(db, user, session_id)
     res = process_intake_message(
         db,
         user=user,
         text=stt["transcript"],
-        session_id=session_id,
+        session_id=session.session_id,
         draft_id=draft_id,
         language_hint=stt.get("language") or language_hint,
         source_mode="VOICE",
         stt_info=stt,
+        intent_hint=intent,
     )
     res["transcript"] = stt["transcript"]
     res["stt"] = stt
+    _persist_chat_turn(
+        db, session=session, user_text=stt["transcript"], source_mode="VOICE", response=res,
+    )
+    res["session_id"] = session.session_id
     return res
+
+
+@router.get("/chat/sessions")
+def list_chat_sessions(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    known_ids = {
+        row[0] for row in db.query(ChatSession.session_id)
+        .filter(ChatSession.user_id == user.user_id)
+        .all()
+    }
+    legacy_drafts = (
+        db.query(Draft)
+        .filter(Draft.user_id == user.user_id)
+        .order_by(Draft.updated_at.desc())
+        .all()
+    )
+    for draft in legacy_drafts:
+        if draft.session_id in known_ids:
+            continue
+        db.add(ChatSession(
+            session_id=draft.session_id,
+            user_id=user.user_id,
+            title=(draft.description or "")[:180],
+            created_at=draft.created_at,
+            updated_at=draft.updated_at,
+        ))
+        known_ids.add(draft.session_id)
+    db.flush()
+    if known_ids:
+        db.commit()
+    rows = (
+        db.query(ChatSession)
+        .filter(ChatSession.user_id == user.user_id)
+        .order_by(ChatSession.updated_at.desc())
+        .limit(50)
+        .all()
+    )
+    counts = {
+        session_id: count
+        for session_id, count in db.query(ChatSession.session_id, func.count(ChatSessionMessage.message_id))
+        .outerjoin(ChatSessionMessage, ChatSessionMessage.session_id == ChatSession.session_id)
+        .filter(ChatSession.user_id == user.user_id)
+        .group_by(ChatSession.session_id)
+        .all()
+    }
+    return {"sessions": [_serialize_session(row, counts.get(row.session_id, 0)) for row in rows]}
+
+
+@router.get("/chat/sessions/{session_id}")
+def get_chat_session(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    session = db.get(ChatSession, session_id)
+    if session is None or session.user_id != user.user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found.")
+    messages = (
+        db.query(ChatSessionMessage)
+        .filter(ChatSessionMessage.session_id == session_id)
+        .order_by(ChatSessionMessage.created_at.asc(), ChatSessionMessage.message_id.asc())
+        .all()
+    )
+    drafts = (
+        db.query(Draft)
+        .filter(Draft.session_id == session_id, Draft.user_id == user.user_id)
+        .order_by(Draft.created_at.asc())
+        .all()
+    )
+    ticket_ids = [
+        str((m.metadata_json or {}).get("ticket_id") or m.content or "").strip()
+        for m in messages
+        if m.kind == "ticket"
+    ]
+    live_tickets_by_id: dict[str, dict[str, Any]] = {}
+    if ticket_ids:
+        for t_row in db.query(Ticket).filter(Ticket.ticket_id.in_(ticket_ids)).all():
+            if t_row.user_id == user.user_id or user.role in STAFF_ROLES:
+                live_tickets_by_id[t_row.ticket_id] = _serialize_ticket_for_caller(
+                    t_row, user.role, user.user_id, db=db
+                )
+
+    return {
+        "session": _serialize_session(session, len(messages)),
+        "messages": [
+            {
+                "id": message.message_id,
+                "sender": message.sender,
+                "kind": message.kind,
+                "text": message.content,
+                "metadata": message.metadata_json or {},
+                **(
+                    {"live_ticket": live_tickets_by_id[str((message.metadata_json or {}).get("ticket_id") or message.content or "").strip()]}
+                    if message.kind == "ticket"
+                    and str((message.metadata_json or {}).get("ticket_id") or message.content or "").strip()
+                    in live_tickets_by_id
+                    else {}
+                ),
+                "created_at": message.created_at.isoformat(),
+            }
+            for message in messages
+        ],
+        "drafts": [serialize_draft(db, draft) for draft in drafts],
+    }
+
+
+@router.post("/drafts/manual", status_code=status.HTTP_201_CREATED)
+def create_draft_manual(
+    body: ManualCreateDraftRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a structured grievance Draft directly from manual form submission with AI verification."""
+    try:
+        session = _ensure_chat_session(db, user, body.session_id)
+        response = create_manual_draft(
+            db,
+            user=user,
+            category_id=body.category_id,
+            category=body.category,
+            subcategory=body.subcategory,
+            location=body.location,
+            broad_location_taluka=body.broad_location_taluka,
+            broad_location_locality=body.broad_location_locality,
+            ward=body.ward,
+            urgency=body.urgency,
+            description=body.description,
+            session_id=session.session_id,
+            language_hint=body.language,
+        )
+        _persist_chat_turn(
+            db, session=session, user_text=body.description,
+            source_mode="TEXT", response=response,
+        )
+        response["session_id"] = session.session_id
+        return response
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @router.get("/drafts")
@@ -163,7 +434,13 @@ def patch_draft(
     """Modify specific fields on an open draft via natural language chat instruction."""
     draft = _get_authorized_draft(db, draft_id, user)
     try:
-        return patch_draft_by_instruction(db, user=user, draft=draft, instruction=body.instruction)
+        session = _ensure_chat_session(db, user, draft.session_id)
+        response = patch_draft_by_instruction(db, user=user, draft=draft, instruction=body.instruction)
+        _persist_chat_turn(
+            db, session=session, user_text=body.instruction,
+            source_mode="TEXT", response=response,
+        )
+        return response
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
@@ -216,12 +493,52 @@ def confirm_draft_endpoint(
     draft = _get_authorized_draft(db, draft_id, user)
     req = body or ConfirmDraftRequest()
     try:
-        return confirm_draft_and_run_pipeline(
+        response = confirm_draft_and_run_pipeline(
             db,
             user=user,
             draft=draft,
             submit_anyway=req.submit_anyway,
         )
+        session = _ensure_chat_session(db, user, draft.session_id)
+        ticket_id = str(response.get("ticket_id") or "").strip()
+        existing_ticket_msg = (
+            db.query(ChatSessionMessage)
+            .filter(
+                ChatSessionMessage.session_id == session.session_id,
+                ChatSessionMessage.kind == "ticket",
+                ChatSessionMessage.content == ticket_id,
+            )
+            .first()
+        )
+        if existing_ticket_msg is None and ticket_id:
+            db.add(ChatSessionMessage(
+                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+                sender="assistant", kind="ticket", content=ticket_id,
+                metadata_json={
+                    "ticket_id": ticket_id,
+                    "status": response.get("status"),
+                    "department": response.get("department"),
+                },
+            ))
+            session.updated_at = datetime.now(timezone.utc)
+            db.commit()
+        return response
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/drafts/{draft_id}/skip-photo")
+def skip_draft_photo_endpoint(
+    draft_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Allow citizen to continue without optional photo evidence cleanly."""
+    draft = _get_authorized_draft(db, draft_id, user)
+    try:
+        return {"ok": True, "draft": skip_photo_for_draft(db, user=user, draft=draft)}
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
@@ -237,7 +554,16 @@ def cancel_draft_endpoint(
     """Mark draft CANCELLED without deleting (audit integrity)."""
     draft = _get_authorized_draft(db, draft_id, user)
     try:
-        return {"draft": cancel_draft(db, user=user, draft=draft)}
+        response = {"draft": cancel_draft(db, user=user, draft=draft)}
+        session = _ensure_chat_session(db, user, draft.session_id)
+        db.add(ChatSessionMessage(
+            message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+            sender="system", kind="text", content=f"Draft {draft.draft_id} cancelled.",
+            metadata_json={"draft_id": draft.draft_id, "status": "CANCELLED"},
+        ))
+        session.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return response
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:

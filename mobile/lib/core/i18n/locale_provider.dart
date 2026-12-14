@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +10,10 @@ import '../config/api_config.dart';
 import '../network/api_client.dart';
 import 'app_strings.dart';
 
-/// Persisted UI language provider (`mr`, `en`, `hi`).
+const int _maxTranslateChars = 4800;
+const int _maxClientBatchChars = 1200;
+
+/// Persisted UI language provider (`mr`, `en`, `hi`), synced with `/get-language` and `/set-language`.
 class LocaleNotifier extends Notifier<AppLanguage> {
   static const String prefKey = 'voice2fix_locale';
 
@@ -31,21 +35,53 @@ class LocaleNotifier extends Notifier<AppLanguage> {
       final saved = prefs.getString(prefKey);
       if (saved != null && saved.isNotEmpty) {
         state = AppLanguage.fromCode(saved);
+        return;
+      }
+      final api = ref.read(apiClientProvider);
+      final resp = await api.get<dynamic>(
+        '/get-language',
+        options: Options(
+          sendTimeout: const Duration(seconds: 4),
+          receiveTimeout: const Duration(seconds: 4),
+        ),
+      );
+      if (!ref.mounted) return;
+      final data = resp.data;
+      if (data is Map<String, dynamic> && data['lang'] != null) {
+        final serverLang = AppLanguage.fromCode(data['lang']?.toString());
+        if (serverLang != state) {
+          state = serverLang;
+          await prefs.setString(prefKey, serverLang.code);
+        }
       }
     } catch (_) {
-      // Safe fallback to default language.
+      // Safe fallback to default language when offline or in isolated tests.
     }
   }
 
   Future<void> setLanguage(AppLanguage language) async {
-    if (state == language) return;
-    state = language;
+    if (state != language) {
+      state = language;
+    }
     try {
       final prefs =
           ref.read(sharedPreferencesProvider) ?? await SharedPreferences.getInstance();
       await prefs.setString(prefKey, language.code);
     } catch (_) {
       // Non-fatal persistence error.
+    }
+    try {
+      final api = ref.read(apiClientProvider);
+      await api.post<dynamic>(
+        '/set-language',
+        data: <String, dynamic>{'lang': language.code},
+        options: Options(
+          sendTimeout: const Duration(seconds: 4),
+          receiveTimeout: const Duration(seconds: 4),
+        ),
+      );
+    } catch (_) {
+      // Non-fatal if offline or mock omits /set-language.
     }
   }
 
@@ -64,24 +100,17 @@ class LocaleNotifier extends Notifier<AppLanguage> {
 final localeProvider =
     NotifierProvider<LocaleNotifier, AppLanguage>(LocaleNotifier.new);
 
-/// Reactive curated [AppStrings] bundle for the active [AppLanguage].
-final stringsProvider = Provider<AppStrings>((ref) {
-  final language = ref.watch(localeProvider);
-  return AppStrings.of(language);
-});
-
-/// Dynamic text translation service backed by `POST /api/translate`
-/// (Python GoogleTranslator) with an in-memory LRU cache and request dedupe.
+/// Dynamic text translation service backed by `POST /translate` (`MAX_CHARS = 4800`
+/// chunking + Python GoogleTranslator) with an in-memory LRU cache and request dedupe.
 class TranslationService {
   TranslationService({
     required ApiClient apiClient,
-    this.maxCacheEntries = 500,
+    this.maxCacheEntries = 2000,
   }) : _apiClient = apiClient;
 
   final ApiClient _apiClient;
   final int maxCacheEntries;
 
-  // Insertion-ordered LinkedHashMap functioning as an LRU cache.
   final LinkedHashMap<String, String> _cache = LinkedHashMap<String, String>();
   final Map<String, Future<String>> _inFlight = <String, Future<String>>{};
 
@@ -103,8 +132,32 @@ class TranslationService {
     _cache[key] = value;
   }
 
-  /// Translates [text] into [targetLang] (`mr`, `en`, `hi`) via `/api/translate`.
-  /// Falls back gracefully to original [text] when offline or on error.
+  List<List<String>> _splitChunks(List<String> texts) {
+    final chunks = <List<String>>[];
+    var current = <String>[];
+    var length = 0;
+    for (final raw in texts) {
+      final t = raw.trim();
+      if (t.isEmpty) continue;
+      final bounded = t.length > _maxTranslateChars
+          ? t.substring(0, _maxTranslateChars)
+          : t;
+      if (current.isNotEmpty &&
+          (length + bounded.length > _maxClientBatchChars ||
+              current.length >= 35)) {
+        chunks.add(current);
+        current = <String>[bounded];
+        length = bounded.length;
+      } else {
+        current.add(bounded);
+        length += bounded.length;
+      }
+    }
+    if (current.isNotEmpty) chunks.add(current);
+    return chunks;
+  }
+
+  /// Translates [text] into [targetLang] (`mr`, `en`, `hi`) via `/translate`.
   Future<String> translate(
     String text, {
     required String targetLang,
@@ -146,23 +199,26 @@ class TranslationService {
   }) async {
     try {
       final response = await _apiClient.post<dynamic>(
-        '/api/translate',
+        '/translate',
         data: <String, dynamic>{
-          'text': trimmedText,
-          'target': targetLang,
+          'texts': <String>[trimmedText],
+          'lang': targetLang,
           'source': sourceLang,
         },
         options: Options(
-          sendTimeout: const Duration(seconds: 6),
-          receiveTimeout: const Duration(seconds: 8),
+          sendTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 25),
         ),
       );
       final data = response.data;
       String? translated;
       if (data is Map<String, dynamic>) {
-        translated = (data['translated_text'] ??
+        final list = data['translated'] ?? data['translations'];
+        if (list is List && list.isNotEmpty) {
+          translated = list.first?.toString();
+        }
+        translated ??= (data['translated_text'] ??
                 data['translation'] ??
-                data['translated'] ??
                 data['text'] ??
                 data['result'])
             ?.toString();
@@ -179,17 +235,17 @@ class TranslationService {
     return originalText;
   }
 
-  /// Translates a list of strings in a single batch call to `POST /api/translate`.
+  /// Translates [texts] in MAX_CHARS-bounded batches via `POST /translate`.
   Future<List<String>> translateBatch(
     List<String> texts, {
     required String targetLang,
     String sourceLang = 'auto',
+    void Function(Map<String, String> delta)? onChunkTranslated,
   }) async {
     if (texts.isEmpty) return const <String>[];
     final normalizedTarget = targetLang.trim().toLowerCase();
     final results = List<String>.from(texts);
-    final missingIndices = <int>[];
-    final missingTexts = <String>[];
+    final uncachedByText = <String, List<int>>{};
 
     for (var i = 0; i < texts.length; i++) {
       final trimmed = texts[i].trim();
@@ -198,40 +254,50 @@ class TranslationService {
       if (cached != null) {
         results[i] = cached;
       } else {
-        missingIndices.add(i);
-        missingTexts.add(trimmed);
+        uncachedByText.putIfAbsent(trimmed, () => <int>[]).add(i);
       }
     }
 
-    if (missingTexts.isEmpty) return results;
+    if (uncachedByText.isEmpty) return results;
 
-    try {
-      final response = await _apiClient.post<dynamic>(
-        '/api/translate',
-        data: <String, dynamic>{
-          'texts': missingTexts,
-          'target': normalizedTarget,
-          'source': sourceLang,
-        },
-        options: Options(
-          sendTimeout: const Duration(seconds: 6),
-          receiveTimeout: const Duration(seconds: 8),
-        ),
-      );
-      final data = response.data;
-      if (data is Map<String, dynamic> && data['translations'] is List) {
-        final list = data['translations'] as List<dynamic>;
-        for (var j = 0; j < missingIndices.length && j < list.length; j++) {
-          final translated = list[j]?.toString().trim() ?? '';
-          if (translated.isNotEmpty) {
-            final idx = missingIndices[j];
-            results[idx] = translated;
-            _writeToLru(_cacheKey(missingTexts[j], normalizedTarget), translated);
+    for (final chunk in _splitChunks(uncachedByText.keys.toList())) {
+      try {
+        final response = await _apiClient.post<dynamic>(
+          '/translate',
+          data: <String, dynamic>{
+            'texts': chunk,
+            'lang': normalizedTarget,
+            'source': sourceLang,
+          },
+          options: Options(
+            sendTimeout: const Duration(seconds: 10),
+            receiveTimeout: const Duration(seconds: 45),
+          ),
+        );
+        final data = response.data;
+        if (data is Map<String, dynamic>) {
+          final rawList = data['translated'] ?? data['translations'];
+          if (rawList is List) {
+            final chunkDelta = <String, String>{};
+            for (var j = 0; j < chunk.length && j < rawList.length; j++) {
+              final translated = rawList[j]?.toString().trim() ?? '';
+              if (translated.isNotEmpty) {
+                final src = chunk[j];
+                _writeToLru(_cacheKey(src, normalizedTarget), translated);
+                chunkDelta[src] = translated;
+                for (final idx in uncachedByText[src] ?? const <int>[]) {
+                  results[idx] = translated;
+                }
+              }
+            }
+            if (chunkDelta.isNotEmpty && onChunkTranslated != null) {
+              onChunkTranslated(chunkDelta);
+            }
           }
         }
+      } catch (_) {
+        // Fall back quietly to source texts when offline.
       }
-    } catch (_) {
-      // Fall back quietly to source texts when offline.
     }
     return results;
   }
@@ -244,6 +310,99 @@ class TranslationService {
 final translationServiceProvider = Provider<TranslationService>((ref) {
   final apiClient = ref.watch(apiClientProvider);
   return TranslationService(apiClient: apiClient);
+});
+
+/// Dynamic translation bundle for the active [AppLanguage], populated by `/translate`.
+class TranslationBundleNotifier extends Notifier<Map<String, String>> {
+  static String _bundlePrefKey(String lang) => 'voice2fix_tr_bundle_$lang';
+
+  @override
+  Map<String, String> build() {
+    final language = ref.watch(localeProvider);
+    if (language == AppLanguage.en) {
+      return const <String, String>{};
+    }
+
+    final initial = <String, String>{};
+    final prefs = ref.watch(sharedPreferencesProvider);
+    final rawJson = prefs?.getString(_bundlePrefKey(language.code));
+    if (rawJson != null && rawJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final v = entry.value?.toString().trim() ?? '';
+            if (v.isNotEmpty) {
+              initial[entry.key.toString()] = v;
+            }
+          }
+        }
+      } catch (_) {
+        // Ignore corrupt local translation cache
+      }
+    }
+
+    Future<void>.microtask(() => _syncMissingStrings(language, initial));
+    return Map<String, String>.unmodifiable(initial);
+  }
+
+  Future<void> _syncMissingStrings(
+    AppLanguage target,
+    Map<String, String> seedMap,
+  ) async {
+    if (target == AppLanguage.en) return;
+    final missing = AppStrings.translatableCatalog
+        .where((s) => (seedMap[s.trim()] ?? '').isEmpty)
+        .toList(growable: false);
+    if (missing.isEmpty) return;
+
+    final service = ref.read(translationServiceProvider);
+    var changed = false;
+    final merged = Map<String, String>.from(state);
+
+    await service.translateBatch(
+      missing,
+      targetLang: target.code,
+      sourceLang: 'en',
+      onChunkTranslated: (delta) {
+        if (!ref.mounted || ref.read(localeProvider) != target) return;
+        var chunkChanged = false;
+        for (final entry in delta.entries) {
+          final src = entry.key.trim();
+          final val = entry.value.trim();
+          if (val.isNotEmpty && val != src && merged[src] != val) {
+            merged[src] = val;
+            chunkChanged = true;
+            changed = true;
+          }
+        }
+        if (chunkChanged) {
+          state = Map<String, String>.unmodifiable(Map<String, String>.from(merged));
+        }
+      },
+    );
+    if (!ref.mounted || ref.read(localeProvider) != target || !changed) return;
+
+    try {
+      final prefs =
+          ref.read(sharedPreferencesProvider) ?? await SharedPreferences.getInstance();
+      await prefs.setString(_bundlePrefKey(target.code), jsonEncode(merged));
+    } catch (_) {
+      // Non-fatal persistence error
+    }
+  }
+}
+
+final translationBundleProvider =
+    NotifierProvider<TranslationBundleNotifier, Map<String, String>>(
+  TranslationBundleNotifier.new,
+);
+
+/// Reactive dynamically-translated [AppStrings] bundle for the active [AppLanguage].
+final stringsProvider = Provider<AppStrings>((ref) {
+  final language = ref.watch(localeProvider);
+  final bundle = ref.watch(translationBundleProvider);
+  return AppStrings.of(language, bundle);
 });
 
 /// Imperative helper signature: `ref.read(translateTextProvider)(text, targetLang)`

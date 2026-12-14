@@ -54,6 +54,9 @@ pnpm-debug.log*
 *.sqlite
 *.sqlite3
 backend/data/
+backend/models/
+backend/assets/voice_reference/*.wav
+backend/assets/voice_reference/*.pt
 *.tsbuildinfo
 
 # OS & Editor artifacts

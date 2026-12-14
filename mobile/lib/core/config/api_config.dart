@@ -23,6 +23,11 @@ class ApiConfig {
       return _normalizeUrl(envBaseUrl);
     }
     if (kIsWeb) {
+      final host = Uri.base.host.trim();
+      if (host.isNotEmpty) {
+        final scheme = Uri.base.scheme == 'https' ? 'https' : 'http';
+        return '$scheme://$host:8000';
+      }
       return 'http://127.0.0.1:8000';
     }
     if (defaultTargetPlatform == TargetPlatform.android) {

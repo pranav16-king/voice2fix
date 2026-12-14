@@ -22,10 +22,12 @@ import 'package:swag_citizen_mobile/core/i18n/locale_provider.dart';
 import 'package:swag_citizen_mobile/core/network/api_client.dart';
 import 'package:swag_citizen_mobile/core/storage/session_storage.dart';
 import 'package:swag_citizen_mobile/core/theme/app_theme.dart';
+import 'package:swag_citizen_mobile/core/theme/app_tokens.dart';
 import 'package:swag_citizen_mobile/features/auth/auth_provider.dart';
 import 'package:swag_citizen_mobile/features/chat/ai_siri_voice_orb.dart';
 import 'package:swag_citizen_mobile/features/chat/chat_provider.dart';
 import 'package:swag_citizen_mobile/features/chat/modify_draft_screen.dart';
+import 'package:swag_citizen_mobile/features/chat/voice_3d_assistant_sheet.dart';
 import 'package:swag_citizen_mobile/features/complaint/complaint_detail_screen.dart';
 import 'package:swag_citizen_mobile/features/shell/main_shell_screen.dart';
 
@@ -113,6 +115,14 @@ Future<void> _loadAllTestFonts() async {
     _loadFontIfPresent('Inter_500', <String>[multilingualUi]),
     _loadFontIfPresent('Inter_600', <String>[multilingualUiBold]),
     _loadFontIfPresent('Inter_700', <String>[multilingualUiBold]),
+    _loadFontIfPresent('DM Sans', <String>[multilingualUi, latinBold]),
+    _loadFontIfPresent('DMSans_regular', <String>[multilingualUi]),
+    _loadFontIfPresent('DMSans_500', <String>[multilingualUi]),
+    _loadFontIfPresent('DMSans_600', <String>[multilingualUiBold]),
+    _loadFontIfPresent('DMSans_700', <String>[multilingualUiBold]),
+    _loadFontIfPresent('DMSans-Regular', <String>[multilingualUi]),
+    _loadFontIfPresent('DMSans-Medium', <String>[multilingualUi]),
+    _loadFontIfPresent('DMSans-SemiBold', <String>[multilingualUiBold]),
     _loadFontIfPresent('Noto Sans Devanagari', <String>[multilingualUi]),
     _loadFontIfPresent('NotoSansDevanagari_regular', <String>[multilingualUi]),
     _loadFontIfPresent('NotoSansDevanagari_500', <String>[multilingualUi]),
@@ -152,10 +162,18 @@ Future<void> _capturePng(WidgetTester tester, String name) async {
     if (byteData != null) {
       final bytes = byteData.buffer.asUint8List();
       final file = File('${dir.path}${Platform.pathSeparator}$name.png');
-      await file.writeAsBytes(bytes, flush: true);
+      try {
+        await file.writeAsBytes(bytes, flush: true);
+      } on FileSystemException {
+        // Windows Explorer previewer may lock the target image transiently.
+      }
       final artifactFile =
           File('${artifactDir.path}${Platform.pathSeparator}$name.png');
-      await artifactFile.writeAsBytes(bytes, flush: true);
+      try {
+        await artifactFile.writeAsBytes(bytes, flush: true);
+      } on FileSystemException {
+        // Ignore transient external file-preview locks cleanly.
+      }
     }
   });
 }
@@ -363,7 +381,9 @@ _MockApiClient _createConfiguredMockApi({
     return Response<dynamic>(
       requestOptions: RequestOptions(path: '/api/auth/reset-password'),
       statusCode: 200,
-      data: const <String, dynamic>{'message': 'Password updated successfully.'},
+      data: const <String, dynamic>{
+        'message': 'Password updated successfully.'
+      },
     );
   });
 
@@ -447,31 +467,156 @@ _MockApiClient _createConfiguredMockApi({
 
   when(
     () => mockApi.post<dynamic>(
+      '/api/chat/intent',
+      data: any(named: 'data'),
+      queryParameters: any(named: 'queryParameters'),
+      options: any(named: 'options'),
+      cancelToken: any(named: 'cancelToken'),
+    ),
+  ).thenAnswer((inv) async {
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final body = (inv.namedArguments[#data] as Map<String, dynamic>?) ??
+        <String, dynamic>{};
+    final txt =
+        (body['text'] ?? body['message'] ?? '').toString().toLowerCase();
+    final isQuery = txt.contains('status') || txt.contains('hello');
+    return Response<dynamic>(
+      requestOptions: RequestOptions(path: '/api/chat/intent'),
+      statusCode: 200,
+      data: <String, dynamic>{
+        'intent': isQuery ? 'query' : 'grievance',
+        'is_grievance': !isQuery,
+        'language': 'en',
+        'elapsed_ms': 14,
+        'reason': isQuery
+            ? 'Conversational status lookup'
+            : 'Active water pipeline grievance report',
+        'model': 'openai/gpt-oss-120b',
+      },
+    );
+  });
+
+  when(
+    () => mockApi.post<dynamic>(
       '/api/chat/message',
       data: any(named: 'data'),
       queryParameters: any(named: 'queryParameters'),
       options: any(named: 'options'),
       cancelToken: any(named: 'cancelToken'),
     ),
-  ).thenAnswer((_) async {
+  ).thenAnswer((inv) async {
     await Future<void>.delayed(const Duration(milliseconds: 350));
+    final body = (inv.namedArguments[#data] as Map<String, dynamic>?) ??
+        <String, dynamic>{};
+    final txt =
+        (body['text'] ?? body['message'] ?? '').toString().toLowerCase();
+    final isQuery = txt.contains('status') || body['intent'] == 'query';
+    if (isQuery) {
+      return Response<dynamic>(
+        requestOptions: RequestOptions(path: '/api/chat/message'),
+        statusCode: 200,
+        data: <String, dynamic>{
+          'session_id': 'SES-E2E-001',
+          'intent': 'query',
+          'reply':
+              'You have 1 active ticket (GRV-20261207-0001) assigned to Water Supply Department (SLA 2 days).',
+          'speak_text':
+              'You have 1 active ticket assigned to Water Supply Department.',
+          'draft': null,
+          'analysis': const <String, dynamic>{
+            'detected_language': 'en',
+            'confidence': 0.96,
+            'intent': 'query',
+            'category': 'Civic Q&A Assistant',
+            'department': 'AI Civic Helpdesk',
+            'urgency': 'LOW',
+            'model': 'openai/gpt-oss-120b',
+          },
+          'agent_steps': const <Map<String, dynamic>>[],
+        },
+      );
+    }
+
     activeDraft = _draftJson(version: 1);
     return Response<dynamic>(
       requestOptions: RequestOptions(path: '/api/chat/message'),
       statusCode: 200,
       data: <String, dynamic>{
         'session_id': 'SES-E2E-001',
+        'intent': 'grievance',
         'reply':
             'Draft DRF-20261207-0001 created for Water Supply Department. Review location & urgency below.',
         'speak_text': 'Draft created. Please review and confirm submission.',
         'analysis': const <String, dynamic>{
           'detected_language': 'en',
           'confidence': 0.92,
-          'intent': 'COMPLAINT_INTAKE',
+          'intent': 'grievance',
+          'department': 'Water Supply Department',
+          'urgency': 'HIGH',
+          'model': 'openai/gpt-oss-120b',
+        },
+        'agent_steps': const <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'router',
+            'agent': 'AI Intent Router',
+            'status': 'completed',
+            'detail': 'Classified as Water Supply grievance',
+            'duration_ms': 12,
+          },
+          <String, dynamic>{
+            'id': 'intake',
+            'agent': 'Multilingual Intake NLP Agent',
+            'status': 'completed',
+            'detail': 'Normalized EN/MR/HI intake facts',
+            'duration_ms': 19,
+          },
+          <String, dynamic>{
+            'id': 'policy',
+            'agent': 'Category, Safety & Location Agent',
+            'status': 'completed',
+            'detail': 'Water Supply > Pipeline Leak · Urgency HIGH',
+            'duration_ms': 15,
+          },
+          <String, dynamic>{
+            'id': 'synth',
+            'agent': 'Department Router & Draft Synthesizer',
+            'status': 'completed',
+            'detail':
+                'Prepared DRF-20261207-0001 v1 -> Water Supply Department',
+            'duration_ms': 14,
+          },
+        ],
+        'draft': activeDraft,
+      },
+    );
+  });
+
+  when(
+    () => mockApi.post<dynamic>(
+      '/api/drafts/manual',
+      data: any(named: 'data'),
+      queryParameters: any(named: 'queryParameters'),
+      options: any(named: 'options'),
+      cancelToken: any(named: 'cancelToken'),
+    ),
+  ).thenAnswer((_) async {
+    activeDraft = _draftJson(version: 1);
+    return Response<dynamic>(
+      requestOptions: RequestOptions(path: '/api/drafts/manual'),
+      statusCode: 201,
+      data: <String, dynamic>{
+        'session_id': 'SES-E2E-001',
+        'intent': 'grievance',
+        'reply': 'Manual draft DRF-20261207-0001 verified and routed.',
+        'speak_text': 'Manual draft verified and ready to confirm.',
+        'draft': activeDraft,
+        'analysis': const <String, dynamic>{
+          'detected_language': 'en',
+          'confidence': 0.94,
+          'intent': 'grievance',
           'department': 'Water Supply Department',
           'urgency': 'HIGH',
         },
-        'draft': activeDraft,
       },
     );
   });
@@ -580,10 +725,10 @@ _MockApiClient _createConfiguredMockApi({
     ),
   ).thenAnswer((_) async {
     final ticketsList = <Map<String, dynamic>>[currentTicket];
-    final resolvedCount =
-        currentTicket['status'] == 'RESOLVED' || currentTicket['status'] == 'CLOSED'
-            ? 1
-            : 0;
+    final resolvedCount = currentTicket['status'] == 'RESOLVED' ||
+            currentTicket['status'] == 'CLOSED'
+        ? 1
+        : 0;
     final pendingCount = currentTicket['status'] == 'REOPENED' ? 1 : 0;
     return Response<dynamic>(
       requestOptions: RequestOptions(path: '/api/citizen/dashboard'),
@@ -637,8 +782,7 @@ _MockApiClient _createConfiguredMockApi({
     ),
   ).thenAnswer((_) async {
     return Response<dynamic>(
-      requestOptions:
-          RequestOptions(path: '/api/grievances/GRV-20261207-0001'),
+      requestOptions: RequestOptions(path: '/api/grievances/GRV-20261207-0001'),
       statusCode: 200,
       data: <String, dynamic>{'ticket': currentTicket},
     );
@@ -718,6 +862,29 @@ _MockApiClient _createConfiguredMockApi({
 
   when(
     () => mockApi.post<dynamic>(
+      '/translate',
+      data: any(named: 'data'),
+      queryParameters: any(named: 'queryParameters'),
+      options: any(named: 'options'),
+      cancelToken: any(named: 'cancelToken'),
+    ),
+  ).thenAnswer((inv) async {
+    final body = inv.namedArguments[#data] as Map<String, dynamic>?;
+    final list = (body?['texts'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
+        <String>[body?['text']?.toString() ?? ''];
+    return Response<dynamic>(
+      requestOptions: RequestOptions(path: '/translate'),
+      statusCode: 200,
+      data: <String, dynamic>{
+        'translated': list,
+        'translations': list,
+        'translated_text': list.isNotEmpty ? list.first : '',
+      },
+    );
+  });
+
+  when(
+    () => mockApi.post<dynamic>(
       '/api/translate',
       data: any(named: 'data'),
       queryParameters: any(named: 'queryParameters'),
@@ -750,7 +917,6 @@ Widget _buildRouterApp(
     child: Consumer(
       builder: (context, ref, _) {
         final router = ref.watch(appRouterProvider);
-        final themeMode = ref.watch(themeModeProvider);
         final lang = ref.watch(localeProvider);
         final flutterLocale = ref.read(localeProvider.notifier).flutterLocale;
         return RepaintBoundary(
@@ -758,9 +924,8 @@ Widget _buildRouterApp(
           child: MaterialApp.router(
             debugShowCheckedModeBanner: false,
             routerConfig: router,
-            themeMode: themeMode,
+            themeMode: ThemeMode.light,
             theme: AppTheme.light(lang),
-            darkTheme: AppTheme.dark(lang),
             locale: flutterLocale,
             supportedLocales: const <Locale>[
               Locale('en', 'US'),
@@ -778,6 +943,7 @@ Widget _buildRouterApp(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
+  AppMotion.enableContinuousAnimations = false;
 
   setUpAll(() async {
     registerFallbackValue(RequestOptions(path: '/'));
@@ -855,7 +1021,8 @@ void main() {
       await tester.tap(find.text('Create account'));
       await tester.pumpAndSettle();
       expect(
-        find.text('All four details below are required to register as a citizen'),
+        find.text(
+            'All four details below are required to register as a citizen'),
         findsOneWidget,
       );
 
@@ -873,29 +1040,85 @@ void main() {
       await _tapVisible(tester, find.text('Create account').last);
       expect(tester.takeException(), isNull);
 
-      // 5. MainShellScreen Center Tab (VoiceChatScreen / Speak)
+      // Verify HealthOS Overview Tab 0 first, then tap Voice Chat tab (index 2)
+      expect(find.byIcon(LucideIcons.activity), findsOneWidget);
+      await tester.tap(find.byIcon(LucideIcons.messageCircle));
+      await tester.pumpAndSettle();
+
+      // 5. VoiceChatScreen Tab 2 (Normal Chat + Detached AI Orb + Query vs Grievance + Manual Form)
       expect(find.text('AI Civic Intake Assistant'), findsOneWidget);
-      expect(find.text('Tap to speak'), findsOneWidget);
+      expect(find.text('3D Voice AI'), findsOneWidget);
+      expect(find.text('Manual Form'), findsOneWidget);
       await _capturePng(tester, '07_voice_chat_welcome');
 
-      await tester.tap(find.text('हिंदी'));
+      // Tap detached bottom-right round AI button (State A) -> opens transparent 3D Voice AI & transitions to State B chevron-down
+      await tester.tap(find.byKey(const ValueKey('dock_orb_open')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('मराठी'));
+      expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
+      expect(find.byKey(const ValueKey('dock_orb_close')), findsOneWidget);
+      expect(find.text('Listen'), findsWidgets);
+      await _capturePng(tester, '07d_voice_3d_assistant');
+
+      // Verify long-press drag moves the 3D AI Agent anywhere on screen cleanly
+      final beforePos = tester.getTopLeft(find.byType(Voice3dFloatingAgent));
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(Voice3dFloatingAgent)),
+      );
+      await tester.pump(const Duration(milliseconds: 650));
+      await gesture.moveBy(const Offset(-110, -180));
+      await tester.pump();
+      await gesture.up();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Auto'));
+      final afterPos = tester.getTopLeft(find.byType(Voice3dFloatingAgent));
+      expect(afterPos, isNot(equals(beforePos)));
+
+      // Re-click detached AI chevron-down button (State B) -> closes 3D AI Agent & returns to State A
+      await tester.tap(find.byKey(const ValueKey('dock_orb_close')));
       await tester.pumpAndSettle();
+      expect(find.byType(Voice3dFloatingAgent), findsNothing);
+      expect(find.byKey(const ValueKey('dock_orb_open')), findsOneWidget);
+
+      // Open Manual Start Form cleanly without existing draft
+      await _tapVisible(tester, find.text('Manual Form'));
+      await tester.pumpAndSettle();
+      expect(find.text('Create Manual Report'), findsOneWidget);
+      await _capturePng(tester, '10b_manual_start_form');
+      await tester.tap(find.byIcon(LucideIcons.arrowLeft));
+      await tester.pumpAndSettle();
+
+      // Test Query intent (General question -> clean bubble without Live Voice Analysis or Query card clutter)
+      await _tapVisible(tester, find.text('Check my report status'));
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pumpAndSettle();
+      expect(find.text('AI Query Answer'), findsNothing);
+      expect(find.text('Live AI Voice Analysis'), findsNothing);
+      await _capturePng(tester, '07e_chat_query_answer');
+
+      // Open Voice Settings sheet (Auto / EN / HI / MR spoken chips) without changing app UI language
+      await tester.tap(find.byIcon(LucideIcons.slidersHorizontal));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('हिंदी').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('मराठी').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto').first);
+      await tester.pumpAndSettle();
+      await _dismissTopSheet(tester);
 
       await tester.enterText(
         find.byType(TextField).last,
         'Major drinking water pipeline leak flooding Station Road Ward 4',
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(LucideIcons.send));
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(find.byIcon(LucideIcons.arrowUp));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.ensureVisible(find.text('AI Agents are analyzing...'));
+      await tester.pump();
       expect(find.text('AI Agents are analyzing...'), findsOneWidget);
       await _capturePng(tester, '07b_voice_chat_planning_live');
 
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('DRF-20261207-0001'), findsWidgets);
@@ -946,19 +1169,19 @@ void main() {
       await _capturePng(tester, '13_ticket_confirmed');
       expect(tester.takeException(), isNull);
 
-      // 8. DashboardScreen (Tab 0) + Discover Sheet + Track Sheet + Notifications Sheet
-      await tester.tap(find.text('Dashboard'));
+      // 8. Dashboard Overview (Tab 0, Blue) + Reports & Plan (Tab 1, Lavender) + Discover Guide Sheet + Notifications Sheet
+      await tester.tap(find.byIcon(LucideIcons.activity));
       await tester.pumpAndSettle();
       expect(find.text('Reports Filed'), findsOneWidget);
       expect(find.text('File New Report'), findsOneWidget);
       await _capturePng(tester, '14_dashboard');
 
+      await tester.tap(find.byIcon(LucideIcons.clipboardList));
+      await tester.pumpAndSettle();
+      await _capturePng(tester, '16_track_reports_sheet');
+
       await _tapVisible(tester, find.text('Draft Reports'));
       await _capturePng(tester, '15_discover_guide_sheet');
-      await _dismissTopSheet(tester);
-
-      await _tapVisible(tester, find.text('Track Existing Reports'));
-      await _capturePng(tester, '16_track_reports_sheet');
       await _dismissTopSheet(tester);
 
       await tester.tap(find.byIcon(LucideIcons.bell).first);
@@ -1016,8 +1239,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      // 10. ProfileScreen (Tab 2): Info, Edit/Email/Reset Sheets, History, Updates, Dark+Hindi, Sign Out
-      await tester.tap(find.text('Profile'));
+      // 10. ProfileScreen (Tab 3): Info, Edit/Email/Reset Sheets, History, Updates, Hindi, Sign Out
+      await tester.tap(find.byIcon(LucideIcons.user));
       await tester.pumpAndSettle();
       expect(find.text('Pranav Khaire'), findsWidgets);
       await _capturePng(tester, '21_profile_info_light');
@@ -1042,23 +1265,21 @@ void main() {
       await _capturePng(tester, '26_profile_updates');
 
       await _tapVisible(tester, find.text('Info'));
-      await _tapVisible(tester, find.text('Dark'));
       await _tapVisible(tester, find.text('हिंदी').last);
-      await _capturePng(tester, '27_profile_dark_hi');
+      await _capturePng(tester, '27_profile_hi');
 
-      await tester.tap(find.byIcon(LucideIcons.layoutDashboard));
+      await tester.tap(find.byIcon(LucideIcons.activity));
       await tester.pumpAndSettle();
-      await _capturePng(tester, '28_dashboard_dark_hi');
+      await _capturePng(tester, '28_dashboard_hi');
 
-      await tester.tap(find.text('बोलें'));
+      await tester.tap(find.byIcon(LucideIcons.messageCircle));
       await tester.pumpAndSettle();
-      await _capturePng(tester, '29_voice_chat_dark_hi');
+      await _capturePng(tester, '29_voice_chat_hi');
 
-      // Switch back to English FIRST so 'Light' and 'Sign out' labels match EN
+      // Switch back to English FIRST so 'Sign out' matches EN
       await tester.tap(find.byIcon(LucideIcons.user));
       await tester.pumpAndSettle();
       await _tapVisible(tester, find.text('English').last);
-      await _tapVisible(tester, find.text('Light'));
       await _tapVisible(tester, find.text('Sign out'));
 
       expect(find.text('Sign in to continue'), findsOneWidget);
@@ -1092,7 +1313,15 @@ void main() {
                         isProcessing: false,
                         isSpeaking: false,
                         recordingSeconds: 12,
-                        waveformLevels: const [0.3, 0.7, 0.95, 0.5, 0.85, 0.4, 0.6],
+                        waveformLevels: const [
+                          0.3,
+                          0.7,
+                          0.95,
+                          0.5,
+                          0.85,
+                          0.4,
+                          0.6
+                        ],
                         partialTranscript:
                             'वरुणतीळ रोडवर पाणी पाईपलाईन फुटली आहे...',
                         strings: AppStrings.of(AppLanguage.en),
@@ -1119,7 +1348,7 @@ void main() {
   );
 
   testWidgets(
-    'Floating BottomNav stays aligned across 320px-430px widths and renders active recording rings',
+    'Floating HealthOS Dock stays aligned across 320px-430px widths and toggles AI orb State A/B',
     (tester) async {
       final prefs = await SharedPreferences.getInstance();
       final sseController = StreamController<List<int>>();
@@ -1174,40 +1403,27 @@ void main() {
         );
 
         await tester.pumpAndSettle();
-        expect(find.text('Dashboard'), findsOneWidget);
-        expect(find.text('Speak'), findsOneWidget);
-        expect(find.text('Profile'), findsOneWidget);
+        // 4 icon-only tabs in pill + detached AI orb, zero text labels under nav icons
+        expect(find.byIcon(LucideIcons.activity), findsOneWidget);
+        expect(find.byIcon(LucideIcons.clipboardList), findsOneWidget);
+        expect(find.byIcon(LucideIcons.messageCircle), findsOneWidget);
+        expect(find.byIcon(LucideIcons.user), findsOneWidget);
+        expect(find.byKey(const ValueKey('dock_orb_open')), findsOneWidget);
 
-        // Center Speak button stays visually highlighted in bold primary blue even on Dashboard tab
-        final speakTextOnDash = tester.widget<Text>(find.text('Speak'));
-        expect(speakTextOnDash.style?.color, const Color(0xFF1769E8));
-
-        // Raised circular Speak orb stays cleanly within 72-82px diameter
-        final micContainer = tester.renderObject<RenderBox>(
-          find.ancestor(
-            of: find.byIcon(LucideIcons.mic).last,
-            matching: find.byType(Semantics),
-          ).first,
-        );
-        expect(micContainer.size.width, inInclusiveRange(72.0, 82.0));
-        expect(micContainer.size.height, inInclusiveRange(72.0, 82.0));
-
-        // Horizontally aligned label baselines for Dashboard, Speak, Profile
-        final dashY = tester.getBottomLeft(find.text('Dashboard')).dy;
-        final speakY = tester.getBottomLeft(find.text('Speak')).dy;
-        final profileY = tester.getBottomLeft(find.text('Profile')).dy;
-        expect((dashY - speakY).abs(), lessThanOrEqualTo(1.5));
-        expect((profileY - speakY).abs(), lessThanOrEqualTo(1.5));
-
-        await tester.tap(find.text('Profile'));
-        await tester.pumpAndSettle();
-        final speakTextOnProfile = tester.widget<Text>(find.text('Speak'));
-        expect(speakTextOnProfile.style?.color, const Color(0xFF1769E8));
+        final t0Y = tester.getCenter(find.byIcon(LucideIcons.activity)).dy;
+        final t1Y = tester.getCenter(find.byIcon(LucideIcons.clipboardList)).dy;
+        final t2Y = tester.getCenter(find.byIcon(LucideIcons.messageCircle)).dy;
+        final t3Y = tester.getCenter(find.byIcon(LucideIcons.user)).dy;
+        final orbY = tester.getCenter(find.byKey(const ValueKey('dock_orb_open'))).dy;
+        expect((t0Y - t1Y).abs(), lessThanOrEqualTo(1.5));
+        expect((t1Y - t2Y).abs(), lessThanOrEqualTo(1.5));
+        expect((t2Y - t3Y).abs(), lessThanOrEqualTo(1.5));
+        expect((t3Y - orbY).abs(), lessThanOrEqualTo(1.5));
 
         expect(tester.takeException(), isNull);
       }
 
-      // Active recording state captures animated cyan waveform rings on 390px Dashboard
+      // Open state of detached AI button (State B dark chevron-down + 3D AI Companion visible)
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1225,6 +1441,7 @@ void main() {
                   sessionId: 'SES-NAV-REC',
                   isRecording: true,
                   recordingSeconds: 8,
+                  is3dAgentVisible: true,
                 ),
               ),
             ),
@@ -1247,6 +1464,7 @@ void main() {
       );
 
       await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('dock_orb_close')), findsOneWidget);
       await _capturePng(tester, '14b_floating_nav_recording');
       expect(tester.takeException(), isNull);
     },

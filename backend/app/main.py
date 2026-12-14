@@ -16,11 +16,12 @@ if str(_BACKEND_DIR) not in sys.path:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import assets, auth, chat, grievances, intelligence, media, operations, translate
+from app.api import assets, assets_3d, auth, chat, grievances, intelligence, media, operations, translate, tts
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, mongo_status
 from app.core.llm import get_llm_client
 from app.core.tracing import langfuse_health
+from app.core.tts import schedule_tts_prewarm, tts_health
 from app.db.models import CategoryMaster, Incident, Ticket
 from app.services.vector import get_vector_store
 
@@ -29,8 +30,9 @@ logger = logging.getLogger("voice2fix.main")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize SQLite WAL schema cleanly without inserting hardcoded or demo records."""
+    """Initialize SQLite WAL schema cleanly and prewarm OmniVoice in background."""
     init_db()
+    schedule_tts_prewarm()
     yield
 
 
@@ -57,7 +59,10 @@ def create_app() -> FastAPI:
             "http://127.0.0.1:8000",
             "http://localhost:8000",
         ],
-        allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+        allow_origin_regex=(
+            r"https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+            r"192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?"
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -66,12 +71,15 @@ def create_app() -> FastAPI:
     for r in (
         auth.router,
         assets.router,
+        translate.public_router,
         translate.router,
         media.router,
         chat.router,
         grievances.router,
         intelligence.router,
         operations.router,
+        tts.router,
+        assets_3d.router,
     ):
         application.include_router(r)
 
@@ -89,6 +97,11 @@ def create_app() -> FastAPI:
         finally:
             db.close()
 
+        provenance_file = settings.datasets_dir / "README_dataset_notes.txt"
+        provenance_text = provenance_file.read_text(encoding="utf-8-sig").lower() if provenance_file.is_file() else ""
+        is_synthetic_dataset = "all records in these files are synthetic" in provenance_text
+        provenance_verified = any(line.strip() == "source_verified=true" for line in provenance_text.splitlines())
+
         return {
             "status": "ok",
             "app": settings.app_name,
@@ -98,7 +111,14 @@ def create_app() -> FastAPI:
             "vector_store": get_vector_store().status(),
             "langfuse": langfuse_health(verify_live=False),
             "llm": get_llm_client().health(),
+            "tts": tts_health(),
             "counts": counts,
+            "data_provenance": {
+                "status": "synthetic_evaluation_data" if is_synthetic_dataset else "operator_source_unverified",
+                "is_synthetic": is_synthetic_dataset,
+                "provenance_documented": bool(provenance_text.strip()),
+                "provenance_verified": provenance_verified and not is_synthetic_dataset,
+            },
         }
 
     return application
@@ -111,5 +131,5 @@ if __name__ == "__main__":
     import uvicorn
 
     host = os.environ.get("HOST", "0.0.0.0")
-    port = int(os.environ.get("PORT", "8001"))
+    port = int(os.environ.get("PORT", "8000"))
     uvicorn.run(app, host=host, port=port)

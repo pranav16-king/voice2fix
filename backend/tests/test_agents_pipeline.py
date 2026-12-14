@@ -247,15 +247,25 @@ def test_translation_frontend_target_lang_and_live_seed_cluster_predictive(
     env_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def _offline_tr(*_args: Any, **_kwargs: Any) -> str:
-        from deep_translator.exceptions import TooManyRequests
+    def _mock_google_chunked(_self: Any, text: str) -> str:
+        mapping = {
+            "Submit Grievance": "तक्रार नोंदवा",
+            "Water Supply": "पाणीपुरवठा",
+            "Pipeline leakage": "पाइपलाइन गळती",
+        }
+        lines = []
+        for line in text.splitlines():
+            for idx in range(10):
+                marker = f"__TXT{idx}__"
+                if line.startswith(marker):
+                    orig = line[len(marker):]
+                    lines.append(f"{marker}{mapping.get(orig, orig)}")
+                    break
+        return "\n".join(lines) if lines else mapping.get(text, text)
 
-        raise TooManyRequests()
+    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate", _mock_google_chunked)
 
-    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate", _offline_tr)
-    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate_batch", _offline_tr)
-
-    # Test frontend TranslatorProvider payload shape (`target_lang`, `source_lang`)
+    # Test frontend TranslatorProvider payload shape (`target_lang`, `source_lang`) via chunked translator
     tr = env_client.post(
         "/api/translate",
         json={"texts": ["Submit Grievance", "Water Supply", "Pipeline leakage"], "target_lang": "mr", "source_lang": "auto"},
@@ -263,6 +273,7 @@ def test_translation_frontend_target_lang_and_live_seed_cluster_predictive(
     assert tr.status_code == 200
     assert tr.json()["target"] == "mr"
     assert tr.json()["translations"] == ["तक्रार नोंदवा", "पाणीपुरवठा", "पाइपलाइन गळती"]
+    assert tr.json()["translated"] == ["तक्रार नोंदवा", "पाणीपुरवठा", "पाइपलाइन गळती"]
 
     # Run startup live_seed directly on seeded DB
     db = get_session_factory()()
@@ -323,3 +334,46 @@ def test_translation_frontend_target_lang_and_live_seed_cluster_predictive(
     insights = env_client.get("/api/insights/bottlenecks", headers=admin_hdrs).json()
     assert len(insights["insights"]) >= 1
     assert insights["insights"][0]["verified"] is False
+
+    # Smart Intent Routing (Query vs Grievance), Manual Draft Creation, and 3D Robot Viewer Assets
+    cit_hdrs = _auth_headers(env_client, "priya@example.com", "Citizen@1234")
+    before_drafts = len(env_client.get("/api/drafts", headers=cit_hdrs).json()["drafts"])
+
+    q_res = env_client.post(
+        "/api/chat/message",
+        headers=cit_hdrs,
+        json={"text": "What is the status of my complaints?", "language": "en", "intent": "query"},
+    )
+    assert q_res.status_code == 200
+    q_data = q_res.json()
+    assert q_data["intent"] == "query"
+    assert q_data["draft"] is None
+    assert len(q_data["agent_steps"]) >= 2
+    assert q_data["bot_message"]
+    assert len(env_client.get("/api/drafts", headers=cit_hdrs).json()["drafts"]) == before_drafts
+
+    m_res = env_client.post(
+        "/api/drafts/manual",
+        headers=cit_hdrs,
+        json={
+            "category": "Roads and Footpaths",
+            "location": "Station Road Near Clock Tower",
+            "ward": "Ward 2",
+            "urgency": "HIGH",
+            "description": "Deep crater on station road causing traffic jams.",
+            "language": "en",
+        },
+    )
+    assert m_res.status_code == 201
+    m_data = m_res.json()
+    assert m_data["intent"] == "grievance"
+    assert m_data["draft"]["status"] == "DRAFT_READY"
+    assert m_data["draft"]["location"] == "Station Road Near Clock Tower"
+    assert len(m_data["agent_steps"]) >= 3
+
+    viewer_res = env_client.get("/api/assets/3d/robot-viewer?theme=dark&state=listening")
+    assert viewer_res.status_code == 200
+    assert "GLTFLoader" in viewer_res.text
+    glb_res = env_client.get("/api/assets/3d/robot.glb")
+    assert glb_res.status_code == 200
+    assert len(glb_res.content) > 1_000_000

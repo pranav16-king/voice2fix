@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:swag_citizen_mobile/core/config/api_config.dart';
@@ -18,6 +19,7 @@ import 'package:swag_citizen_mobile/core/network/api_client.dart';
 import 'package:swag_citizen_mobile/core/notifications/notification_service.dart';
 import 'package:swag_citizen_mobile/core/storage/session_storage.dart';
 import 'package:swag_citizen_mobile/core/theme/app_theme.dart';
+import 'package:swag_citizen_mobile/core/theme/app_tokens.dart';
 import 'package:swag_citizen_mobile/features/auth/auth_provider.dart';
 import 'package:swag_citizen_mobile/features/chat/chat_models.dart';
 import 'package:swag_citizen_mobile/features/chat/chat_provider.dart';
@@ -66,6 +68,7 @@ AuthState _authenticatedCitizenState() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
+  AppMotion.enableContinuousAnimations = false;
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -76,7 +79,7 @@ void main() {
 
   group('Phase 2 Mobile Shell & Tab Navigation', () {
     testWidgets(
-      'MainShellScreen opens on centre Voice Chat tab by default & switches lazily',
+      'MainShellScreen opens on Overview Score tab by default & switches 4 tabs lazily',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -171,30 +174,39 @@ void main() {
 
         await tester.pumpAndSettle();
 
-        // Voice Report is active by default (index 1)
-        expect(find.text('AI Civic Intake Assistant'), findsOneWidget);
-        expect(find.text('Dashboard'), findsOneWidget);
-        expect(find.text('Speak'), findsOneWidget);
-        expect(find.text('Profile'), findsOneWidget);
-
-        // Tap Dashboard tab -> renders 3 stat cards, blue/orange hero cards, Discover & Learn, Recent Complaints
-        await tester.tap(find.text('Dashboard'));
-        await tester.pumpAndSettle();
+        // Tab 0 (HealthOS Score Overview) is active by default + 4 icon tabs + detached AI orb
         expect(find.text('Reports Filed'), findsOneWidget);
         expect(find.text('Under Review'), findsOneWidget);
-        expect(find.text('File New Report'), findsOneWidget);
-        expect(find.text('Track Existing Reports'), findsOneWidget);
+        expect(find.text('File New Report'), findsWidgets);
+        expect(find.text('Recent Complaints'), findsOneWidget);
+        expect(find.byIcon(LucideIcons.activity), findsOneWidget);
+        expect(find.byIcon(LucideIcons.clipboardList), findsOneWidget);
+        expect(find.byIcon(LucideIcons.messageCircle), findsOneWidget);
+        expect(find.byIcon(LucideIcons.user), findsOneWidget);
+        expect(find.byKey(const ValueKey('dock_orb_open')), findsOneWidget);
+
+        // Tap Reports & Plan tab (index 1, Lavender) -> renders Discover & Learn step roadmap + grievance list
+        await tester.tap(find.byIcon(LucideIcons.clipboardList));
+        await tester.pumpAndSettle();
         expect(find.text('Discover & Learn'), findsOneWidget);
         expect(find.text('Draft Reports'), findsOneWidget);
         expect(find.text('Information Reporting'), findsOneWidget);
         expect(find.text('Grievance Guidelines'), findsOneWidget);
-        expect(find.text('Recent Complaints'), findsOneWidget);
-        expect(find.text('View All'), findsWidgets);
+        await tester.scrollUntilVisible(
+          find.text('GRV-20261205-0001'),
+          220,
+          scrollable: find.byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.text('GRV-20261205-0001'), findsOneWidget);
-        expect(find.textContaining('2 Dec 2026'), findsOneWidget);
+        expect(find.textContaining('Dec 2'), findsOneWidget);
 
-        // Tap 'File New Report' -> returns back to Voice Report tab
-        await tester.tap(find.text('File New Report'));
+        // Tap 'File New Report' -> opens Voice Chat tab (index 2, Green)
+        await tester.ensureVisible(find.text('File New Report').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('File New Report').last);
         await tester.pumpAndSettle();
         expect(find.text('AI Civic Intake Assistant'), findsOneWidget);
       },
@@ -336,15 +348,46 @@ void main() {
   });
 
   group('Phase 2 Profile Security & Dynamic Translation Switch', () {
-    testWidgets('ProfileScreen exposes Change Email, Reset Password & Language switch',
+    testWidgets(
+        'ProfileScreen exposes Change Email, Reset Password & Language switch',
         (tester) async {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final prefs = await SharedPreferences.getInstance();
-      final mockApi = _MockApiClient();
+        final prefs = await SharedPreferences.getInstance();
+        final mockApi = _MockApiClient();
+        when(
+          () => mockApi.post<dynamic>(
+            '/translate',
+            data: any(named: 'data'),
+            options: any(named: 'options'),
+          ),
+        ).thenAnswer((invocation) async {
+          final body = invocation.namedArguments[#data] as Map<String, dynamic>;
+          final texts = (body['texts'] as List<dynamic>).cast<String>();
+          final target = body['lang']?.toString() ?? 'en';
+          final translated = texts
+              .map((s) => (s == 'Profile' && target == 'mr') ? 'प्रोफाइल' : s)
+              .toList();
+          return Response<dynamic>(
+            requestOptions: RequestOptions(path: '/translate'),
+            statusCode: 200,
+            data: <String, dynamic>{'translated': translated},
+          );
+        });
+        when(
+          () => mockApi.post<dynamic>(
+            '/set-language',
+            data: any(named: 'data'),
+            options: any(named: 'options'),
+          ),
+        ).thenAnswer((_) async => Response<dynamic>(
+              requestOptions: RequestOptions(path: '/set-language'),
+              statusCode: 200,
+              data: <String, dynamic>{'lang': 'mr'},
+            ));
 
       await tester.pumpWidget(
         ProviderScope(
@@ -386,6 +429,7 @@ void main() {
       await tester.ensureVisible(find.text('मराठी'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('मराठी'));
+      await tester.pump();
       await tester.pumpAndSettle();
       expect(find.text('प्रोफाइल'), findsOneWidget);
     });
@@ -453,7 +497,8 @@ void main() {
                   'model': 'policy-guard-v1',
                   'confidence': 0.94,
                   'rule_applied': 'R-05',
-                  'reasoning': 'Confidence above threshold; auto-routed to PWD.',
+                  'reasoning':
+                      'Confidence above threshold; auto-routed to PWD.',
                 },
                 <String, dynamic>{
                   'event_id': 'EVT-2',
@@ -649,7 +694,7 @@ void main() {
           isTrue,
         );
 
-        await tester.tap(find.text('Profile'));
+        await tester.tap(find.byIcon(LucideIcons.user));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Updates'));
         await tester.pumpAndSettle();

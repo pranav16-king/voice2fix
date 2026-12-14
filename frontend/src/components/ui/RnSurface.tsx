@@ -17,16 +17,16 @@ import {
  * RNW components adapt seamlessly across all 4 Light/Dark themes.
  */
 export const rnCssTokens = {
-  bg: 'var(--bg)',
-  surface: 'var(--surface)',
-  surfaceAlt: 'var(--surface-alt)',
-  border: 'var(--border)',
-  text: 'var(--text)',
-  textMuted: 'var(--text-muted)',
-  primary: 'var(--primary)',
-  primarySoft: 'var(--primary-soft)',
-  primaryText: 'var(--primary-text)',
-  onPrimary: 'var(--on-primary)',
+  bg: 'rgb(var(--bg))',
+  surface: 'rgb(var(--surface))',
+  surfaceAlt: 'rgb(var(--raised))',
+  border: 'rgb(var(--border))',
+  text: 'rgb(var(--text))',
+  textMuted: 'rgb(var(--muted))',
+  primary: 'rgb(var(--accent))',
+  primarySoft: 'rgb(var(--raised))',
+  primaryText: 'rgb(var(--text))',
+  onPrimary: 'rgb(var(--on-accent))',
   fontSans: 'var(--font-sans)',
 } as const;
 

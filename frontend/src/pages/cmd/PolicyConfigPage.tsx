@@ -25,6 +25,7 @@ import { ErrorBanner, PageHeader } from '../../components/cmd/CommandPrimitives'
 import {
   Button,
   Card,
+  DecisionBadge,
   Input,
   Select,
   SkeletonCard,
@@ -145,7 +146,7 @@ export const PolicyConfigPage: React.FC = () => {
         actions={
           <>
             {formState ? (
-              <StatusChip label={`v${formState.version}`} tone="primary" />
+              <StatusChip label={`v${formState.version}`} tone="neutral" />
             ) : null}
             <Button
               variant="secondary"
@@ -168,14 +169,7 @@ export const PolicyConfigPage: React.FC = () => {
       ) : null}
 
       {!isAdmin ? (
-        <div
-          className="rounded-[12px] p-3.5 flex items-center gap-2.5 text-[13px]"
-          style={{
-            backgroundColor: 'var(--warning-bg)',
-            border: '1px solid var(--warning)',
-            color: 'var(--warning)',
-          }}
-        >
+        <div className="rounded-[12px] p-3.5 flex items-center gap-2.5 text-[13px] bg-ask-bg border border-ask/35 text-ask">
           <Lock className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
           <span>
             Viewing policy thresholds in read-only mode. Admin role is required to commit policy changes.
@@ -192,13 +186,13 @@ export const PolicyConfigPage: React.FC = () => {
             <form onSubmit={handleSave} className="flex flex-col gap-5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-                  <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                  <SlidersHorizontal className="w-4 h-4 text-ink" strokeWidth={1.75} />
+                  <h2 className="text-[15px] font-semibold text-ink">
                     {trThresholdsTitle}
                   </h2>
                 </div>
                 {formState.updated_at ? (
-                  <span className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="font-mono-code text-[11px] text-muted">
                     Updated: {formatIstTimestamp(formState.updated_at)}
                   </span>
                 ) : null}
@@ -206,25 +200,26 @@ export const PolicyConfigPage: React.FC = () => {
 
               {/* Kill Switch */}
               <div
-                className="rounded-[12px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                style={{
-                  backgroundColor: formState.auto_resolve_enabled ? 'var(--surface-alt)' : 'var(--danger-bg)',
-                  border: `1px solid ${formState.auto_resolve_enabled ? 'var(--border)' : 'var(--danger)'}`,
-                }}
+                className={`rounded-[12px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+                  formState.auto_resolve_enabled
+                    ? 'bg-raised border-line'
+                    : 'bg-surface border-block/35 border-l-4 border-l-block'
+                }`}
               >
                 <div className="flex items-start gap-3">
                   <Power
-                    className="w-5 h-5 shrink-0 mt-0.5"
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      formState.auto_resolve_enabled ? 'text-allow' : 'text-block'
+                    }`}
                     strokeWidth={1.75}
-                    style={{ color: formState.auto_resolve_enabled ? 'var(--success)' : 'var(--danger)' }}
                   />
                   <div>
-                  <div className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
-                    <Tr text="Auto-Resolve Kill Switch" /> ({formState.auto_resolve_enabled ? <Tr text="ENABLED" /> : <Tr text="DISABLED" />})
-                  </div>
-                  <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    <Tr text="When disabled, non-sensitive cases skip AUTO_RESOLVE and fall back to AUTO_ROUTE or HUMAN_REVIEW." />
-                  </p>
+                    <div className="text-[14px] font-semibold text-ink">
+                      <Tr text="Auto-Resolve Kill Switch" /> ({formState.auto_resolve_enabled ? <Tr text="ENABLED" /> : <Tr text="DISABLED" />})
+                    </div>
+                    <p className="text-[12px] mt-0.5 text-muted">
+                      <Tr text="When disabled, non-sensitive cases skip AUTO_RESOLVE and fall back to AUTO_ROUTE or HUMAN_REVIEW." />
+                    </p>
                   </div>
                 </div>
                 <Button
@@ -360,8 +355,8 @@ export const PolicyConfigPage: React.FC = () => {
             <Card>
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--danger)' }} />
-                  <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                  <ShieldCheck className="w-4 h-4 text-block" strokeWidth={1.75} />
+                  <h2 className="text-[15px] font-semibold text-ink">
                     {trHardRulesTitle}
                   </h2>
                 </div>
@@ -376,24 +371,20 @@ export const PolicyConfigPage: React.FC = () => {
                 {HARD_SAFETY_RULES.map((rule) => (
                   <li
                     key={rule.code}
-                    className="rounded-[12px] p-3 flex flex-col gap-1"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    className="rounded-[12px] p-3 flex flex-col gap-1 bg-raised border border-line"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span
-                          className="font-mono-code text-[11px] font-bold px-1.5 py-0.5 rounded-[6px]"
-                          style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
-                        >
+                        <span className="font-mono-code text-[11px] font-bold px-1.5 py-0.5 rounded-[6px] bg-block-bg text-block border border-block/25">
                           {rule.code}
                         </span>
-                        <span className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <span className="text-[13px] font-semibold text-ink">
                           <Tr text={rule.name} />
                         </span>
                       </div>
-                      <Lock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                      <Lock className="w-3.5 h-3.5 shrink-0 text-muted" strokeWidth={1.75} aria-hidden="true" />
                     </div>
-                    <p className="text-[12px] leading-5" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[12px] leading-5 text-muted">
                       <Tr text={rule.invariant} />
                     </p>
                   </li>
@@ -404,7 +395,7 @@ export const PolicyConfigPage: React.FC = () => {
             {/* Live Policy Simulator */}
             <Card>
               <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                <h2 className="text-[15px] font-semibold text-ink">
                   {trSimTitle}
                 </h2>
                 <UnverifiedAiBadge />
@@ -445,20 +436,17 @@ export const PolicyConfigPage: React.FC = () => {
               </form>
 
               {simResult ? (
-                <div
-                  className="mt-4 rounded-[12px] p-3.5 flex flex-col gap-2"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                >
+                <div className="mt-4 rounded-[12px] p-3.5 flex flex-col gap-2 bg-raised border border-line">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono-code text-[12px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                    <span className="font-mono-code text-[12px] font-semibold text-ink">
                       {simResult.rule_applied}
                     </span>
-                    <StatusChip label={simResult.decision} tone="primary" />
+                    <DecisionBadge decision={simResult.decision} label={simResult.decision} />
                   </div>
-                  <p className="text-[13px] leading-5" style={{ color: 'var(--text)' }}>
+                  <p className="text-[13px] leading-5 text-ink">
                     {simResult.reasoning}
                   </p>
-                  <div className="font-mono-code text-[12px] tabular-nums flex items-center justify-between pt-2 hairline-t" style={{ color: 'var(--text-muted)' }}>
+                  <div className="font-mono-code text-[12px] tabular-nums flex items-center justify-between pt-2 border-t border-line text-muted">
                     <span>Conf: {formatConfidence(simResult.confidence.final)}</span>
                     <span>
                       Sensitive: {String(simResult.sensitive)} · Identity-Hiding: {String(simResult.identity_hiding)}

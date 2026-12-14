@@ -9,13 +9,13 @@ import { apiClient } from '../api/client';
 import App from '../App';
 
 const ThemeHarness: React.FC = () => {
-  const { theme, setTheme, mode, setMode, resolvedMode } = useTheme();
+  const { theme, setTheme, resolvedMode } = useTheme();
   return (
     <div>
       <span data-testid="theme-val">{theme}</span>
-      <span data-testid="mode-val">{`${mode}:${resolvedMode}`}</span>
-      <button onClick={() => setTheme('ocean')}>Ocean</button>
-      <button onClick={() => setMode('dark')}>Dark</button>
+      <span data-testid="mode-val">{resolvedMode}</span>
+      <button onClick={() => setTheme('grey')}>Grey</button>
+      <button onClick={() => setTheme('black')}>Black</button>
     </div>
   );
 };
@@ -44,23 +44,21 @@ describe('Voice2Fix Web Core Phase 1', () => {
     vi.restoreAllMocks();
   });
 
-  it('applies data-theme and data-mode to documentElement across 4 themes and light/dark', () => {
+  it('applies the selected neutral theme to documentElement', () => {
     render(
       <ThemeProvider>
         <ThemeHarness />
       </ThemeProvider>,
     );
 
-    expect(document.documentElement.dataset.theme).toBe('violet');
-    expect(document.documentElement.dataset.mode).toBe('light');
+    expect(document.documentElement.dataset.theme).toBe('light');
 
-    fireEvent.click(screen.getByText('Ocean'));
-    fireEvent.click(screen.getByText('Dark'));
+    fireEvent.click(screen.getByText('Grey'));
+    fireEvent.click(screen.getByText('Black'));
 
-    expect(document.documentElement.dataset.theme).toBe('ocean');
-    expect(document.documentElement.dataset.mode).toBe('dark');
-    expect(window.localStorage.getItem('v2f_theme')).toBe('ocean');
-    expect(window.localStorage.getItem('v2f_mode')).toBe('dark');
+    expect(document.documentElement.dataset.theme).toBe('black');
+    expect(document.documentElement.dataset.mode).toBeUndefined();
+    expect(window.localStorage.getItem('ag-theme')).toBe('black');
   });
 
   it('renders React Native Web primitives cleanly', () => {
@@ -74,9 +72,17 @@ describe('Voice2Fix Web Core Phase 1', () => {
     expect(screen.getByText('Department operations')).toBeInTheDocument();
   });
 
-  it('translates static strings synchronously and batches dynamic strings via /api/translate', async () => {
-    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
-      data: { translations: ['प्रभाग ५ बाजारपेठेजवळ पाइपलाइन गळती'] },
+  it('translates UI and dynamic strings dynamically via chunked /api/translate without static tables', async () => {
+    const postSpy = vi.spyOn(apiClient, 'post').mockImplementation(async (url) => {
+      if (url === '/translate') {
+        return {
+          data: {
+            translated: ['पुनरावलोकन रांग', 'प्रभाग ५ बाजारपेठेजवळ पाइपलाइन गळती'],
+            translations: ['पुनरावलोकन रांग', 'प्रभाग ५ बाजारपेठेजवळ पाइपलाइन गळती'],
+          },
+        };
+      }
+      return { data: {} };
     });
 
     render(
@@ -89,18 +95,18 @@ describe('Voice2Fix Web Core Phase 1', () => {
 
     fireEvent.click(screen.getByText('Switch MR'));
 
-    expect(screen.getByTestId('static-tr').textContent).toBe('पुनरावलोकन रांग');
     await waitFor(() => {
+      expect(screen.getByTestId('static-tr').textContent).toBe('पुनरावलोकन रांग');
       expect(screen.getByTestId('dynamic-tr').textContent).toBe(
         'प्रभाग ५ बाजारपेठेजवळ पाइपलाइन गळती',
       );
     });
-    expect(postSpy).toHaveBeenCalledTimes(1);
     expect(postSpy).toHaveBeenCalledWith(
       '/translate',
       expect.objectContaining({
+        lang: 'mr',
         target_lang: 'mr',
-        texts: ['Pipeline leak near Ward 5 market'],
+        texts: ['Review Queue', 'Pipeline leak near Ward 5 market'],
       }),
     );
   });

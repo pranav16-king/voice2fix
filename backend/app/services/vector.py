@@ -75,6 +75,7 @@ class VectorStore:
         self.dim = self.settings.embed_dim
         self.mode = "uninitialized"
         self._client: QdrantClient | None = None
+        self.active_local_path = self.settings.qdrant_local_path
         self._st_model: Any = None
 
     def _can_resolve_cloud(self, url: str) -> bool:
@@ -115,7 +116,23 @@ class VectorStore:
 
         local_path = self.settings.qdrant_local_path
         local_path.mkdir(parents=True, exist_ok=True)
-        self._client = QdrantClient(path=str(local_path))
+        try:
+            self._client = QdrantClient(path=str(local_path))
+            self.active_local_path = local_path
+        except Exception as exc:
+            if "id_tracker" not in str(exc) and "Extra inputs are not permitted" not in str(exc):
+                raise
+            # Preserve the old persistent store; newer qdrant-client versions may
+            # reject its local metadata schema. Continue in a versioned sibling store.
+            compatible_path = local_path.with_name(f"{local_path.name}_qdrant_v2")
+            compatible_path.mkdir(parents=True, exist_ok=True)
+            logger.warning(
+                "Existing local Qdrant metadata at %s is incompatible; leaving it intact and opening %s.",
+                local_path,
+                compatible_path,
+            )
+            self._client = QdrantClient(path=str(compatible_path))
+            self.active_local_path = compatible_path
         self.mode = "local"
         return self._client
 
@@ -272,7 +289,7 @@ class VectorStore:
             "points_count": points,
             "embed_provider": self.settings.embed_provider,
             "embed_dim": self.dim,
-            "local_path": str(self.settings.qdrant_local_path),
+            "local_path": str(self.active_local_path),
         }
 
 

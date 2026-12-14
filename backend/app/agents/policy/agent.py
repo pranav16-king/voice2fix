@@ -155,7 +155,7 @@ def evaluate_policy(
     rag_evidence: dict[str, Any] | None = None,
     *,
     is_possibly_sensitive: bool = False,
-    intake_confidence: float = 0.85,
+    intake_confidence: float = 0.0,
     config_override: dict[str, Any] | None = None,
     persist: bool = True,
     trace_id: str | None = None,
@@ -299,7 +299,7 @@ def evaluate_policy(
                     fallback_model_name="policy-rule-engine-v1",
                 )
                 fits = bool(cross_res.get("fits", True))
-                check_conf = _clamp(float(cross_res.get("confidence", 0.85)), 0.0, 1.0)
+                check_conf = _clamp(float(cross_res.get("confidence", 0.0)), 0.0, 1.0)
                 final_conf = round(_clamp(min(intake_confidence, check_conf) * rag_confidence_scale, 0.0, 1.0), 4)
 
                 if not fits or final_conf < human_floor:

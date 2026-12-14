@@ -268,18 +268,18 @@ export const DepartmentsAssetsPage: React.FC = () => {
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(id)}
-              style={{
-                backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface)',
-                color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-              }}
-              className="h-9 px-3.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer"
+              className={`h-9 px-3.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                active
+                  ? 'bg-accent text-on-accent border-accent'
+                  : 'bg-surface text-muted border-line hover:bg-raised hover:text-ink'
+              }`}
             >
               <Icon className="w-4 h-4" strokeWidth={1.75} />
               <span>{label}</span>
               <span
-                className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] tabular-nums"
-                style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text)' }}
+                className={`font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] tabular-nums ${
+                  active ? 'bg-surface/20 text-on-accent' : 'bg-raised text-ink'
+                }`}
               >
                 {count}
               </span>
@@ -291,11 +291,11 @@ export const DepartmentsAssetsPage: React.FC = () => {
       {/* 1. Department Directory */}
       {activeTab === 'departments' && (
         <Card padding="none" className="overflow-hidden">
-          <div className="px-4 py-3 hairline-b flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+          <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[15px] font-semibold text-ink">
               {trTabDepts}
             </h2>
-            <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <span className="font-mono-code text-[12px] tabular-nums text-muted">
               {departments.length}
             </span>
           </div>
@@ -315,11 +315,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr
-                    style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                    className="h-11 hairline-b text-[12px] font-semibold"
-                  >
+                <thead className="sticky top-0 z-10 bg-raised">
+                  <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                     <th className="px-4">ID</th>
                     <th className="px-4"><Tr text="Department & Scope" /></th>
                     <th className="px-4"><Tr text="Jurisdiction" /></th>
@@ -327,33 +324,33 @@ export const DepartmentsAssetsPage: React.FC = () => {
                     <th className="px-4"><Tr text="Actions" /></th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border)]">
+                <tbody className="divide-y divide-line">
                   {departments.map((d) => (
-                    <tr key={d.department_id} className="hover:bg-[var(--surface-alt)]">
-                      <td className="px-4 py-3 font-mono-code text-[12px] font-semibold whitespace-nowrap" style={{ color: 'var(--primary-text)' }}>
+                    <tr key={d.department_id} className="hover:bg-raised transition-colors">
+                      <td className="px-4 py-3 font-mono-code text-[12px] font-semibold whitespace-nowrap text-ink">
                         {d.department_id}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <div className="text-[13px] font-semibold text-ink">
                           {d.department_name}
                         </div>
-                        <div className="text-[12px] line-clamp-2 max-w-[320px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[12px] line-clamp-2 max-w-[320px] text-muted">
                           {d.service_scope}
                         </div>
                       </td>
                       <td className="px-4 py-3 max-w-[240px]">
-                        <div className="text-[12px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <div className="text-[12px] font-semibold text-ink">
                           {d.jurisdiction_type}
                         </div>
-                        <div className="text-[11px] line-clamp-2" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[11px] line-clamp-2 text-muted">
                           {d.jurisdiction_mapping}
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-mono-code text-[12px]" style={{ color: 'var(--text)' }}>
+                        <div className="font-mono-code text-[12px] text-ink">
                           {d.contact_email}
                         </div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[11px] text-muted">
                           {d.contact_channel}
                         </div>
                       </td>
@@ -382,22 +379,22 @@ export const DepartmentsAssetsPage: React.FC = () => {
       {/* 2. Category Master Viewer */}
       {activeTab === 'categories' && (
         <Card padding="none" className="overflow-hidden">
-          <div className="px-4 py-3 hairline-b flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trTabCats} (Read-only Source of Truth)
               </h2>
-              <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[12px] text-muted">
                 Sensitive and Identity-Hiding rules enforced deterministically by Policy Agent 2
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-2 text-[12px] font-semibold cursor-pointer px-2.5 h-8 rounded-[8px]" style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}>
+              <label className="inline-flex items-center gap-2 text-[12px] font-semibold cursor-pointer px-2.5 h-8 rounded-[8px] bg-raised border border-line text-ink hover:bg-surface">
                 <input
                   type="checkbox"
                   checked={onlySensitiveCats}
                   onChange={(e) => setOnlySensitiveCats(e.target.checked)}
-                  className="w-4 h-4 accent-[var(--primary)]"
+                  className="w-4 h-4 accent-accent"
                 />
                 <span>Sensitive / Identity-Hiding only</span>
               </label>
@@ -411,11 +408,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
 
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
-              <thead>
-                <tr
-                  style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                  className="h-11 hairline-b text-[12px] font-semibold"
-                >
+              <thead className="sticky top-0 z-10 bg-raised">
+                <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                   <th className="px-4">ID</th>
                   <th className="px-4">Category & Subcategory</th>
                   <th className="px-4">Department</th>
@@ -424,31 +418,29 @@ export const DepartmentsAssetsPage: React.FC = () => {
                   <th className="px-4">Auto-Resolve</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border)]">
+              <tbody className="divide-y divide-line">
                 {filteredCategories.map((cat) => {
                   const isRestricted = cat.sensitive || cat.identity_hiding;
                   return (
                     <tr
                       key={cat.category_id}
-                      style={{
-                        backgroundColor: isRestricted ? 'var(--danger-bg)' : 'transparent',
-                      }}
+                      className={isRestricted ? 'bg-block-bg/40 hover:bg-block-bg/60' : 'hover:bg-raised transition-colors'}
                     >
-                      <td className="px-4 py-3 font-mono-code text-[12px] font-semibold whitespace-nowrap" style={{ color: 'var(--primary-text)' }}>
+                      <td className="px-4 py-3 font-mono-code text-[12px] font-semibold whitespace-nowrap text-ink">
                         {cat.category_id}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <div className="text-[13px] font-semibold text-ink">
                           {cat.category}
                         </div>
-                        <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[12px] text-muted">
                           {cat.subcategory}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-[12px]" style={{ color: 'var(--text)' }}>
+                      <td className="px-4 py-3 text-[12px] text-ink">
                         {cat.responsible_department} ({cat.responsible_department_id})
                       </td>
-                      <td className="px-4 py-3 font-mono-code text-[12px] tabular-nums whitespace-nowrap">
+                      <td className="px-4 py-3 font-mono-code text-[12px] tabular-nums whitespace-nowrap text-ink">
                         {cat.sla_days}d
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
@@ -468,7 +460,7 @@ export const DepartmentsAssetsPage: React.FC = () => {
                             />
                           ) : null}
                           {!isRestricted ? (
-                            <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                            <span className="text-[12px] text-muted">
                               Standard
                             </span>
                           ) : null}
@@ -536,8 +528,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
           </Card>
 
           <Card padding="none" className="overflow-hidden">
-            <div className="px-4 py-3 hairline-b flex items-center justify-between gap-2 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-              <span className="font-semibold" style={{ color: 'var(--text)' }}>
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2 text-[12px] text-muted">
+              <span className="font-semibold text-ink">
                 Historical Archive Records ({historyRes?.total ?? 0})
               </span>
               <span className="font-mono-code">Engine: {historyRes?.mode ?? 'sqlite'}</span>
@@ -558,11 +550,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left">
-                  <thead>
-                    <tr
-                      style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                      className="h-11 hairline-b text-[12px] font-semibold"
-                    >
+                  <thead className="sticky top-0 z-10 bg-raised">
+                    <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                       <th className="px-4">Case ID</th>
                       <th className="px-4">Complaint & Resolution</th>
                       <th className="px-4">Taluka / Locality</th>
@@ -570,35 +559,35 @@ export const DepartmentsAssetsPage: React.FC = () => {
                       <th className="px-4">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
+                  <tbody className="divide-y divide-line">
                     {(historyRes?.results ?? []).map((h) => (
-                      <tr key={h.grievance_id}>
-                        <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[12px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                      <tr key={h.grievance_id} className="hover:bg-raised/60 transition-colors">
+                        <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[12px] font-semibold text-ink">
                           {h.grievance_id}
                           {h.similarity_score !== undefined ? (
-                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            <div className="text-[11px] text-muted">
                               Sim: {h.similarity_score.toFixed(2)}
                             </div>
                           ) : null}
                         </td>
                         <td className="px-4 py-3 max-w-[380px]">
-                          <div className="text-[12px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                          <div className="text-[12px] font-semibold text-muted">
                             {h.category} · {h.subcategory}
                           </div>
-                          <p className="text-[13px] line-clamp-2 mt-0.5" style={{ color: 'var(--text)' }}>
+                          <p className="text-[13px] line-clamp-2 mt-0.5 text-ink">
                             {h.complaint_text}
                           </p>
                           {h.resolution_text ? (
-                            <p className="text-[12px] line-clamp-1 mt-1" style={{ color: 'var(--text-muted)' }}>
+                            <p className="text-[12px] line-clamp-1 mt-1 text-muted">
                               Resolution: {h.resolution_text}
                             </p>
                           ) : null}
                         </td>
                         <td className="px-4 py-3 text-[12px] whitespace-nowrap">
-                          <div style={{ color: 'var(--text)' }}>{h.broad_location_taluka}</div>
-                          <div style={{ color: 'var(--text-muted)' }}>{h.broad_location_locality}</div>
+                          <div className="text-ink">{h.broad_location_taluka}</div>
+                          <div className="text-muted">{h.broad_location_locality}</div>
                         </td>
-                        <td className="px-4 py-3 font-mono-code text-[12px] tabular-nums whitespace-nowrap">
+                        <td className="px-4 py-3 font-mono-code text-[12px] tabular-nums whitespace-nowrap text-ink">
                           {h.resolution_days ?? '—'}d / {h.sla_days}d
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
@@ -612,8 +601,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
             )}
 
             {!historySearchCommitted && (historyRes?.total ?? 0) > 20 ? (
-              <div className="px-4 py-3 hairline-t flex items-center justify-between text-[12px]">
-                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <div className="px-4 py-3 border-t border-line flex items-center justify-between text-[12px]">
+                <span className="tabular-nums text-muted">
                   Offset {historyOffset} · 20 per page
                 </span>
                 <div className="flex items-center gap-2">
@@ -644,7 +633,7 @@ export const DepartmentsAssetsPage: React.FC = () => {
       {activeTab === 'manifests' && (
         <div className="flex flex-col gap-4">
           <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+            <div className="text-[13px] text-muted">
               <Tr text="Load official CSV datasets (departments, category master, historical archive, and Qdrant index) when starting from an empty schema." />
             </div>
             <Button
@@ -663,21 +652,18 @@ export const DepartmentsAssetsPage: React.FC = () => {
               {assets.assets.map((a) => (
                 <Card key={a.asset_name} className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[15px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <span className="text-[15px] font-semibold text-ink">
                       {a.asset_name}
                     </span>
-                    <StatusChip label={`${a.row_count} rows`} tone="primary" />
+                    <StatusChip label={`${a.row_count} rows`} tone="neutral" />
                   </div>
-                  <div className="font-mono-code text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="font-mono-code text-[12px] text-muted">
                     {a.filename} · v{a.master_version}
                   </div>
-                  <div
-                    className="rounded-[8px] p-2.5 font-mono-code text-[11px] break-all"
-                    style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                  >
+                  <div className="rounded-[8px] p-2.5 font-mono-code text-[11px] break-all bg-raised border border-line text-muted">
                     SHA-256: {a.sha256}
                   </div>
-                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-[11px] text-muted">
                     Loaded: {formatIstShort(a.loaded_at)}
                   </div>
                 </Card>
@@ -689,13 +675,10 @@ export const DepartmentsAssetsPage: React.FC = () => {
 
           {assets?.vector_store ? (
             <Card>
-              <h3 className="text-[15px] font-semibold mb-2" style={{ color: 'var(--text)' }}>
+              <h3 className="text-[15px] font-semibold mb-2 text-ink">
                 Qdrant Vector Index Status
               </h3>
-              <pre
-                className="rounded-[10px] p-3 text-[12px] font-mono-code overflow-x-auto"
-                style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-              >
+              <pre className="rounded-[10px] p-3 text-[12px] font-mono-code overflow-x-auto bg-raised border border-line text-muted">
                 {JSON.stringify({ live_counts: assets.live_counts, vector_store: assets.vector_store }, null, 2)}
               </pre>
             </Card>
@@ -762,16 +745,13 @@ export const DepartmentsAssetsPage: React.FC = () => {
               type="checkbox"
               checked={includeCategory}
               onChange={(e) => setIncludeCategory(e.target.checked)}
-              className="w-4 h-4 accent-[var(--primary)]"
+              className="w-4 h-4 accent-accent"
             />
-            <span style={{ color: 'var(--text)' }}>Also create default Category Master entry</span>
+            <span className="text-ink">Also create default Category Master entry</span>
           </label>
 
           {includeCategory ? (
-            <div
-              className="rounded-[12px] p-4 flex flex-col gap-3"
-              style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-            >
+            <div className="rounded-[12px] p-4 flex flex-col gap-3 bg-raised border border-line">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
                   label="Category"
@@ -809,21 +789,21 @@ export const DepartmentsAssetsPage: React.FC = () => {
                 </Select>
               </div>
               <div className="flex flex-wrap gap-4 pt-1">
-                <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer text-ink">
                   <input
                     type="checkbox"
                     checked={catSensitive}
                     onChange={(e) => setCatSensitive(e.target.checked)}
-                    className="w-4 h-4 accent-[var(--primary)]"
+                    className="w-4 h-4 accent-accent"
                   />
                   <span>Sensitive (Rule R-01)</span>
                 </label>
-                <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer text-ink">
                   <input
                     type="checkbox"
                     checked={catIdentityHiding}
                     onChange={(e) => setCatIdentityHiding(e.target.checked)}
-                    className="w-4 h-4 accent-[var(--primary)]"
+                    className="w-4 h-4 accent-accent"
                   />
                   <span>Identity-Hiding (Rule R-02)</span>
                 </label>

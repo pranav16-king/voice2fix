@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,7 +9,9 @@ import '../i18n/app_strings.dart';
 import '../i18n/locale_provider.dart';
 import '../theme/app_tokens.dart';
 
-/// Brand primary CTA button (48px height, 14px radius, brand gradient).
+enum HealthOsButtonTone { accent, dark }
+
+/// HealthOS primary pill button (52px height, 999px radius, 0.98 press scale).
 class PrimaryButton extends StatefulWidget {
   const PrimaryButton({
     super.key,
@@ -17,6 +21,7 @@ class PrimaryButton extends StatefulWidget {
     this.leadingIcon,
     this.trailingIcon,
     this.fullWidth = true,
+    this.tone = HealthOsButtonTone.accent,
   });
 
   final String label;
@@ -25,6 +30,7 @@ class PrimaryButton extends StatefulWidget {
   final IconData? leadingIcon;
   final IconData? trailingIcon;
   final bool fullWidth;
+  final HealthOsButtonTone tone;
 
   @override
   State<PrimaryButton> createState() => _PrimaryButtonState();
@@ -33,98 +39,91 @@ class PrimaryButton extends StatefulWidget {
 class _PrimaryButtonState extends State<PrimaryButton> {
   bool _pressed = false;
 
-  bool get _isEnabled => widget.onPressed != null && !widget.isLoading;
+  bool get _enabled => widget.onPressed != null && !widget.isLoading;
+
+  void _setPressed(bool value) {
+    if (!_enabled) return;
+    if (_pressed != value) {
+      setState(() => _pressed = value);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final disableAnim = MediaQuery.disableAnimationsOf(context);
-    final textStyle = context.appText.labelLarge;
+    final baseBg = widget.tone == HealthOsButtonTone.dark
+        ? colors.emphasis
+        : colors.accent;
+    final fg = widget.tone == HealthOsButtonTone.dark
+        ? HealthOsTokens.onDark
+        : colors.onPrimary;
+    final bg = _pressed
+        ? Color.lerp(baseBg, HealthOsTokens.ink900, 0.06)!
+        : baseBg;
 
-    final buttonContent = AnimatedScale(
-      scale: _pressed && _isEnabled && !disableAnim ? 0.97 : 1.0,
+    final content = AnimatedScale(
+      scale: _pressed ? 0.98 : 1.0,
       duration: AppMotion.press,
-      curve: Curves.easeInOut,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: _isEnabled ? colors.brandGradient : null,
-          color: _isEnabled ? null : colors.surfaceAlt,
-          borderRadius: BorderRadius.circular(AppRadius.button),
-        ),
+      curve: AppMotion.easeOut,
+      child: Opacity(
+        opacity: _enabled ? 1.0 : 0.4,
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: _isEnabled
+            onTap: _enabled
                 ? () {
                     HapticFeedback.lightImpact();
                     widget.onPressed?.call();
                   }
                 : null,
-            onHighlightChanged: (active) {
-              if (_pressed != active) {
-                setState(() => _pressed = active);
-              }
-            },
-            borderRadius: BorderRadius.circular(AppRadius.button),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: AppSpacing.s48),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.s20,
-                  vertical: AppSpacing.s12,
-                ),
-                child: Row(
-                  mainAxisSize:
-                      widget.fullWidth ? MainAxisSize.max : MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (widget.isLoading)
-                      SizedBox(
+            onTapDown: (_) => _setPressed(true),
+            onTapUp: (_) => _setPressed(false),
+            onTapCancel: () => _setPressed(false),
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            child: AnimatedContainer(
+              duration: AppMotion.fast,
+              curve: AppMotion.ease,
+              height: 52,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s20),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(AppRadius.full),
+              ),
+              child: Center(
+                child: widget.isLoading
+                    ? SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(
                           strokeWidth: 2.2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            colors.onPrimary,
-                          ),
+                          valueColor: AlwaysStoppedAnimation<Color>(fg),
                         ),
                       )
-                    else ...[
-                      if (widget.leadingIcon != null) ...[
-                        Icon(
-                          widget.leadingIcon,
-                          size: 18,
-                          color: _isEnabled
-                              ? colors.onPrimary
-                              : colors.textDisabled,
-                        ),
-                        const SizedBox(width: AppSpacing.s8),
-                      ],
-                      Flexible(
-                        child: Text(
-                          widget.label,
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
-                          style: textStyle?.copyWith(
-                            color: _isEnabled
-                                ? colors.onPrimary
-                                : colors.textDisabled,
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (widget.leadingIcon != null) ...[
+                            Icon(widget.leadingIcon, size: 18, color: fg),
+                            const SizedBox(width: AppSpacing.s8),
+                          ],
+                          Flexible(
+                            child: Text(
+                              widget.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.appText.labelLarge?.copyWith(
+                                color: fg,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                           ),
-                        ),
+                          if (widget.trailingIcon != null) ...[
+                            const SizedBox(width: AppSpacing.s8),
+                            Icon(widget.trailingIcon, size: 18, color: fg),
+                          ],
+                        ],
                       ),
-                      if (widget.trailingIcon != null) ...[
-                        const SizedBox(width: AppSpacing.s8),
-                        Icon(
-                          widget.trailingIcon,
-                          size: 18,
-                          color: _isEnabled
-                              ? colors.onPrimary
-                              : colors.textDisabled,
-                        ),
-                      ],
-                    ],
-                  ],
-                ),
               ),
             ),
           ),
@@ -132,18 +131,14 @@ class _PrimaryButtonState extends State<PrimaryButton> {
       ),
     );
 
-    return Semantics(
-      button: true,
-      enabled: _isEnabled,
-      label: widget.label,
-      child: widget.fullWidth
-          ? SizedBox(width: double.infinity, child: buttonContent)
-          : buttonContent,
-    );
+    if (widget.fullWidth) {
+      return SizedBox(width: double.infinity, child: content);
+    }
+    return content;
   }
 }
 
-/// Outlined secondary button (48px height, transparent fill, 1.5px primary border).
+/// HealthOS secondary outline pill button (52px, #FFF, 1px #2A2A2E border).
 class SecondaryButton extends StatefulWidget {
   const SecondaryButton({
     super.key,
@@ -167,74 +162,87 @@ class SecondaryButton extends StatefulWidget {
 class _SecondaryButtonState extends State<SecondaryButton> {
   bool _pressed = false;
 
-  bool get _isEnabled => widget.onPressed != null && !widget.isLoading;
+  bool get _enabled => widget.onPressed != null && !widget.isLoading;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final disableAnim = MediaQuery.disableAnimationsOf(context);
-    final fg = _isEnabled ? colors.primary : colors.textDisabled;
+    final bg = _pressed ? colors.surfaceAlt : colors.surface;
 
     final content = AnimatedScale(
-      scale: _pressed && _isEnabled && !disableAnim ? 0.97 : 1.0,
+      scale: _pressed ? 0.98 : 1.0,
       duration: AppMotion.press,
-      curve: Curves.easeInOut,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(AppRadius.button),
-          border: Border.all(
-            color: _isEnabled ? colors.primary : colors.border,
-            width: 1.5,
-          ),
-        ),
+      curve: AppMotion.easeOut,
+      child: Opacity(
+        opacity: _enabled ? 1.0 : 0.4,
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: _isEnabled ? widget.onPressed : null,
-            onHighlightChanged: (active) {
-              if (_pressed != active) {
-                setState(() => _pressed = active);
-              }
+            onTap: _enabled
+                ? () {
+                    HapticFeedback.selectionClick();
+                    widget.onPressed?.call();
+                  }
+                : null,
+            onTapDown: (_) {
+              if (_enabled) setState(() => _pressed = true);
             },
-            borderRadius: BorderRadius.circular(AppRadius.button),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: AppSpacing.s48),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.s20,
-                  vertical: AppSpacing.s12,
+            onTapUp: (_) {
+              if (_pressed) setState(() => _pressed = false);
+            },
+            onTapCancel: () {
+              if (_pressed) setState(() => _pressed = false);
+            },
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            child: AnimatedContainer(
+              duration: AppMotion.fast,
+              height: 52,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s20),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(AppRadius.full),
+                border: Border.all(
+                  color: _enabled ? colors.emphasis : colors.border,
+                  width: 1,
                 ),
-                child: Row(
-                  mainAxisSize:
-                      widget.fullWidth ? MainAxisSize.max : MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (widget.isLoading)
-                      SizedBox(
+              ),
+              child: Center(
+                child: widget.isLoading
+                    ? SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          valueColor: AlwaysStoppedAnimation<Color>(fg),
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            colors.textPrimary,
+                          ),
                         ),
                       )
-                    else ...[
-                      if (widget.leadingIcon != null) ...[
-                        Icon(widget.leadingIcon, size: 18, color: fg),
-                        const SizedBox(width: AppSpacing.s8),
-                      ],
-                      Flexible(
-                        child: Text(
-                          widget.label,
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
-                          style: context.appText.labelLarge?.copyWith(color: fg),
-                        ),
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (widget.leadingIcon != null) ...[
+                            Icon(
+                              widget.leadingIcon,
+                              size: 18,
+                              color: colors.textPrimary,
+                            ),
+                            const SizedBox(width: AppSpacing.s8),
+                          ],
+                          Flexible(
+                            child: Text(
+                              widget.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.appText.labelLarge?.copyWith(
+                                color: colors.textPrimary,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ],
-                ),
               ),
             ),
           ),
@@ -242,18 +250,466 @@ class _SecondaryButtonState extends State<SecondaryButton> {
       ),
     );
 
-    return Semantics(
-      button: true,
-      enabled: _isEnabled,
-      label: widget.label,
-      child: widget.fullWidth
-          ? SizedBox(width: double.infinity, child: content)
-          : content,
+    if (widget.fullWidth) {
+      return SizedBox(width: double.infinity, child: content);
+    }
+    return content;
+  }
+}
+
+/// Borderless HealthOS white card (24px radius, 16x20 padding, shadow-1).
+class HealthOsCard extends StatelessWidget {
+  const HealthOsCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.symmetric(
+      horizontal: AppSpacing.s20,
+      vertical: AppSpacing.s16,
+    ),
+    this.radius = AppRadius.lg,
+    this.color,
+    this.onTap,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+  final Color? color;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final box = Container(
+      decoration: BoxDecoration(
+        color: color ?? colors.surface,
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: AppShadows.shadow1,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(radius),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(radius),
+          child: Padding(padding: padding, child: child),
+        ),
+      ),
+    );
+    return box;
+  }
+}
+
+enum HealthOsChipVariant {
+  softAccent,
+  dark,
+  outline,
+  statusLavender,
+  neutral,
+  quickReply,
+}
+
+/// HealthOS pill chip / badge (DESIGN.md Section 7.4).
+class HealthOsChip extends StatelessWidget {
+  const HealthOsChip({
+    super.key,
+    required this.label,
+    this.variant = HealthOsChipVariant.neutral,
+    this.leadingIcon,
+    this.trailingIcon,
+    this.onTap,
+    this.customBg,
+    this.customFg,
+  });
+
+  final String label;
+  final HealthOsChipVariant variant;
+  final IconData? leadingIcon;
+  final IconData? trailingIcon;
+  final VoidCallback? onTap;
+  final Color? customBg;
+  final Color? customFg;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final ({
+      Color bg,
+      Color fg,
+      Color? border,
+      double height,
+      double hPad,
+      double fontSize,
+    }) spec = switch (variant) {
+      HealthOsChipVariant.softAccent => (
+          bg: colors.accentSoft,
+          fg: colors.accentInk,
+          border: null,
+          height: 28,
+          hPad: 12,
+          fontSize: 12,
+        ),
+      HealthOsChipVariant.dark => (
+          bg: colors.emphasis,
+          fg: HealthOsTokens.onDark,
+          border: null,
+          height: 28,
+          hPad: 12,
+          fontSize: 12,
+        ),
+      HealthOsChipVariant.outline => (
+          bg: Colors.transparent,
+          fg: colors.emphasis,
+          border: colors.border,
+          height: 32,
+          hPad: 14,
+          fontSize: 12,
+        ),
+      HealthOsChipVariant.statusLavender => (
+          bg: HealthOsTokens.lav100,
+          fg: HealthOsTokens.lav700,
+          border: null,
+          height: 24,
+          hPad: 10,
+          fontSize: 12,
+        ),
+      HealthOsChipVariant.neutral => (
+          bg: HealthOsTokens.chipNeutralBg,
+          fg: colors.textSecondary,
+          border: null,
+          height: 24,
+          hPad: 10,
+          fontSize: 12,
+        ),
+      HealthOsChipVariant.quickReply => (
+          bg: colors.surface,
+          fg: colors.textPrimary,
+          border: colors.border,
+          height: 36,
+          hPad: 14,
+          fontSize: 14,
+        ),
+    };
+
+    final bg = customBg ?? spec.bg;
+    final fg = customFg ?? spec.fg;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.full),
+        child: Container(
+          height: spec.height,
+          padding: EdgeInsets.symmetric(horizontal: spec.hPad),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            border: spec.border != null
+                ? Border.all(color: spec.border!, width: 1)
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (leadingIcon != null) ...[
+                Icon(leadingIcon, size: 14, color: fg),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.appText.labelMedium?.copyWith(
+                    fontSize: spec.fontSize,
+                    fontWeight: FontWeight.w500,
+                    color: fg,
+                  ),
+                ),
+              ),
+              if (trailingIcon != null) ...[
+                const SizedBox(width: 6),
+                Icon(trailingIcon, size: 14, color: fg),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
 
-/// Standard 48px height, 12px radius input field with inline error & focus state.
+/// 36px / 44px muted circular icon button (DESIGN.md Section 7.7 & 7.8).
+class HealthOsCircleIconButton extends StatelessWidget {
+  const HealthOsCircleIconButton({
+    super.key,
+    required this.icon,
+    required this.onPressed,
+    this.tooltip,
+    this.size = 36,
+    this.iconSize = 18,
+    this.backgroundColor,
+    this.iconColor,
+  });
+
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final String? tooltip;
+  final double size;
+  final double iconSize;
+  final Color? backgroundColor;
+  final Color? iconColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final button = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(AppRadius.full),
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: backgroundColor ?? colors.surfaceAlt,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            icon,
+            size: iconSize,
+            color: iconColor ?? colors.emphasis,
+          ),
+        ),
+      ),
+    );
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: button);
+    }
+    return button;
+  }
+}
+
+/// Standard modal bottom sheet wrapper: 32px top radius, #F7F5EF, 36x4 handle.
+class HealthOsBottomSheetFrame extends StatelessWidget {
+  const HealthOsBottomSheetFrame({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(
+      AppSpacing.s20,
+      AppSpacing.s8,
+      AppSpacing.s20,
+      AppSpacing.s24,
+    ),
+    this.accent = AppScreenAccent.lavender,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final AppScreenAccent accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.forAccent(accent);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final safeBottom = MediaQuery.of(context).padding.bottom;
+
+    return Theme(
+      data: Theme.of(context).copyWith(
+        extensions: <ThemeExtension<dynamic>>[colors],
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: colors.background,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AppRadius.xl),
+          ),
+          boxShadow: AppShadows.sheetTop,
+        ),
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomInset + safeBottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: AppSpacing.s8),
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: HealthOsTokens.sheetHandle,
+                    borderRadius: BorderRadius.circular(AppRadius.full),
+                  ),
+                ),
+              ),
+              Flexible(
+                child: Padding(
+                  padding: padding,
+                  child: child,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Hero metric glow orb (DESIGN.md Section 2.5 & 7.2): 240px radial glow orb
+/// with optional gentle 6s breathing scale animation (disabled when motion is off).
+class HealthOsGlowOrb extends StatefulWidget {
+  const HealthOsGlowOrb({
+    super.key,
+    required this.value,
+    required this.overline,
+    required this.caption,
+    this.size = 228,
+    this.onTap,
+  });
+
+  final String value;
+  final String overline;
+  final String caption;
+  final double size;
+  final VoidCallback? onTap;
+
+  @override
+  State<HealthOsGlowOrb> createState() => _HealthOsGlowOrbState();
+}
+
+class _HealthOsGlowOrbState extends State<HealthOsGlowOrb>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: AppMotion.glowBreathing,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableMotion = MediaQuery.of(context).disableAnimations ||
+        !AppMotion.enableContinuousAnimations;
+    if (disableMotion) {
+      _controller.stop();
+      _controller.value = 0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+
+    return GestureDetector(
+      onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final scale = 1.0 + (_controller.value * 0.04);
+          return Transform.scale(scale: scale, child: child);
+        },
+        child: SizedBox(
+          width: widget.size,
+          height: widget.size,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // Outer soft glow halo
+              Container(
+                width: widget.size,
+                height: widget.size,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      colors.glow.withValues(alpha: 0.92),
+                      colors.glowOuter.withValues(alpha: 0.72),
+                      colors.glowOuter.withValues(alpha: 0.24),
+                      colors.glowOuter.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.36, 0.66, 1.0],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: colors.glow.withValues(alpha: 0.32),
+                      blurRadius: 48,
+                      spreadRadius: 4,
+                    ),
+                  ],
+                ),
+              ),
+              // Subtle translucent center disc for crisp display numeral contrast
+              Container(
+                width: widget.size * 0.64,
+                height: widget.size * 0.64,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      HealthOsTokens.bgSurface.withValues(alpha: 0.68),
+                      colors.accentSoft.withValues(alpha: 0.25),
+                      colors.glow.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.72, 1.0],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.overline,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.appText.labelMedium?.copyWith(
+                        color: colors.textSecondary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.appText.displayLarge?.copyWith(
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      widget.caption.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.appText.labelSmall?.copyWith(
+                        color: colors.textSecondary,
+                        letterSpacing: 0.96,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Hairline text input styled per HealthOS Section 7.6 & 4.4.
 class AppTextField extends StatefulWidget {
   const AppTextField({
     super.key,
@@ -311,12 +767,8 @@ class _AppTextFieldState extends State<AppTextField> {
   @override
   void initState() {
     super.initState();
-    if (widget.focusNode != null) {
-      _focusNode = widget.focusNode!;
-    } else {
-      _focusNode = FocusNode();
-      _ownsFocusNode = true;
-    }
+    _ownsFocusNode = widget.focusNode == null;
+    _focusNode = widget.focusNode ?? FocusNode();
     _focusNode.addListener(_onFocusChange);
   }
 
@@ -328,13 +780,8 @@ class _AppTextFieldState extends State<AppTextField> {
       if (_ownsFocusNode) {
         _focusNode.dispose();
       }
-      if (widget.focusNode != null) {
-        _focusNode = widget.focusNode!;
-        _ownsFocusNode = false;
-      } else {
-        _focusNode = FocusNode();
-        _ownsFocusNode = true;
-      }
+      _ownsFocusNode = widget.focusNode == null;
+      _focusNode = widget.focusNode ?? FocusNode();
       _focusNode.addListener(_onFocusChange);
     }
   }
@@ -361,9 +808,9 @@ class _AppTextFieldState extends State<AppTextField> {
     final borderColor = hasError
         ? colors.danger
         : isFocused
-            ? colors.primary
+            ? colors.accent
             : colors.border;
-    final borderWidth = (hasError || isFocused) ? 2.0 : 1.0;
+    final borderWidth = (hasError || isFocused) ? 1.5 : 1.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -372,10 +819,9 @@ class _AppTextFieldState extends State<AppTextField> {
         if (widget.label != null && widget.label!.isNotEmpty) ...[
           Text(
             widget.label!,
-            style: context.appText.bodyMedium?.copyWith(
+            style: context.appText.titleSmall?.copyWith(
               color: colors.textPrimary,
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
+              fontWeight: FontWeight.w500,
             ),
           ),
           const SizedBox(height: AppSpacing.s8),
@@ -386,11 +832,8 @@ class _AppTextFieldState extends State<AppTextField> {
           constraints: const BoxConstraints(minHeight: AppSpacing.s48),
           decoration: BoxDecoration(
             color: widget.enabled ? colors.surface : colors.surfaceAlt,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(
-              color: borderColor,
-              width: borderWidth,
-            ),
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            border: Border.all(color: borderColor, width: borderWidth),
           ),
           child: Row(
             crossAxisAlignment: (widget.maxLines ?? 1) > 1
@@ -410,8 +853,8 @@ class _AppTextFieldState extends State<AppTextField> {
                     color: hasError
                         ? colors.danger
                         : isFocused
-                            ? colors.primary
-                            : colors.textSecondary,
+                            ? colors.accent
+                            : colors.textMuted,
                   ),
                 )
               else
@@ -437,8 +880,9 @@ class _AppTextFieldState extends State<AppTextField> {
                         ? colors.textPrimary
                         : colors.textDisabled,
                   ),
-                  cursorColor: colors.primary,
+                  cursorColor: colors.accent,
                   decoration: InputDecoration(
+                    filled: false,
                     hintText: widget.hintText,
                     hintStyle: context.appText.bodyLarge?.copyWith(
                       color: colors.textDisabled,
@@ -510,7 +954,7 @@ enum StatusChipVariant {
   neutral,
 }
 
-/// Accessible status chip pairing semantic colour + icon + text label.
+/// Calm HealthOS status chip (borderless soft tinted pill, radius 999).
 class StatusChip extends StatelessWidget {
   const StatusChip({
     super.key,
@@ -554,20 +998,25 @@ class StatusChip extends StatelessWidget {
         );
       case 'assigned':
       case 'with_officer':
+        return StatusChip(
+          key: key,
+          label: strings.statusAssigned,
+          variant: StatusChipVariant.assigned,
+        );
       case 'in_review':
       case 'human_review':
       case 'human_review_restricted':
         return StatusChip(
           key: key,
-          label: strings.statusAssigned,
-          variant: StatusChipVariant.assigned,
+          label: strings.statusPending,
+          variant: StatusChipVariant.pending,
         );
       case 'reopened':
       case 'reopened_disputed':
         return StatusChip(
           key: key,
           label: strings.statusReopened,
-          variant: StatusChipVariant.severe,
+          variant: StatusChipVariant.pending,
         );
       case 'received':
         return StatusChip(
@@ -595,63 +1044,63 @@ class StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-
-    final ({Color fg, Color bg, IconData icon}) spec = switch (variant) {
+    final ({Color bg, Color fg, IconData fallbackIcon}) style = switch (variant) {
       StatusChipVariant.pending => (
-          fg: colors.warning,
-          bg: colors.warningBg,
-          icon: icon ?? LucideIcons.clock,
+          bg: const Color(0xFFFEF3C7),
+          fg: const Color(0xFF92400E),
+          fallbackIcon: LucideIcons.clock3,
         ),
       StatusChipVariant.assigned => (
-          fg: colors.info,
-          bg: colors.infoBg,
-          icon: icon ?? LucideIcons.user,
+          bg: HealthOsTokens.lav100,
+          fg: HealthOsTokens.lav700,
+          fallbackIcon: LucideIcons.userCheck,
         ),
       StatusChipVariant.inProgress => (
-          fg: colors.primary,
-          bg: colors.primaryLight,
-          icon: icon ?? LucideIcons.refreshCw,
+          bg: HealthOsTokens.blue100,
+          fg: HealthOsTokens.blue800,
+          fallbackIcon: LucideIcons.loader,
         ),
       StatusChipVariant.resolved => (
-          fg: colors.success,
-          bg: colors.successBg,
-          icon: icon ?? LucideIcons.circleCheck,
+          bg: HealthOsTokens.green100,
+          fg: HealthOsTokens.green700,
+          fallbackIcon: LucideIcons.circleCheck,
         ),
       StatusChipVariant.severe => (
-          fg: colors.danger,
-          bg: colors.dangerBg,
-          icon: icon ?? LucideIcons.triangleAlert,
+          bg: HealthOsTokens.dangerBg,
+          fg: HealthOsTokens.danger,
+          fallbackIcon: LucideIcons.triangleAlert,
         ),
       StatusChipVariant.neutral => (
-          fg: colors.textSecondary,
-          bg: colors.surfaceAlt,
-          icon: icon ?? LucideIcons.info,
+          bg: HealthOsTokens.chipNeutralBg,
+          fg: HealthOsTokens.ink600,
+          fallbackIcon: LucideIcons.circleDot,
         ),
     };
 
     return Semantics(
       label: label,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 26),
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s8,
-          vertical: AppSpacing.s4,
-        ),
+        height: 24,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
-          color: spec.bg,
+          color: style.bg,
           borderRadius: BorderRadius.circular(AppRadius.full),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(spec.icon, size: 14, color: spec.fg),
-            const SizedBox(width: AppSpacing.s4),
-            Text(
-              label,
-              style: context.appText.labelSmall?.copyWith(
-                color: spec.fg,
-                fontWeight: FontWeight.w600,
+            Icon(icon ?? style.fallbackIcon, size: 12, color: style.fg),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.appText.labelMedium?.copyWith(
+                  color: style.fg,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 12,
+                ),
               ),
             ),
           ],
@@ -661,7 +1110,7 @@ class StatusChip extends StatelessWidget {
   }
 }
 
-/// Skeleton loading placeholder with subtle 1.2s shimmer sweep (respects Reduce Motion).
+/// Shimmer placeholder block for skeleton loading states.
 class SkeletonShimmerBox extends StatefulWidget {
   const SkeletonShimmerBox({
     super.key,
@@ -680,15 +1129,21 @@ class SkeletonShimmerBox extends StatefulWidget {
 
 class _SkeletonShimmerBoxState extends State<SkeletonShimmerBox>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: AppMotion.shimmer,
+  );
 
   @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: AppMotion.shimmer,
-    )..repeat();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableMotion = MediaQuery.of(context).disableAnimations ||
+        !AppMotion.enableContinuousAnimations;
+    if (disableMotion) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
   }
 
   @override
@@ -700,23 +1155,18 @@ class _SkeletonShimmerBoxState extends State<SkeletonShimmerBox>
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final disableAnim = MediaQuery.disableAnimationsOf(context);
-    final baseColor = colors.surfaceAlt;
-    final highlightColor = colors.isDark
-        ? colors.border.withValues(alpha: 0.7)
-        : colors.surface.withValues(alpha: 0.9);
-
-    if (disableAnim) {
+    final disableMotion = MediaQuery.of(context).disableAnimations ||
+        !AppMotion.enableContinuousAnimations;
+    if (disableMotion) {
       return Container(
         width: widget.width,
         height: widget.height,
         decoration: BoxDecoration(
-          color: baseColor,
+          color: colors.surfaceAlt,
           borderRadius: BorderRadius.circular(widget.borderRadius),
         ),
       );
     }
-
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
@@ -727,9 +1177,13 @@ class _SkeletonShimmerBoxState extends State<SkeletonShimmerBox>
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(widget.borderRadius),
             gradient: LinearGradient(
-              begin: Alignment(-1.5 + t * 3.0, 0),
-              end: Alignment(-0.5 + t * 3.0, 0),
-              colors: [baseColor, highlightColor, baseColor],
+              begin: Alignment(-1.5 + (t * 3.0), 0),
+              end: Alignment(-0.5 + (t * 3.0), 0),
+              colors: [
+                colors.surfaceAlt,
+                colors.surface,
+                colors.surfaceAlt,
+              ],
             ),
           ),
         );
@@ -738,82 +1192,134 @@ class _SkeletonShimmerBoxState extends State<SkeletonShimmerBox>
   }
 }
 
-/// Clean framed logo mark rendering `assets/images/logo.png` without decorative glow.
+/// HealthOS-inspired circular voice/agent emblem (32px default dark circle or
+/// white action-orb variant with ink + orange acoustic arc per Section 6.3 & 7.11).
 class Voice2FixLogoMark extends StatelessWidget {
   const Voice2FixLogoMark({
     super.key,
-    this.size = 64,
-    this.radius = AppRadius.lg,
+    this.size = 32,
+    this.radius = AppRadius.full,
+    this.inverted = false,
   });
 
   final double size;
   final double radius;
 
+  /// False = dark `#2A2A2E` circle with white glyph + orange dot (headers/avatar).
+  /// True = white `#FFFFFF` circle / transparent mark with `#1B1A1F` + `#F28A2E` strokes (dock State A).
+  final bool inverted;
+
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Container(
-      width: size,
-      height: size,
-      padding: EdgeInsets.all(size * 0.1),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: colors.border),
-        boxShadow: AppShadows.card(colors),
-      ),
-      child: Image.asset(
-        'assets/images/logo.png',
-        fit: BoxFit.contain,
-        semanticLabel: 'Voice2Fix',
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: Container(
+        width: size,
+        height: size,
+        color: HealthOsTokens.bgSurface,
+        padding: EdgeInsets.all(size * 0.08),
+        child: Image.asset(
+          'assets/images/logo.png',
+          fit: BoxFit.contain,
+          errorBuilder: (_, __, ___) => const CustomPaint(
+            painter: _VoiceMarkPainter(
+              strokeColor: HealthOsTokens.ink900,
+              accentColor: HealthOsTokens.orange500,
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
-/// Crisp brand wordmark ("Voice" + highlighted "2" + "Fix") without gradient text.
-class Voice2FixWordmark extends StatelessWidget {
-  const Voice2FixWordmark({
-    super.key,
-    this.fontSize = 26,
+class _VoiceMarkPainter extends CustomPainter {
+  const _VoiceMarkPainter({
+    required this.strokeColor,
+    required this.accentColor,
   });
+
+  final Color strokeColor;
+  final Color accentColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.shortestSide;
+    final center = Offset(size.width / 2, size.height / 2);
+
+    final strokePaint = Paint()
+      ..color = strokeColor
+      ..strokeWidth = math.max(1.8, s * 0.085)
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    // Minimalist HealthOS-inspired dual glyph + orange voice dot
+    canvas.drawArc(
+      Rect.fromCircle(center: center.translate(-s * 0.06, 0), radius: s * 0.22),
+      -math.pi * 0.35,
+      math.pi * 0.95,
+      false,
+      strokePaint,
+    );
+    canvas.drawLine(
+      center.translate(-s * 0.16, -s * 0.10),
+      center.translate(-s * 0.16, s * 0.10),
+      strokePaint,
+    );
+
+    final accentPaint = Paint()
+      ..color = accentColor
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(
+      center.translate(s * 0.18, -s * 0.12),
+      math.max(2.2, s * 0.095),
+      accentPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _VoiceMarkPainter oldDelegate) {
+    return oldDelegate.strokeColor != strokeColor ||
+        oldDelegate.accentColor != accentColor;
+  }
+}
+
+/// HealthOS typography wordmark: clean DM Sans light + medium weight in `--ink-900`.
+class Voice2FixWordmark extends StatelessWidget {
+  const Voice2FixWordmark({super.key, this.fontSize = 28});
 
   final double fontSize;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final baseStyle = context.appText.displaySmall?.copyWith(
+    final base = context.appText.displayMedium ?? const TextStyle();
+    return RichText(
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      text: TextSpan(
+        style: base.copyWith(
           fontSize: fontSize,
-          height: 1.15,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.4,
+          height: 1.12,
+          letterSpacing: -0.01 * fontSize,
           color: colors.textPrimary,
-        ) ??
-        TextStyle(
-          fontSize: fontSize,
-          fontWeight: FontWeight.w700,
-          color: colors.textPrimary,
-        );
-
-    return Text.rich(
-      TextSpan(
-        style: baseStyle,
-        children: [
-          const TextSpan(text: 'Voice'),
+        ),
+        children: const [
           TextSpan(
-            text: '2',
-            style: TextStyle(color: colors.primary),
+            text: 'Voice',
+            style: TextStyle(fontWeight: FontWeight.w300),
           ),
-          const TextSpan(text: 'Fix'),
+          TextSpan(
+            text: '2Fix',
+            style: TextStyle(fontWeight: FontWeight.w500),
+          ),
         ],
       ),
-      textAlign: TextAlign.center,
     );
   }
 }
 
-/// Bottom language segmented switch (मराठी | English | हिंदी).
+/// Calm pill language switch (`मराठी | English | हिंदी`).
 class LanguageSegmentedSwitch extends StatelessWidget {
   const LanguageSegmentedSwitch({
     super.key,
@@ -827,6 +1333,12 @@ class LanguageSegmentedSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final items = <AppLanguage>[
+      AppLanguage.mr,
+      AppLanguage.en,
+      AppLanguage.hi,
+    ];
+
     return Semantics(
       container: true,
       label: AppStrings.of(selected).languageLabel,
@@ -834,46 +1346,38 @@ class LanguageSegmentedSwitch extends StatelessWidget {
         padding: const EdgeInsets.all(AppSpacing.s4),
         decoration: BoxDecoration(
           color: colors.surfaceAlt,
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(color: colors.border),
+          borderRadius: BorderRadius.circular(AppRadius.full),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.max,
-          children: AppLanguage.values.map((lang) {
-            final isActive = lang == selected;
+          children: items.map((lang) {
+            final isSelected = lang == selected;
             return Expanded(
-              child: Semantics(
-                button: true,
-                selected: isActive,
-                label: lang.nativeName,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    onSelected(lang);
-                  },
-                  child: AnimatedContainer(
-                    duration: AppMotion.fast,
-                    curve: AppMotion.easeOut,
-                    constraints: const BoxConstraints(minHeight: 40),
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.s8,
-                      vertical: AppSpacing.s8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isActive ? colors.primaryStrong : Colors.transparent,
-                      borderRadius: BorderRadius.circular(AppRadius.sm),
-                    ),
-                    child: Text(
-                      lang.nativeName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.appText.bodyMedium?.copyWith(
-                        fontSize: 13,
-                        fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
-                        color: isActive ? colors.onPrimary : colors.textSecondary,
-                      ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(AppRadius.full),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onSelected(lang);
+                },
+                child: AnimatedContainer(
+                  duration: AppMotion.fast,
+                  curve: AppMotion.easeOut,
+                  constraints: const BoxConstraints(minHeight: 44),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: isSelected ? colors.surface : Colors.transparent,
+                    borderRadius: BorderRadius.circular(AppRadius.full),
+                    boxShadow: isSelected ? AppShadows.shadow1 : null,
+                  ),
+                  child: Text(
+                    lang.nativeName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.appText.bodyMedium?.copyWith(
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w400,
+                      color: isSelected
+                          ? colors.textPrimary
+                          : colors.textSecondary,
                     ),
                   ),
                 ),
@@ -888,7 +1392,7 @@ class LanguageSegmentedSwitch extends StatelessWidget {
 
 enum FeedbackBannerType { error, info, success }
 
-/// Inline contextual alert banner with semantic colour + icon.
+/// Soft inline status/feedback banner (warm hairline, zero harsh fills).
 class FeedbackBanner extends StatelessWidget {
   const FeedbackBanner({
     super.key,
@@ -902,59 +1406,58 @@ class FeedbackBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final ({Color fg, Color bg, IconData icon}) style = switch (type) {
+    final ({Color bg, Color fg, IconData icon}) palette = switch (type) {
       FeedbackBannerType.error => (
-          fg: colors.danger,
           bg: colors.dangerBg,
+          fg: colors.danger,
           icon: LucideIcons.circleAlert,
         ),
       FeedbackBannerType.info => (
-          fg: colors.info,
           bg: colors.infoBg,
+          fg: colors.info,
           icon: LucideIcons.info,
         ),
       FeedbackBannerType.success => (
-          fg: colors.success,
           bg: colors.successBg,
+          fg: colors.success,
           icon: LucideIcons.circleCheck,
         ),
     };
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(AppSpacing.s12),
-      decoration: BoxDecoration(
-        color: style.bg,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: style.fg.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(style.icon, size: 18, color: style.fg),
-          ),
-          const SizedBox(width: AppSpacing.s12),
-          Expanded(
-            child: Text(
-              message,
-              style: context.appText.bodyMedium?.copyWith(
-                color: style.fg,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.s16,
+          vertical: AppSpacing.s12,
+        ),
+        decoration: BoxDecoration(
+          color: palette.bg,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(palette.icon, size: 18, color: palette.fg),
+            const SizedBox(width: AppSpacing.s8),
+            Expanded(
+              child: Text(
+                message,
+                style: context.appText.bodyMedium?.copyWith(
+                  color: palette.fg,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 }
 
-/// Dynamic text widget wired to `localeProvider` + `TranslationService`
-/// (`POST /api/translate`). Renders [text] immediately and updates seamlessly
-/// when translation finishes; falls back silently when offline.
+/// Dynamic text widget wired to `localeProvider` + `TranslationService`.
 class TranslatedText extends ConsumerWidget {
   const TranslatedText(
     this.text, {
@@ -1006,7 +1509,8 @@ class TranslatedText extends ConsumerWidget {
   }
 }
 
-/// Compact `मर / EN / हिं` header language pill with a modal picker sheet.
+/// Selector chip styled per DESIGN.md Section 7.1 & 7.4: white pill 32px,
+/// 1px hairline border, miniature logo mark + active language + chevronDown.
 class HeaderLanguagePill extends ConsumerWidget {
   const HeaderLanguagePill({
     super.key,
@@ -1023,20 +1527,15 @@ class HeaderLanguagePill extends ConsumerWidget {
 
     return Semantics(
       button: true,
-      label: '${strings.languageLabel}: ${active.nativeName}',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.full),
-        onTap: () => _showLanguageSheet(context, ref),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            minHeight: 40,
-            minWidth: AppSpacing.minTouchTarget,
-          ),
+      label: strings.languageLabel,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.full),
+          onTap: () => _openLanguageSheet(context, ref),
           child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.s12,
-              vertical: AppSpacing.s8,
-            ),
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             decoration: BoxDecoration(
               color: colors.surface,
               borderRadius: BorderRadius.circular(AppRadius.full),
@@ -1045,15 +1544,16 @@ class HeaderLanguagePill extends ConsumerWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                const Voice2FixLogoMark(size: 18, radius: 9),
+                const SizedBox(width: 6),
                 Text(
-                  active.shortChip,
-                  style: context.appText.labelSmall?.copyWith(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
+                  active.nativeName,
+                  style: context.appText.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                    color: colors.textPrimary,
                   ),
                 ),
-                const SizedBox(width: AppSpacing.s4),
+                const SizedBox(width: 4),
                 Icon(
                   LucideIcons.chevronDown,
                   size: 14,
@@ -1067,102 +1567,75 @@ class HeaderLanguagePill extends ConsumerWidget {
     );
   }
 
-  Future<void> _showLanguageSheet(BuildContext context, WidgetRef ref) async {
-    final colors = context.appColors;
+  Future<void> _openLanguageSheet(BuildContext context, WidgetRef ref) async {
     final current = ref.read(localeProvider);
     final strings = AppStrings.of(current);
 
     final picked = await showModalBottomSheet<AppLanguage>(
       context: context,
-      backgroundColor: colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
-      ),
-      builder: (ctx) {
-        final sheetColors = ctx.appColors;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.s20,
-              AppSpacing.s12,
-              AppSpacing.s20,
-              AppSpacing.s24,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: sheetColors.border,
-                      borderRadius: BorderRadius.circular(AppRadius.full),
-                    ),
+      backgroundColor: Colors.transparent,
+      barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+      builder: (sheetCtx) {
+        return HealthOsBottomSheetFrame(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                strings.languageLabel,
+                style: sheetCtx.appText.titleLarge,
+              ),
+              const SizedBox(height: AppSpacing.s16),
+              for (final lang in AppLanguage.values) ...[
+                HealthOsCard(
+                  radius: AppRadius.md,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s16,
+                    vertical: AppSpacing.s12,
                   ),
-                ),
-                const SizedBox(height: AppSpacing.s16),
-                Text(
-                  strings.languageLabel,
-                  style: ctx.appText.titleLarge,
-                ),
-                const SizedBox(height: AppSpacing.s12),
-                ...AppLanguage.values.map((lang) {
-                  final selected = lang == current;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: AppSpacing.s8),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      onTap: () => Navigator.of(ctx).pop(lang),
-                      child: Container(
-                        constraints: const BoxConstraints(
-                          minHeight: AppSpacing.minTouchTarget,
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.s16,
-                          vertical: AppSpacing.s12,
-                        ),
+                  color: lang == current
+                      ? HealthOsTokens.lav100
+                      : HealthOsTokens.bgSurface,
+                  onTap: () => Navigator.of(sheetCtx).pop(lang),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: selected
-                              ? sheetColors.primaryLight
-                              : sheetColors.surfaceAlt,
-                          borderRadius: BorderRadius.circular(AppRadius.md),
-                          border: Border.all(
-                            color: selected
-                                ? sheetColors.primary
-                                : sheetColors.border,
+                          color: lang == current
+                              ? HealthOsTokens.lav400
+                              : HealthOsTokens.bgSurfaceMuted,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Text(
+                          lang.shortChip,
+                          style: sheetCtx.appText.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: HealthOsTokens.ink900,
                           ),
                         ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${lang.nativeName} (${lang.englishName})',
-                                style: ctx.appText.bodyLarge?.copyWith(
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                  color: selected
-                                      ? sheetColors.primary
-                                      : sheetColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            if (selected)
-                              Icon(
-                                LucideIcons.check,
-                                size: 18,
-                                color: sheetColors.primary,
-                              ),
-                          ],
+                      ),
+                      const SizedBox(width: AppSpacing.s12),
+                      Expanded(
+                        child: Text(
+                          lang.nativeName,
+                          style: sheetCtx.appText.titleMedium,
                         ),
                       ),
-                    ),
-                  );
-                }),
+                      if (lang == current)
+                        const Icon(
+                          LucideIcons.check,
+                          size: 18,
+                          color: HealthOsTokens.lav700,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.s8),
               ],
-            ),
+            ],
           ),
         );
       },
@@ -1175,7 +1648,7 @@ class HeaderLanguagePill extends ConsumerWidget {
   }
 }
 
-/// Subtle AI disclaimer & confidence pill (Responsible AI Rule 04: unverified).
+/// Lavender/warm hairline AI draft disclaimer badge + confidence readout.
 class AiDraftDisclaimerPill extends StatelessWidget {
   const AiDraftDisclaimerPill({
     super.key,
@@ -1190,42 +1663,31 @@ class AiDraftDisclaimerPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final confText = confidence != null
-        ? ' · ${confidenceLabel ?? 'AI confidence'}: ${confidence!.toStringAsFixed(2)}'
-        : '';
+    final pct = confidence != null
+        ? (confidence! <= 1.0 ? confidence! * 100 : confidence!).round()
+        : null;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.s12,
-        vertical: AppSpacing.s8,
-      ),
-      decoration: BoxDecoration(
-        color: colors.primaryLight,
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: colors.primary.withValues(alpha: 0.2)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Icon(LucideIcons.bot, size: 16, color: colors.primary),
-          const SizedBox(width: AppSpacing.s8),
-          Expanded(
-            child: Text(
-              '$label$confText',
-              style: context.appText.bodySmall?.copyWith(
-                color: colors.isDark ? colors.textPrimary : colors.primaryDark,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+    return Wrap(
+      spacing: AppSpacing.s8,
+      runSpacing: AppSpacing.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        HealthOsChip(
+          label: label,
+          variant: HealthOsChipVariant.statusLavender,
+          leadingIcon: LucideIcons.sparkles,
+        ),
+        if (pct != null && confidenceLabel != null)
+          HealthOsChip(
+            label: '$confidenceLabel $pct%',
+            variant: HealthOsChipVariant.neutral,
           ),
-        ],
-      ),
+      ],
     );
   }
 }
 
-/// Clear audit actor pill distinguishing `AI_SYSTEM` vs `HUMAN` / `DEPARTMENT` / `CITIZEN`.
+/// Compact pill identifying timeline event actor (Citizen, Officer, AI System).
 class ActorBadge extends StatelessWidget {
   const ActorBadge({
     super.key,
@@ -1238,62 +1700,53 @@ class ActorBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
     final normalized = actor.trim().toUpperCase();
-
-    final ({String label, Color fg, Color bg, IconData icon}) spec =
+    final ({String label, Color bg, Color fg, IconData icon}) badge =
         switch (normalized) {
       'AI_SYSTEM' => (
           label: strings.actorAiLabel,
-          fg: colors.isDark ? colors.primary : colors.primaryDark,
-          bg: colors.primaryLight,
+          bg: HealthOsTokens.lav100,
+          fg: HealthOsTokens.lav700,
           icon: LucideIcons.bot,
-        ),
-      'DEPARTMENT' => (
-          label: strings.actorDepartmentLabel,
-          fg: colors.success,
-          bg: colors.successBg,
-          icon: LucideIcons.shieldCheck,
         ),
       'HUMAN' || 'OFFICER' => (
           label: strings.actorHumanLabel,
-          fg: colors.info,
-          bg: colors.infoBg,
-          icon: LucideIcons.userCheck,
+          bg: HealthOsTokens.blue100,
+          fg: HealthOsTokens.blue800,
+          icon: LucideIcons.shieldCheck,
         ),
       'CITIZEN' => (
           label: strings.actorCitizenLabel,
-          fg: colors.textSecondary,
-          bg: colors.surfaceAlt,
+          bg: HealthOsTokens.green100,
+          fg: HealthOsTokens.green700,
           icon: LucideIcons.user,
         ),
       _ => (
-          label: normalized.isEmpty ? 'SYSTEM' : normalized,
-          fg: colors.textSecondary,
-          bg: colors.surfaceAlt,
-          icon: LucideIcons.info,
+          label: strings.actorDepartmentLabel,
+          bg: HealthOsTokens.chipNeutralBg,
+          fg: HealthOsTokens.ink600,
+          icon: LucideIcons.cpu,
         ),
     };
 
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.s8,
-        vertical: AppSpacing.s4,
-      ),
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: spec.bg,
+        color: badge.bg,
         borderRadius: BorderRadius.circular(AppRadius.full),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(spec.icon, size: 13, color: spec.fg),
-          const SizedBox(width: AppSpacing.s4),
+          Icon(badge.icon, size: 12, color: badge.fg),
+          const SizedBox(width: 5),
           Text(
-            spec.label,
-            style: context.appText.labelSmall?.copyWith(
-              color: spec.fg,
-              fontWeight: FontWeight.w700,
+            badge.label,
+            style: context.appText.labelMedium?.copyWith(
+              color: badge.fg,
+              fontWeight: FontWeight.w500,
+              fontSize: 12,
             ),
           ),
         ],
@@ -1302,7 +1755,7 @@ class ActorBadge extends StatelessWidget {
   }
 }
 
-/// Notification bell icon button in a 40px circular surface container with optional unread dot.
+/// Circular 36px notification button with `#F2762E` unread indicator dot.
 class NotificationBellButton extends StatelessWidget {
   const NotificationBellButton({
     super.key,
@@ -1318,61 +1771,50 @@ class NotificationBellButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    return Semantics(
-      button: true,
-      label: tooltip,
-      child: Tooltip(
-        message: tooltip,
-        child: InkWell(
-          onTap: onPressed,
-          borderRadius: BorderRadius.circular(AppRadius.full),
-          child: Container(
-            width: AppSpacing.minTouchTarget,
-            height: AppSpacing.minTouchTarget,
-            alignment: Alignment.center,
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: colors.surface,
-                shape: BoxShape.circle,
-                border: Border.all(color: colors.border),
-                boxShadow: AppShadows.card(colors),
-              ),
-              alignment: Alignment.center,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(LucideIcons.bell, size: 20, color: colors.textPrimary),
-                  if (unreadCount > 0)
-                    Positioned(
-                      top: -5,
-                      right: -6,
-                      child: Container(
-                        constraints: const BoxConstraints(
-                          minWidth: 16,
-                          minHeight: 16,
-                        ),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        decoration: BoxDecoration(
-                          color: colors.danger,
-                          borderRadius: BorderRadius.circular(AppRadius.full),
-                          border: Border.all(color: colors.surface, width: 1.4),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          unreadCount > 9 ? '9+' : '$unreadCount',
-                          style: TextStyle(
-                            color: colors.onPrimary,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                            height: 1.1,
-                          ),
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onPressed,
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: colors.surfaceAlt,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    LucideIcons.bell,
+                    size: 18,
+                    color: colors.emphasis,
+                  ),
+                ),
+                if (unreadCount > 0)
+                  Positioned(
+                    right: 2,
+                    top: 2,
+                    child: Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: colors.orangeNotify,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: colors.background,
+                          width: 2,
                         ),
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -1381,7 +1823,7 @@ class NotificationBellButton extends StatelessWidget {
   }
 }
 
-/// Reusable empty state card without decorative slop.
+/// Calm HealthOS empty-state card (borderless shadow-1 white card).
 class EmptyStateCard extends StatelessWidget {
   const EmptyStateCard({
     super.key,
@@ -1401,35 +1843,28 @@ class EmptyStateCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    return Container(
-      width: double.infinity,
+    return HealthOsCard(
       padding: const EdgeInsets.all(AppSpacing.s24),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: colors.border),
-        boxShadow: AppShadows.card(colors),
-      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 52,
-            height: 52,
+            width: 56,
+            height: 56,
             decoration: BoxDecoration(
-              color: colors.surfaceAlt,
+              color: colors.accentSoft,
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 24, color: colors.textSecondary),
+            child: Icon(icon, size: 26, color: colors.accentInk),
           ),
-          const SizedBox(height: AppSpacing.s12),
+          const SizedBox(height: AppSpacing.s16),
           Text(
             title,
             textAlign: TextAlign.center,
             style: context.appText.titleMedium,
           ),
           if (subtitle != null && subtitle!.isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.s4),
+            const SizedBox(height: AppSpacing.s8),
             Text(
               subtitle!,
               textAlign: TextAlign.center,
@@ -1437,8 +1872,8 @@ class EmptyStateCard extends StatelessWidget {
             ),
           ],
           if (actionLabel != null && onAction != null) ...[
-            const SizedBox(height: AppSpacing.s16),
-            PrimaryButton(
+            const SizedBox(height: AppSpacing.s20),
+            SecondaryButton(
               label: actionLabel!,
               onPressed: onAction,
               fullWidth: false,
@@ -1450,7 +1885,7 @@ class EmptyStateCard extends StatelessWidget {
   }
 }
 
-/// Reusable error card with explicit retry button for offline / backend failures.
+/// Calm inline error recovery card.
 class ErrorRetryCard extends StatelessWidget {
   const ErrorRetryCard({
     super.key,
@@ -1466,25 +1901,16 @@ class ErrorRetryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(AppSpacing.s20),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: colors.danger.withValues(alpha: 0.35)),
-      ),
+    return HealthOsCard(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(LucideIcons.circleAlert, size: 28, color: colors.danger),
+          Icon(LucideIcons.wifiOff, size: 32, color: colors.danger),
           const SizedBox(height: AppSpacing.s12),
           Text(
             message,
             textAlign: TextAlign.center,
-            style: context.appText.bodyMedium?.copyWith(
-              color: colors.textPrimary,
-            ),
+            style: context.appText.bodyMedium,
           ),
           const SizedBox(height: AppSpacing.s16),
           SecondaryButton(
@@ -1499,60 +1925,41 @@ class ErrorRetryCard extends StatelessWidget {
   }
 }
 
-/// Dashboard skeleton placeholder rendered <= 100ms before API resolves.
+/// Skeleton loading placeholder matching the HealthOS Score Dashboard.
 class DashboardSkeleton extends StatelessWidget {
   const DashboardSkeleton({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return const Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SkeletonShimmerBox(height: 68, borderRadius: AppRadius.lg),
-        SizedBox(height: AppSpacing.s12),
-        Row(
-          children: [
-            Expanded(
-              child: SkeletonShimmerBox(height: 84, borderRadius: AppRadius.lg),
-            ),
-            SizedBox(width: AppSpacing.s12),
-            Expanded(
-              child: SkeletonShimmerBox(height: 84, borderRadius: AppRadius.lg),
-            ),
-            SizedBox(width: AppSpacing.s12),
-            Expanded(
-              child: SkeletonShimmerBox(height: 84, borderRadius: AppRadius.lg),
-            ),
-          ],
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.s20,
+        AppSpacing.s16,
+        AppSpacing.s20,
+        AppSpacing.dockClearance,
+      ),
+      children: const [
+        Center(
+          child: SkeletonShimmerBox(
+            width: 220,
+            height: 220,
+            borderRadius: 110,
+          ),
         ),
-        SizedBox(height: AppSpacing.s12),
-        SkeletonShimmerBox(height: 74, borderRadius: AppRadius.lg),
-        SizedBox(height: AppSpacing.s12),
-        SkeletonShimmerBox(height: 74, borderRadius: AppRadius.lg),
+        SizedBox(height: AppSpacing.s20),
+        SkeletonShimmerBox(height: 28, borderRadius: 14),
         SizedBox(height: AppSpacing.s16),
-        Row(
-          children: [
-            Expanded(
-              child: SkeletonShimmerBox(height: 92, borderRadius: AppRadius.lg),
-            ),
-            SizedBox(width: AppSpacing.s8),
-            Expanded(
-              child: SkeletonShimmerBox(height: 92, borderRadius: AppRadius.lg),
-            ),
-            SizedBox(width: AppSpacing.s8),
-            Expanded(
-              child: SkeletonShimmerBox(height: 92, borderRadius: AppRadius.lg),
-            ),
-          ],
-        ),
-        SizedBox(height: AppSpacing.s16),
-        ListSkeleton(count: 2),
+        SkeletonShimmerBox(height: 112, borderRadius: AppRadius.lg),
+        SizedBox(height: AppSpacing.s12),
+        SkeletonShimmerBox(height: 92, borderRadius: AppRadius.lg),
+        SizedBox(height: AppSpacing.s12),
+        SkeletonShimmerBox(height: 92, borderRadius: AppRadius.lg),
       ],
     );
   }
 }
 
-/// Compact vertical list skeleton for complaints, timeline, and notifications.
+/// Generic list skeleton used while lists load.
 class ListSkeleton extends StatelessWidget {
   const ListSkeleton({super.key, this.count = 4});
 
@@ -1561,15 +1968,11 @@ class ListSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      children: List<Widget>.generate(count, (i) {
-        return Padding(
-          padding: EdgeInsets.only(
-            bottom: i == count - 1 ? 0 : AppSpacing.s12,
-          ),
-          child: const SkeletonShimmerBox(
-            height: 76,
-            borderRadius: AppRadius.lg,
-          ),
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(count, (i) {
+        return const Padding(
+          padding: EdgeInsets.only(bottom: AppSpacing.s12),
+          child: SkeletonShimmerBox(height: 88, borderRadius: AppRadius.lg),
         );
       }),
     );

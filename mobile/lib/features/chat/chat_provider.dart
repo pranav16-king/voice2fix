@@ -1,13 +1,14 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/config/api_config.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/network/api_client.dart';
 import '../../core/notifications/notification_service.dart';
+import '../../core/utils/local_file_bytes.dart';
 import '../auth/auth_provider.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
@@ -33,11 +34,20 @@ class ChatState {
   const ChatState({
     required this.sessionId,
     this.messages = const <ChatMessage>[],
+    this.recentSessions = const <RecentChatSession>[],
+    this.isLoadingRecentSessions = false,
     this.activeDraft,
     this.confirmedTicketId,
     this.confirmedDepartment,
     this.categories = const <CategoryOption>[],
     this.isSending = false,
+    this.isCheckingIntent = false,
+    this.isGrievancePipelineActive = false,
+    this.intentElapsedMs,
+    this.intentReason,
+    this.intentLanguage,
+    this.intentModel,
+    this.pendingQueryText,
     this.isRecording = false,
     this.isLiveStreaming = false,
     this.livePartialTranscript = '',
@@ -50,17 +60,28 @@ class ChatState {
     this.isModifying = false,
     this.isConfirming = false,
     this.isUploadingPhoto = false,
+    this.is3dAgentVisible = false,
+    this.liveTalkEnabled = true,
     this.playingMessageId,
     this.errorBanner,
   });
 
   final String sessionId;
   final List<ChatMessage> messages;
+  final List<RecentChatSession> recentSessions;
+  final bool isLoadingRecentSessions;
   final GrievanceDraft? activeDraft;
   final String? confirmedTicketId;
   final String? confirmedDepartment;
   final List<CategoryOption> categories;
   final bool isSending;
+  final bool isCheckingIntent;
+  final bool isGrievancePipelineActive;
+  final int? intentElapsedMs;
+  final String? intentReason;
+  final String? intentLanguage;
+  final String? intentModel;
+  final String? pendingQueryText;
   final bool isRecording;
   final bool isLiveStreaming;
   final String livePartialTranscript;
@@ -73,12 +94,16 @@ class ChatState {
   final bool isModifying;
   final bool isConfirming;
   final bool isUploadingPhoto;
+  final bool is3dAgentVisible;
+  final bool liveTalkEnabled;
   final String? playingMessageId;
   final String? errorBanner;
 
   ChatState copyWith({
     String? sessionId,
     List<ChatMessage>? messages,
+    List<RecentChatSession>? recentSessions,
+    bool? isLoadingRecentSessions,
     GrievanceDraft? activeDraft,
     bool clearDraft = false,
     String? confirmedTicketId,
@@ -86,6 +111,14 @@ class ChatState {
     String? confirmedDepartment,
     List<CategoryOption>? categories,
     bool? isSending,
+    bool? isCheckingIntent,
+    bool? isGrievancePipelineActive,
+    int? intentElapsedMs,
+    String? intentReason,
+    String? intentLanguage,
+    String? intentModel,
+    String? pendingQueryText,
+    bool clearIntentTelemetry = false,
     bool? isRecording,
     bool? isLiveStreaming,
     String? livePartialTranscript,
@@ -99,6 +132,8 @@ class ChatState {
     bool? isModifying,
     bool? isConfirming,
     bool? isUploadingPhoto,
+    bool? is3dAgentVisible,
+    bool? liveTalkEnabled,
     String? playingMessageId,
     bool clearPlayingMessage = false,
     String? errorBanner,
@@ -107,6 +142,9 @@ class ChatState {
     return ChatState(
       sessionId: sessionId ?? this.sessionId,
       messages: messages ?? this.messages,
+      recentSessions: recentSessions ?? this.recentSessions,
+      isLoadingRecentSessions:
+          isLoadingRecentSessions ?? this.isLoadingRecentSessions,
       activeDraft: clearDraft ? null : (activeDraft ?? this.activeDraft),
       confirmedTicketId: clearConfirmedTicket
           ? null
@@ -116,25 +154,44 @@ class ChatState {
           : (confirmedDepartment ?? this.confirmedDepartment),
       categories: categories ?? this.categories,
       isSending: isSending ?? this.isSending,
+      isCheckingIntent: clearIntentTelemetry
+          ? false
+          : (isCheckingIntent ?? this.isCheckingIntent),
+      isGrievancePipelineActive: clearIntentTelemetry
+          ? false
+          : (isGrievancePipelineActive ?? this.isGrievancePipelineActive),
+      intentElapsedMs: clearIntentTelemetry
+          ? null
+          : (intentElapsedMs ?? this.intentElapsedMs),
+      intentReason:
+          clearIntentTelemetry ? null : (intentReason ?? this.intentReason),
+      intentLanguage:
+          clearIntentTelemetry ? null : (intentLanguage ?? this.intentLanguage),
+      intentModel:
+          clearIntentTelemetry ? null : (intentModel ?? this.intentModel),
+      pendingQueryText: clearIntentTelemetry
+          ? null
+          : (pendingQueryText ?? this.pendingQueryText),
       isRecording: isRecording ?? this.isRecording,
       isLiveStreaming: isLiveStreaming ?? this.isLiveStreaming,
-      livePartialTranscript: livePartialTranscript ?? this.livePartialTranscript,
+      livePartialTranscript:
+          livePartialTranscript ?? this.livePartialTranscript,
       speechLangCode: speechLangCode ?? this.speechLangCode,
       autoSpeakReplies: autoSpeakReplies ?? this.autoSpeakReplies,
       isSpeaking: isSpeaking ?? this.isSpeaking,
-      latestAnalysis: clearLatestAnalysis
-          ? null
-          : (latestAnalysis ?? this.latestAnalysis),
+      latestAnalysis:
+          clearLatestAnalysis ? null : (latestAnalysis ?? this.latestAnalysis),
       recordingSeconds: recordingSeconds ?? this.recordingSeconds,
       waveformLevels: waveformLevels ?? this.waveformLevels,
       isModifying: isModifying ?? this.isModifying,
       isConfirming: isConfirming ?? this.isConfirming,
       isUploadingPhoto: isUploadingPhoto ?? this.isUploadingPhoto,
+      is3dAgentVisible: is3dAgentVisible ?? this.is3dAgentVisible,
+      liveTalkEnabled: liveTalkEnabled ?? this.liveTalkEnabled,
       playingMessageId: clearPlayingMessage
           ? null
           : (playingMessageId ?? this.playingMessageId),
-      errorBanner:
-          clearErrorBanner ? null : (errorBanner ?? this.errorBanner),
+      errorBanner: clearErrorBanner ? null : (errorBanner ?? this.errorBanner),
     );
   }
 }
@@ -147,51 +204,25 @@ class ChatNotifier extends Notifier<ChatState> {
   StreamSubscription<LiveSpeechEvent>? _speechSub;
   Completer<String?>? _speechFinalCompleter;
   bool _nativeSpeechDisabledForSession = false;
-
-  static const List<CategoryOption> _fallbackCategories = <CategoryOption>[
-    CategoryOption(
-      categoryId: 'C001',
-      category: 'Roads & Infrastructure',
-      subcategory: 'Potholes / damaged roads',
-      responsibleDepartment: 'Public Works Department',
-    ),
-    CategoryOption(
-      categoryId: 'C002',
-      category: 'Water Supply',
-      subcategory: 'Pipeline leakage',
-      responsibleDepartment: 'Water Supply Department',
-    ),
-    CategoryOption(
-      categoryId: 'C003',
-      category: 'Sanitation and Waste',
-      subcategory: 'Missed waste collection',
-      responsibleDepartment: 'Sanitation Department',
-    ),
-    CategoryOption(
-      categoryId: 'C004',
-      category: 'Electricity',
-      subcategory: 'Streetlight not working',
-      responsibleDepartment: 'Electrical Department',
-    ),
-    CategoryOption(
-      categoryId: 'C005',
-      category: 'Public Safety',
-      subcategory: 'Civic safety / harassment',
-      responsibleDepartment: 'Safety Cell',
-      sensitive: true,
-    ),
-  ];
+  Completer<void>? _speakCompleter;
+  int _speakRequestToken = 0;
+  bool? _omniVoiceAvailable;
+  DateTime? _omniVoiceRetryAt;
 
   @override
   ChatState build() {
+    final hardware = ref.read(voiceHardwareServiceProvider);
     ref.onDispose(() {
+      _speakRequestToken++;
+      _completePendingSpeech();
       _recTimer?.cancel();
       unawaited(_speechSub?.cancel());
       unawaited(_liveSpeech.cancelListening());
+      unawaited(hardware.stopAudio());
     });
     return ChatState(
       sessionId: _newSessionId(),
-      categories: _fallbackCategories,
+      categories: const <CategoryOption>[],
     );
   }
 
@@ -214,7 +245,18 @@ class ChatNotifier extends Notifier<ChatState> {
     state = state.copyWith(autoSpeakReplies: next);
   }
 
+  void _completePendingSpeech() {
+    final pending = _speakCompleter;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+    _speakCompleter = null;
+  }
+
   Future<void> stopSpeaking() async {
+    _speakRequestToken++;
+    _completePendingSpeech();
+    await _hardware.stopAudio();
     await _hardware.stopSpeaking();
     if (ref.mounted) {
       state = state.copyWith(isSpeaking: false);
@@ -222,7 +264,8 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   static String _newSessionId() {
-    final ts = DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase();
+    final ts =
+        DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase();
     return 'SES-$ts';
   }
 
@@ -237,7 +280,124 @@ class ChatNotifier extends Notifier<ChatState> {
     state = ChatState(
       sessionId: _newSessionId(),
       categories: state.categories,
+      recentSessions: state.recentSessions,
     );
+  }
+
+  Future<void> loadRecentSessions() async {
+    state =
+        state.copyWith(isLoadingRecentSessions: true, clearErrorBanner: true);
+    try {
+      final response = await _api.get<dynamic>('/api/chat/sessions');
+      if (!ref.mounted) return;
+      final data = response.data;
+      final rows = data is Map<String, dynamic> && data['sessions'] is List
+          ? (data['sessions'] as List<dynamic>)
+              .whereType<Map<String, dynamic>>()
+              .map(RecentChatSession.fromJson)
+              .where((session) => session.sessionId.isNotEmpty)
+              .toList(growable: false)
+          : const <RecentChatSession>[];
+      state = state.copyWith(
+        recentSessions: rows,
+        isLoadingRecentSessions: false,
+      );
+    } on ApiException catch (e) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          isLoadingRecentSessions: false,
+          errorBanner: e.message,
+        );
+      }
+    } catch (_) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          isLoadingRecentSessions: false,
+          errorBanner:
+              'Could not load recent chats. Check your connection and retry.',
+        );
+      }
+    }
+  }
+
+  Future<bool> openRecentSession(String sessionId) async {
+    try {
+      final response = await _api.get<dynamic>('/api/chat/sessions/$sessionId');
+      if (!ref.mounted || response.data is! Map<String, dynamic>) return false;
+      final data = response.data as Map<String, dynamic>;
+      final session = data['session'] is Map<String, dynamic>
+          ? data['session'] as Map<String, dynamic>
+          : const <String, dynamic>{};
+      final messages = data['messages'] is List
+          ? (data['messages'] as List<dynamic>)
+              .whereType<Map<String, dynamic>>()
+              .map(ChatMessage.fromStoredJson)
+              .toList(growable: true)
+          : <ChatMessage>[];
+      final drafts = data['drafts'] is List
+          ? (data['drafts'] as List<dynamic>)
+              .whereType<Map<String, dynamic>>()
+              .map(GrievanceDraft.fromJson)
+              .toList(growable: false)
+          : const <GrievanceDraft>[];
+      final latestDraft = drafts.lastOrNull;
+      final activeDraft = latestDraft != null &&
+              !latestDraft.isCancelled &&
+              latestDraft.status != 'SUBMITTED'
+          ? latestDraft
+          : null;
+      messages.removeWhere((message) => message.kind == ChatMessageKind.draft);
+      if (activeDraft != null) {
+        messages.add(ChatMessage(
+          id: 'MSG-DRF-${activeDraft.draftId}-v${activeDraft.version}',
+          sender: ChatSender.bot,
+          kind: ChatMessageKind.draft,
+          timestamp: activeDraft.versions.lastOrNull?.timestamp ??
+              DateTime.fromMillisecondsSinceEpoch(0),
+          draftId: activeDraft.draftId,
+        ));
+      }
+      messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      final lastAssistant = messages.lastWhere(
+        (message) =>
+            message.sender == ChatSender.bot && message.analysis != null,
+        orElse: () => ChatMessage(
+          id: '',
+          sender: ChatSender.bot,
+          kind: ChatMessageKind.text,
+          timestamp: DateTime.fromMillisecondsSinceEpoch(0),
+        ),
+      );
+      final List<GrievanceTicket> sessionTickets = messages
+          .map((m) => m.liveTicket)
+          .whereType<GrievanceTicket>()
+          .toList(growable: false);
+      for (final t in sessionTickets) {
+        ref.read(dashboardProvider.notifier).upsertTicket(t);
+      }
+      state = ChatState(
+        sessionId: sessionId,
+        messages: messages,
+        activeDraft: activeDraft,
+        categories: state.categories,
+        recentSessions: state.recentSessions,
+        latestAnalysis: lastAssistant.analysis,
+        speechLangCode: state.speechLangCode,
+        autoSpeakReplies: state.autoSpeakReplies,
+        liveTalkEnabled: state.liveTalkEnabled,
+      );
+      if (session['session_id'] == null) return false;
+      return true;
+    } on ApiException catch (e) {
+      if (ref.mounted) state = state.copyWith(errorBanner: e.message);
+      return false;
+    } catch (_) {
+      if (ref.mounted) {
+        state = state.copyWith(
+            errorBanner: 'Could not open this chat. Please try again.');
+      }
+      return false;
+    }
   }
 
   Future<void> loadCategories() async {
@@ -253,15 +413,23 @@ class ChatNotifier extends Notifier<ChatState> {
           }
         }
       }
-      if (parsed.isNotEmpty) {
-        state = state.copyWith(categories: parsed);
-      }
+      state = state.copyWith(categories: parsed, clearErrorBanner: true);
     } catch (_) {
-      // Keep fallback categories gracefully if offline.
+      // Keep the authoritative list empty when the API is unavailable.
+      // The screen can retry; never show invented category master records.
+      if (ref.mounted) {
+        state = state.copyWith(
+            errorBanner:
+                'Could not load categories. Check your connection and retry.');
+      }
     }
   }
 
-  Future<void> sendTextMessage(String rawText) async {
+  Future<void> sendTextMessage(
+    String rawText, {
+    String? intentHint,
+    bool? speakReplyOverride,
+  }) async {
     final text = rawText.trim();
     if (text.isEmpty || state.isSending) return;
 
@@ -277,26 +445,39 @@ class ChatNotifier extends Notifier<ChatState> {
     state = state.copyWith(
       messages: <ChatMessage>[...state.messages, userMsg],
       isSending: true,
+      isCheckingIntent: intentHint == null,
+      isGrievancePipelineActive: intentHint == 'grievance',
+      pendingQueryText: text,
       clearErrorBanner: true,
     );
 
-    await _dispatchTextToBackend(userMsg);
+    await _dispatchTextToBackend(
+      userMsg,
+      speakReply: speakReplyOverride ?? false,
+      intentHint: intentHint,
+    );
   }
 
   Future<void> retryFailedMessage(ChatMessage failed) async {
     if (state.isSending) return;
     final updated = state.messages.map((m) {
       if (m.id == failed.id) {
-        return m.copyWith(isPending: true, isFailed: false, queuedOffline: false);
+        return m.copyWith(
+            isPending: true, isFailed: false, queuedOffline: false);
       }
       return m;
     }).toList(growable: false);
     state = state.copyWith(
       messages: updated,
       isSending: true,
+      isCheckingIntent: true,
+      isGrievancePipelineActive: false,
+      pendingQueryText: failed.text,
       clearErrorBanner: true,
     );
-    await _dispatchTextToBackend(failed.copyWith(isPending: true, isFailed: false));
+    await _dispatchTextToBackend(
+        failed.copyWith(isPending: true, isFailed: false),
+        sourceMode: failed.isVoiceTurn ? 'VOICE' : 'TEXT');
   }
 
   Future<void> _dispatchTextToBackend(
@@ -304,7 +485,92 @@ class ChatNotifier extends Notifier<ChatState> {
     bool speakReply = false,
     String? explicitLanguage,
     String sourceMode = 'TEXT',
+    String? intentHint,
   }) async {
+    String? resolvedIntent = intentHint;
+    int? resolvedIntentMs;
+    String? resolvedIntentReason;
+
+    if (sourceMode != 'VOICE' &&
+        (resolvedIntent == null || resolvedIntent.isEmpty)) {
+      final sw = Stopwatch()..start();
+      try {
+        final intentResp = await _api.post<dynamic>(
+          '/api/chat/intent',
+          data: <String, dynamic>{
+            'session_id': state.sessionId,
+            'text': userMsg.text,
+            'language': explicitLanguage ?? _effectiveSpeechLang,
+            'source_mode': sourceMode,
+            if (state.activeDraft != null && !state.activeDraft!.isCancelled)
+              'draft_id': state.activeDraft!.draftId,
+          },
+          options: Options(
+            sendTimeout: const Duration(seconds: 6),
+            receiveTimeout: const Duration(seconds: 12),
+          ),
+        );
+        sw.stop();
+        if (!ref.mounted) return;
+        final d = intentResp.data;
+        if (d is Map<String, dynamic>) {
+          final isGrv = d['is_grievance'] == true ||
+              (d['intent']?.toString().trim().toLowerCase() == 'grievance');
+          resolvedIntent = isGrv ? 'grievance' : 'query';
+          resolvedIntentMs = (d['elapsed_ms'] is num)
+              ? (d['elapsed_ms'] as num).toInt()
+              : sw.elapsedMilliseconds;
+          resolvedIntentReason = d['reason']?.toString();
+          state = state.copyWith(
+            isCheckingIntent: false,
+            isGrievancePipelineActive: isGrv,
+            intentElapsedMs: resolvedIntentMs,
+            intentReason: resolvedIntentReason,
+            intentLanguage: d['language']?.toString(),
+            intentModel: d['model']?.toString(),
+          );
+        }
+      } on ApiException catch (e) {
+        sw.stop();
+        if (e.statusCode == 401 || e.statusCode == 403) {
+          if (!ref.mounted) return;
+          _markMessageFailed(userMsg.id, e.message,
+              isOffline: e.isNetworkError || e.isTimeout);
+          return;
+        }
+        if (ref.mounted) {
+          state = state.copyWith(isCheckingIntent: false);
+        }
+      } catch (_) {
+        sw.stop();
+        if (ref.mounted) {
+          state = state.copyWith(isCheckingIntent: false);
+        }
+      }
+    }
+
+    final listen = userMsg.isVoiceTurn &&
+        state.liveTalkEnabled &&
+        state.is3dAgentVisible &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android;
+    final starting = listen ? _startLiveSpeechRecognizer(monitor: true) : null;
+    bool pending() =>
+        ref.mounted &&
+        state.messages.any((m) => m.id == userMsg.id && m.isPending);
+    Future<bool> acceptResponse() async {
+      if (!pending()) return false;
+      if (starting != null && await starting && pending()) {
+        if (_monitoring && _heardSpeech) {
+          await _speechFinalCompleter?.future
+              .timeout(const Duration(seconds: 25), onTimeout: () => null);
+        }
+        if (!pending()) return false;
+        if (_monitoring) await cancelRecording();
+      }
+      return pending();
+    }
+
     try {
       final response = await _api.post<dynamic>(
         '/api/chat/message',
@@ -314,17 +580,23 @@ class ChatNotifier extends Notifier<ChatState> {
           'text': userMsg.text,
           'language': explicitLanguage ?? _effectiveSpeechLang,
           'source_mode': sourceMode,
+          if (resolvedIntent != null && resolvedIntent.isNotEmpty)
+            'intent': resolvedIntent,
+          if (resolvedIntentMs != null) 'intent_ms': resolvedIntentMs,
+          if (resolvedIntentReason != null && resolvedIntentReason.isNotEmpty)
+            'intent_reason': resolvedIntentReason,
           if (state.activeDraft != null && !state.activeDraft!.isCancelled)
             'draft_id': state.activeDraft!.draftId,
         },
       );
-      if (!ref.mounted) return;
+      if (!await acceptResponse()) return;
       _applyChatResponse(userMsg.id, response.data, speakReply: speakReply);
     } on ApiException catch (e) {
-      if (!ref.mounted) return;
-      _markMessageFailed(userMsg.id, e.message, isOffline: e.isNetworkError || e.isTimeout);
+      if (!await acceptResponse()) return;
+      _markMessageFailed(userMsg.id, e.message,
+          isOffline: e.isNetworkError || e.isTimeout);
     } catch (_) {
-      if (!ref.mounted) return;
+      if (!await acceptResponse()) return;
       _markMessageFailed(
         userMsg.id,
         'Unable to reach assistant. Check your connection and retry.',
@@ -333,7 +605,8 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
-  void _markMessageFailed(String msgId, String reason, {bool isOffline = false}) {
+  void _markMessageFailed(String msgId, String reason,
+      {bool isOffline = false}) {
     final updated = state.messages.map((m) {
       if (m.id == msgId) {
         return m.copyWith(
@@ -347,12 +620,14 @@ class ChatNotifier extends Notifier<ChatState> {
     state = state.copyWith(
       messages: updated,
       isSending: false,
+      clearIntentTelemetry: true,
       errorBanner: reason,
     );
   }
 
   Future<bool> startRecording() async {
     if (state.isRecording || state.isSending) return false;
+    _liveSpeech.unlockAudioGesture();
     await stopSpeaking();
 
     final liveSupported =
@@ -366,8 +641,14 @@ class ChatNotifier extends Notifier<ChatState> {
     return _startHardwareAudioRecorder();
   }
 
-  Future<bool> _startLiveSpeechRecognizer() async {
-    await _speechSub?.cancel();
+  bool _monitoring = false;
+  bool _heardSpeech = false;
+
+  Future<bool> _startLiveSpeechRecognizer({bool monitor = false}) async {
+    _monitoring = monitor;
+    _heardSpeech = false;
+    if (_speechSub != null) await _speechSub?.cancel();
+    if (!ref.mounted || (monitor && !_monitoring)) return false;
     _speechFinalCompleter = Completer<String?>();
     final targetLang = _effectiveSpeechLang;
 
@@ -384,12 +665,22 @@ class ChatNotifier extends Notifier<ChatState> {
             );
           }
           break;
+        case 'speech_start':
+          _heardSpeech = true;
+          break;
         case 'partial':
+          if (event.text.isNotEmpty) _heardSpeech = true;
           if (event.text.isNotEmpty) {
             state = state.copyWith(livePartialTranscript: event.text);
           }
           break;
         case 'final':
+          if (monitor &&
+              event.text.isEmpty &&
+              state.livePartialTranscript.isEmpty) {
+            await cancelRecording();
+            return;
+          }
           final txt = event.text.isNotEmpty
               ? event.text
               : state.livePartialTranscript.trim();
@@ -414,6 +705,22 @@ class ChatNotifier extends Notifier<ChatState> {
               await _finalizeLiveTranscriptSubmission(partial, targetLang);
             }
           } else {
+            if (monitor) {
+              if (event.errorCode == 6 || event.errorCode == 7) {
+                _heardSpeech = false;
+                await Future<void>.delayed(const Duration(milliseconds: 250));
+                if (!ref.mounted ||
+                    !_monitoring ||
+                    !state.isSending ||
+                    !state.is3dAgentVisible ||
+                    !state.liveTalkEnabled) return;
+                _speechFinalCompleter = Completer<String?>();
+                if (await _liveSpeech.startListening(languageCode: targetLang))
+                  return;
+              }
+              await cancelRecording();
+              return;
+            }
             // Native SpeechRecognizer unavailable or errored cleanly before any speech -> fall back to audio recorder
             if (_speechFinalCompleter != null &&
                 !_speechFinalCompleter!.isCompleted) {
@@ -445,7 +752,13 @@ class ChatNotifier extends Notifier<ChatState> {
 
     final ok = await _liveSpeech.startListening(languageCode: targetLang);
     if (!ref.mounted) return false;
-    if (!ok) {
+    if (!ok ||
+        (monitor &&
+            (!_monitoring ||
+                !state.is3dAgentVisible ||
+                !state.liveTalkEnabled))) {
+      if (ok) await _liveSpeech.cancelListening();
+      _monitoring = false;
       await _speechSub?.cancel();
       _speechSub = null;
       return false;
@@ -491,7 +804,8 @@ class ChatNotifier extends Notifier<ChatState> {
     );
 
     _recTimer?.cancel();
-    _recTimer = Timer.periodic(const Duration(milliseconds: 500), (timer) async {
+    _recTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (timer) async {
       if (!ref.mounted || !state.isRecording) {
         timer.cancel();
         return;
@@ -499,8 +813,9 @@ class ChatNotifier extends Notifier<ChatState> {
       final amp = await _hardware.readNormalizedAmplitude();
       if (!ref.mounted) return;
       final nextLevels = <double>[...state.waveformLevels.skip(1), amp];
-      final nextSecs =
-          timer.tick % 2 == 0 ? state.recordingSeconds + 1 : state.recordingSeconds;
+      final nextSecs = timer.tick % 2 == 0
+          ? state.recordingSeconds + 1
+          : state.recordingSeconds;
       state = state.copyWith(
         recordingSeconds: nextSecs,
         waveformLevels: nextLevels,
@@ -513,16 +828,28 @@ class ChatNotifier extends Notifier<ChatState> {
     String spokenText,
     String targetLang,
   ) async {
-    _recTimer?.cancel();
-    await _speechSub?.cancel();
-    _speechSub = null;
+    if (!state.isRecording || !state.isLiveStreaming) return;
     final clean = spokenText.trim();
+    final interrupted = _monitoring;
+    _monitoring = false;
+    _recTimer?.cancel();
+    final sub = _speechSub;
+    _speechSub = null;
     state = state.copyWith(
+      messages: interrupted && clean.isNotEmpty
+          ? state.messages
+              .map((m) => m.isPending && m.isVoiceTurn
+                  ? m.copyWith(isPending: false)
+                  : m)
+              .toList()
+          : state.messages,
       isRecording: false,
       isLiveStreaming: false,
       livePartialTranscript: '',
       recordingSeconds: 0,
     );
+    await sub?.cancel();
+    if (!ref.mounted) return;
     if (clean.isEmpty) {
       state = state.copyWith(
         errorBanner: 'No clear speech captured. Please speak clearly or type.',
@@ -538,10 +865,14 @@ class ChatNotifier extends Notifier<ChatState> {
       text: clean,
       transcript: clean,
       isPending: true,
+      isVoiceTurn: true,
     );
     state = state.copyWith(
       messages: <ChatMessage>[...state.messages, userMsg],
       isSending: true,
+      isCheckingIntent: false,
+      isGrievancePipelineActive: false,
+      pendingQueryText: clean,
       clearErrorBanner: true,
     );
     await _dispatchTextToBackend(
@@ -553,6 +884,9 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   Future<void> cancelRecording() async {
+    _monitoring = false;
+    if (_speechFinalCompleter?.isCompleted == false)
+      _speechFinalCompleter!.complete(null);
     _recTimer?.cancel();
     if (state.isLiveStreaming) {
       await _speechSub?.cancel();
@@ -642,6 +976,7 @@ class ChatNotifier extends Notifier<ChatState> {
       voiceDurationSeconds: durationSeconds,
       waveformBars: state.waveformLevels,
       isPending: true,
+      isVoiceTurn: true,
     );
 
     state = state.copyWith(
@@ -652,11 +987,8 @@ class ChatNotifier extends Notifier<ChatState> {
 
     try {
       Uint8List? uploadBytes = bytes;
-      if (uploadBytes == null && !kIsWeb && filePath != null) {
-        final file = File(filePath);
-        if (await file.exists()) {
-          uploadBytes = await file.readAsBytes();
-        }
+      if (uploadBytes == null && filePath != null && filePath.isNotEmpty) {
+        uploadBytes = await readLocalOrBlobBytes(filePath);
       }
 
       final entry = MultipartFileEntry(
@@ -682,7 +1014,8 @@ class ChatNotifier extends Notifier<ChatState> {
       _applyChatResponse(msgId, response.data, speakReply: true);
     } on ApiException catch (e) {
       if (!ref.mounted) return;
-      _markMessageFailed(msgId, e.message, isOffline: e.isNetworkError || e.isTimeout);
+      _markMessageFailed(msgId, e.message,
+          isOffline: e.isNetworkError || e.isTimeout);
     } catch (_) {
       if (!ref.mounted) return;
       _markMessageFailed(
@@ -702,15 +1035,19 @@ class ChatNotifier extends Notifier<ChatState> {
     String? botReply;
     String? speakText;
     String? transcript;
+    String? returnedIntent;
+    List<AgentTraceStep> parsedSteps = const <AgentTraceStep>[];
     LiveVoiceAnalysis? parsedAnalysis;
     GrievanceDraft? parsedDraft;
 
     if (data is Map<String, dynamic>) {
       returnedSession = data['session_id']?.toString();
+      returnedIntent = data['intent']?.toString();
       transcript = (data['transcript'] ??
               data['verbatim_text'] ??
               (data['transcription'] is Map<String, dynamic>
-                  ? (data['transcription'] as Map<String, dynamic>)['verbatim_text']
+                  ? (data['transcription']
+                      as Map<String, dynamic>)['verbatim_text']
                   : null))
           ?.toString();
       botReply = (data['reply'] ??
@@ -720,9 +1057,20 @@ class ChatNotifier extends Notifier<ChatState> {
           ?.toString();
       speakText = data['speak_text']?.toString();
 
+      final rawSteps = data['agent_steps'];
+      if (rawSteps is List) {
+        parsedSteps = rawSteps
+            .whereType<Map<String, dynamic>>()
+            .map(AgentTraceStep.fromJson)
+            .toList(growable: false);
+      }
+
       final rawAnalysis = data['analysis'];
       if (rawAnalysis is Map<String, dynamic>) {
-        parsedAnalysis = LiveVoiceAnalysis.fromJson(rawAnalysis);
+        parsedAnalysis = LiveVoiceAnalysis.fromJson(
+          rawAnalysis,
+          agentSteps: parsedSteps.isNotEmpty ? parsedSteps : null,
+        );
       }
 
       final rawDraft = data['draft'];
@@ -739,36 +1087,50 @@ class ChatNotifier extends Notifier<ChatState> {
       }
     }
 
+    final effIntent = returnedIntent ??
+        parsedAnalysis?.intent ??
+        (parsedDraft != null ? 'grievance' : 'query');
+    final isVoiceTurn = state.messages
+            .where((m) => m.id == userMsgId)
+            .firstOrNull
+            ?.isVoiceTurn ==
+        true;
+
     var nextMessages = state.messages.map((m) {
       if (m.id == userMsgId) {
         return m.copyWith(
           isPending: false,
           isFailed: false,
           transcript: transcript ?? m.transcript,
+          intent: effIntent,
         );
       }
       return m;
     }).toList();
 
-    if (botReply != null && botReply.trim().isNotEmpty) {
+    final responseText = (botReply ?? '').trim().isNotEmpty
+        ? botReply!.trim()
+        : (speakText ?? '').trim();
+    if (responseText.isNotEmpty) {
       nextMessages.add(
         ChatMessage(
           id: 'MSG-B-${DateTime.now().microsecondsSinceEpoch}',
           sender: ChatSender.bot,
           kind: ChatMessageKind.text,
           timestamp: DateTime.now(),
-          text: botReply.trim(),
+          text: responseText,
           speakText: speakText?.trim(),
+          intent: effIntent,
           analysis: parsedAnalysis,
+          agentSteps: parsedSteps,
         ),
       );
     }
 
     if (parsedDraft != null) {
       // Remove older inline draft bubbles so latest version sits cleanly at the bottom.
-      nextMessages = nextMessages
-          .where((m) => m.kind != ChatMessageKind.draft)
-          .toList();
+      nextMessages =
+          nextMessages.where((m) => m.kind != ChatMessageKind.draft).toList();
       nextMessages.add(
         ChatMessage(
           id: 'MSG-DRF-${parsedDraft.draftId}-v${parsedDraft.version}',
@@ -776,6 +1138,9 @@ class ChatNotifier extends Notifier<ChatState> {
           kind: ChatMessageKind.draft,
           timestamp: DateTime.now(),
           draftId: parsedDraft.draftId,
+          intent: 'grievance',
+          analysis: parsedAnalysis,
+          agentSteps: parsedSteps,
         ),
       );
     }
@@ -786,13 +1151,15 @@ class ChatNotifier extends Notifier<ChatState> {
       activeDraft: parsedDraft ?? state.activeDraft,
       latestAnalysis: parsedAnalysis ?? state.latestAnalysis,
       isSending: false,
+      clearIntentTelemetry: true,
       clearConfirmedTicket: parsedDraft != null,
     );
 
     final toSpeak = (speakText != null && speakText.trim().isNotEmpty)
         ? speakText.trim()
         : (botReply ?? '').trim();
-    if (speakReply && state.autoSpeakReplies && toSpeak.isNotEmpty) {
+    if ((isVoiceTurn || (speakReply && state.autoSpeakReplies)) &&
+        toSpeak.isNotEmpty) {
       final ttsLang = parsedAnalysis?.detectedLanguage ??
           parsedDraft?.language ??
           _effectiveSpeechLang;
@@ -823,7 +1190,8 @@ class ChatNotifier extends Notifier<ChatState> {
       String? botReply;
       GrievanceDraft? updatedDraft;
       if (data is Map<String, dynamic>) {
-        botReply = (data['reply'] ?? data['message'] ?? data['question'])?.toString();
+        botReply =
+            (data['reply'] ?? data['message'] ?? data['question'])?.toString();
         final rawDraft = data['draft'];
         if (rawDraft is Map<String, dynamic>) {
           updatedDraft = GrievanceDraft.fromJson(
@@ -858,6 +1226,113 @@ class ChatNotifier extends Notifier<ChatState> {
         state = state.copyWith(isModifying: false, errorBanner: msg);
       }
       return (ok: false, reply: null, error: msg);
+    }
+  }
+
+  /// Creates a fresh draft from the Manual Grievance Form (`POST /api/drafts/manual`)
+  /// and runs AI Agents + Polish verification cleanly.
+  Future<
+      ({
+        bool ok,
+        GrievanceDraft? draft,
+        PolishSuggestionResult? polish,
+        String? error
+      })> createDraftManually({
+    String? categoryId,
+    required String category,
+    String? subcategory,
+    required String location,
+    String? ward,
+    required DraftUrgency urgency,
+    required String description,
+    PickedEvidenceImage? pendingPhoto,
+  }) async {
+    final userMsgId = 'MSG-MAN-${DateTime.now().microsecondsSinceEpoch}';
+    final userMsg = ChatMessage(
+      id: userMsgId,
+      sender: ChatSender.user,
+      kind: ChatMessageKind.text,
+      timestamp: DateTime.now(),
+      text: category.trim().isEmpty
+          ? '${description.trim()}\n(${location.trim()})'
+          : '${description.trim()}\n($category · ${location.trim()})',
+      intent: 'grievance',
+      isPending: true,
+    );
+    state = state.copyWith(
+      messages: <ChatMessage>[...state.messages, userMsg],
+      isModifying: true,
+      isSending: true,
+      clearErrorBanner: true,
+    );
+
+    try {
+      final response = await _api.post<dynamic>(
+        '/api/drafts/manual',
+        data: <String, dynamic>{
+          if (categoryId != null && categoryId.isNotEmpty)
+            'category_id': categoryId,
+          if (category.trim().isNotEmpty) 'category': category.trim(),
+          if (subcategory != null && subcategory.isNotEmpty)
+            'subcategory': subcategory,
+          'location': location.trim(),
+          if (ward != null && ward.trim().isNotEmpty) 'ward': ward.trim(),
+          'urgency': urgency.apiValue,
+          'description': description.trim(),
+          'session_id': state.sessionId,
+          'language': _langCode,
+        },
+      );
+      if (!ref.mounted) {
+        return (ok: false, draft: null, polish: null, error: null);
+      }
+
+      _applyChatResponse(userMsgId, response.data,
+          speakReply: state.autoSpeakReplies);
+
+      final data = response.data;
+      PolishSuggestionResult? polish;
+      if (data is Map<String, dynamic>) {
+        final rawPolish = data['polish'] ?? data['polish_suggestion'];
+        if (rawPolish is Map<String, dynamic> &&
+            rawPolish['improved'] != null) {
+          final rawChanges = rawPolish['changes'];
+          polish = PolishSuggestionResult(
+            improved: rawPolish['improved'].toString(),
+            improvedEn: rawPolish['improved_en']?.toString(),
+            changes: rawChanges is List
+                ? rawChanges.map((e) => e.toString()).toList(growable: false)
+                : const <String>[],
+          );
+        }
+      }
+
+      final created = state.activeDraft;
+      if (pendingPhoto != null && created != null) {
+        await attachEvidenceImage(created.draftId, pendingPhoto);
+      }
+
+      if (ref.mounted) {
+        state = state.copyWith(isModifying: false, isSending: false);
+      }
+      return (ok: true, draft: state.activeDraft, polish: polish, error: null);
+    } on ApiException catch (e) {
+      if (!ref.mounted) {
+        return (ok: false, draft: null, polish: null, error: e.message);
+      }
+      _markMessageFailed(userMsgId, e.message,
+          isOffline: e.isNetworkError || e.isTimeout);
+      state = state.copyWith(
+          isModifying: false, isSending: false, errorBanner: e.message);
+      return (ok: false, draft: null, polish: null, error: e.message);
+    } catch (_) {
+      const msg = 'Unable to submit manual report right now.';
+      if (ref.mounted) {
+        _markMessageFailed(userMsgId, msg, isOffline: true);
+        state = state.copyWith(
+            isModifying: false, isSending: false, errorBanner: msg);
+      }
+      return (ok: false, draft: null, polish: null, error: msg);
     }
   }
 
@@ -1041,16 +1516,19 @@ class ChatNotifier extends Notifier<ChatState> {
           ? resData['attachment'] as Map<String, dynamic>
           : resData;
 
-      DraftAttachment newAtt = DraftAttachment.fromJson(attMap).copyWith(
+      final DraftAttachment newAtt = DraftAttachment.fromJson(attMap).copyWith(
+        filename: picked.filename,
+        sizeBytes: picked.bytes.length,
         localBytes: picked.bytes,
         assetPath: picked.assetPath,
       );
       if (newAtt.attId.isEmpty) {
-        newAtt = newAtt.copyWith(
-          attId: 'ATT-${DateTime.now().millisecondsSinceEpoch}',
-          filename: picked.filename,
-          sizeBytes: picked.bytes.length,
+        state = state.copyWith(
+          isUploadingPhoto: false,
+          errorBanner:
+              'The server did not return an attachment reference. The photo was not added.',
         );
+        return false;
       }
 
       if (resData['draft'] is Map<String, dynamic>) {
@@ -1064,7 +1542,9 @@ class ChatNotifier extends Notifier<ChatState> {
         }).toList(growable: false);
         _syncDraftIntoMessages(
           serverDraft.copyWith(
-            attachments: updatedAtts.isNotEmpty ? updatedAtts : <DraftAttachment>[newAtt],
+            attachments: updatedAtts.isNotEmpty
+                ? updatedAtts
+                : <DraftAttachment>[newAtt],
             changedFields: const <String>['photos'],
           ),
         );
@@ -1152,9 +1632,10 @@ class ChatNotifier extends Notifier<ChatState> {
           ticketId =
               (data['ticket_id'] ?? data['id'] ?? data['grievance_id'] ?? '')
                   .toString();
-          department =
-              (data['department'] ?? data['responsible_department'] ?? department)
-                  .toString();
+          department = (data['department'] ??
+                  data['responsible_department'] ??
+                  department)
+              .toString();
           if (ticketId.isNotEmpty) {
             createdTicket = GrievanceTicket.fromJson(<String, dynamic>{
               ...data,
@@ -1168,28 +1649,53 @@ class ChatNotifier extends Notifier<ChatState> {
         }
       }
 
+      if (ticketId.isNotEmpty && createdTicket == null) {
+        createdTicket = GrievanceTicket.fromJson(<String, dynamic>{
+          'ticket_id': ticketId,
+          'status': 'RECEIVED',
+          'department': department,
+          'category': state.activeDraft?.category ?? 'General',
+          'subcategory': state.activeDraft?.subcategory ?? '',
+          'description': state.activeDraft?.description ?? '',
+          'complaint_text': state.activeDraft?.description ?? '',
+          'location': state.activeDraft?.location ?? '',
+          'broad_location_taluka': state.activeDraft?.broadLocationTaluka ?? '',
+          'broad_location_locality':
+              state.activeDraft?.broadLocationLocality ?? '',
+          'priority_band': state.activeDraft?.urgency.apiValue ?? 'MEDIUM',
+        });
+      }
+
       if (createdTicket != null) {
         ref.read(dashboardProvider.notifier).upsertTicket(createdTicket);
       }
 
-      final resolvedTicketId =
-          ticketId.isNotEmpty ? ticketId : 'GRV-SUBMITTED';
+      final resolvedTicketId = ticketId.isNotEmpty ? ticketId : 'GRV-SUBMITTED';
       final confirmedDraft = state.activeDraft?.copyWith(status: 'CONFIRMED');
-      final ticketMsg = ChatMessage(
-        id: 'MSG-TKT-${DateTime.now().microsecondsSinceEpoch}',
-        sender: ChatSender.bot,
-        kind: ChatMessageKind.ticket,
-        timestamp: DateTime.now(),
-        ticketId: resolvedTicketId,
-        department: department,
-        draftId: draftId,
+      final alreadyHasCard = state.messages.any(
+        (m) =>
+            m.kind == ChatMessageKind.ticket && m.ticketId == resolvedTicketId,
       );
+      final nextMessages = <ChatMessage>[
+        ...state.messages,
+        if (!alreadyHasCard)
+          ChatMessage(
+            id: 'MSG-TKT-${DateTime.now().microsecondsSinceEpoch}',
+            sender: ChatSender.bot,
+            kind: ChatMessageKind.ticket,
+            timestamp: DateTime.now(),
+            ticketId: resolvedTicketId,
+            department: department,
+            draftId: draftId,
+            liveTicket: createdTicket,
+          ),
+      ];
 
       state = state.copyWith(
         activeDraft: confirmedDraft,
         confirmedTicketId: resolvedTicketId,
         confirmedDepartment: department,
-        messages: <ChatMessage>[...state.messages, ticketMsg],
+        messages: nextMessages,
         isConfirming: false,
       );
 
@@ -1269,6 +1775,55 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
+  /// Marks optional photo prompt declined on [draftId] so citizen can continue cleanly.
+  Future<void> skipOptionalPhoto(String draftId) async {
+    final current = state.activeDraft;
+    if (current != null && current.draftId == draftId) {
+      final filtered =
+          current.missingDetails.where((m) => m != 'photo_optional').toList();
+      _syncDraftIntoMessages(
+        current.copyWith(missingDetails: filtered, photoDeclined: true),
+      );
+    }
+    try {
+      await _api.post<dynamic>('/api/drafts/$draftId/skip-photo');
+    } catch (_) {
+      // Optimistic decline preserves flow even if network blips.
+    }
+  }
+
+  /// Refreshes authoritative status, priority, and attachments for a ticket rendered in chat.
+  Future<GrievanceTicket?> refreshTicketForChat(String ticketId) async {
+    if (ticketId.trim().isEmpty) return null;
+    try {
+      final response = await _api.get<dynamic>('/api/grievances/$ticketId');
+      if (!ref.mounted) return null;
+      final data = response.data;
+      final rawTicket = data is Map<String, dynamic>
+          ? (data['ticket'] is Map<String, dynamic>
+              ? data['ticket'] as Map<String, dynamic>
+              : data)
+          : null;
+      if (rawTicket == null) return null;
+      final fresh = GrievanceTicket.fromJson(rawTicket);
+      ref.read(dashboardProvider.notifier).upsertTicket(fresh);
+      final updatedMsgs = state.messages.map((m) {
+        if (m.kind == ChatMessageKind.ticket && m.ticketId == fresh.ticketId) {
+          return m.copyWith(
+            liveTicket: fresh,
+            department:
+                fresh.department.isNotEmpty ? fresh.department : m.department,
+          );
+        }
+        return m;
+      }).toList(growable: false);
+      state = state.copyWith(messages: updatedMsgs);
+      return fresh;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> togglePlayVoice(ChatMessage message) async {
     if (state.playingMessageId == message.id) {
       await _hardware.stopAudio();
@@ -1291,27 +1846,199 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
+  void unlockAudioGesture() {
+    _liveSpeech.unlockAudioGesture();
+  }
+
+  Future<void> open3dAgentDock({bool autoListen = true}) async {
+    _liveSpeech.unlockAudioGesture();
+    state = state.copyWith(is3dAgentVisible: true, clearErrorBanner: true);
+    if (autoListen && !state.isRecording && !state.isSending) {
+      await startRecording();
+    }
+  }
+
+  Future<void> close3dAgentDock() async {
+    if (state.isRecording || _monitoring) {
+      await cancelRecording();
+    }
+    await stopSpeaking();
+    if (!ref.mounted) return;
+    state = state.copyWith(is3dAgentVisible: false);
+  }
+
+  Future<void> toggle3dAgentDock({bool autoListen = true}) async {
+    if (state.is3dAgentVisible) {
+      await close3dAgentDock();
+    } else {
+      await open3dAgentDock(autoListen: autoListen);
+    }
+  }
+
+  void toggleLiveTalk() {
+    if (_monitoring) unawaited(cancelRecording());
+    state = state.copyWith(liveTalkEnabled: !state.liveTalkEnabled);
+  }
+
   Future<void> readAloud(String text, {String? languageCode}) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
+    _liveSpeech.unlockAudioGesture();
     final targetLang = languageCode ??
         state.latestAnalysis?.detectedLanguage ??
         state.activeDraft?.language ??
         _langCode;
+    final requestToken = ++_speakRequestToken;
+    _completePendingSpeech();
+    await _hardware.stopAudio();
+    await _hardware.stopSpeaking();
+    if (!ref.mounted || requestToken != _speakRequestToken) return;
+
     state = state.copyWith(isSpeaking: true);
     try {
-      await _hardware.speakText(clean, languageCode: targetLang);
+      final playedViaOmniVoice = await _playClonedVoiceFromBackend(
+        clean,
+        languageCode: targetLang,
+        requestToken: requestToken,
+      );
+      if (!playedViaOmniVoice &&
+          ref.mounted &&
+          requestToken == _speakRequestToken) {
+        await _hardware.speakText(clean, languageCode: targetLang);
+      }
     } finally {
-      if (ref.mounted) {
+      if (ref.mounted && requestToken == _speakRequestToken) {
         state = state.copyWith(isSpeaking: false);
       }
     }
   }
 
+  Future<bool> _playClonedVoiceFromBackend(
+    String text, {
+    required String languageCode,
+    required int requestToken,
+  }) async {
+    try {
+      if (_omniVoiceAvailable == false &&
+          _omniVoiceRetryAt != null &&
+          DateTime.now().isBefore(_omniVoiceRetryAt!)) {
+        return false;
+      }
+
+      if (_omniVoiceAvailable != true) {
+        final statusRes = await _api.get<dynamic>(
+          '/api/tts/status',
+          options: Options(
+            receiveTimeout: const Duration(seconds: 2),
+            extra: const <String, dynamic>{'skipAuth': true},
+          ),
+        );
+        if (!ref.mounted || requestToken != _speakRequestToken) {
+          return true;
+        }
+        final statusMap = statusRes.data;
+        final isReady = statusMap is Map &&
+            statusMap['enabled'] == true &&
+            statusMap['ready'] == true;
+        if (!isReady) {
+          _omniVoiceAvailable = false;
+          _omniVoiceRetryAt = DateTime.now().add(const Duration(minutes: 5));
+          return false;
+        }
+        _omniVoiceAvailable = true;
+      }
+
+      final response = await _api.post<dynamic>(
+        '/api/tts/speak',
+        data: <String, dynamic>{
+          'text': text,
+          'language': languageCode,
+          'mode': 'instant',
+        },
+        options: Options(
+          sendTimeout: const Duration(seconds: 4),
+          receiveTimeout: const Duration(seconds: 4),
+          extra: const <String, dynamic>{'skipAuth': true},
+        ),
+      );
+      if (!ref.mounted || requestToken != _speakRequestToken) {
+        return true;
+      }
+      final payload = response.data;
+      if (payload is Map && payload['available'] == false) {
+        _omniVoiceAvailable = false;
+        _omniVoiceRetryAt = DateTime.now().add(const Duration(minutes: 5));
+        return false;
+      }
+      final audioRel = payload is Map ? payload['audio_url']?.toString() : null;
+      if (audioRel == null || audioRel.trim().isEmpty) {
+        return false;
+      }
+      final pending = payload is Map && payload['pending'] == true;
+      final cacheKey = payload is Map ? payload['cache_key']?.toString() : null;
+      if (pending && (cacheKey == null || cacheKey.isEmpty)) return false;
+      if (pending && !await _waitForOmniVoiceAudio(cacheKey!, requestToken)) {
+        return false;
+      }
+      if (!ref.mounted || requestToken != _speakRequestToken) return true;
+      final fullAudioUrl = ApiConfig.resolveMediaUrl(_api.baseUrl, audioRel);
+      final completer = Completer<void>();
+      _speakCompleter = completer;
+      final started = await _hardware.playAudio(
+        fullAudioUrl,
+        onComplete: () {
+          if (!completer.isCompleted) {
+            completer.complete();
+          }
+        },
+      );
+      if (!started) {
+        if (!completer.isCompleted) completer.complete();
+        if (identical(_speakCompleter, completer)) _speakCompleter = null;
+        return false;
+      }
+      await completer.future.timeout(
+        const Duration(seconds: 90),
+        onTimeout: () {},
+      );
+      if (identical(_speakCompleter, completer)) {
+        _speakCompleter = null;
+      }
+      return true;
+    } on ApiException catch (exc) {
+      if (exc.statusCode == 503 || exc.statusCode == 404) {
+        _omniVoiceAvailable = false;
+        _omniVoiceRetryAt = DateTime.now().add(const Duration(minutes: 5));
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _waitForOmniVoiceAudio(String cacheKey, int requestToken) async {
+    for (var attempt = 0; attempt < 50; attempt++) {
+      if (!ref.mounted || requestToken != _speakRequestToken) return false;
+      try {
+        final response = await _api.get<dynamic>(
+          '/api/tts/audio/$cacheKey/status',
+          options: Options(
+            receiveTimeout: const Duration(seconds: 3),
+            extra: const <String, dynamic>{'skipAuth': true},
+          ),
+        );
+        if (response.data is Map && response.data['ready'] == true) return true;
+      } catch (_) {
+        // A transient connection error gets another poll; real failure falls back after the bound.
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    return false;
+  }
+
   void _syncDraftIntoMessages(GrievanceDraft updatedDraft, {String? botNote}) {
-    final cleaned = state.messages
-        .where((m) => m.kind != ChatMessageKind.draft)
-        .toList();
+    final cleaned =
+        state.messages.where((m) => m.kind != ChatMessageKind.draft).toList();
     if (botNote != null && botNote.trim().isNotEmpty) {
       cleaned.add(
         ChatMessage(

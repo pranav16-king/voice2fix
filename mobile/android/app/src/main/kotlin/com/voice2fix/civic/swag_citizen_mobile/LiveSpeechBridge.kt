@@ -239,8 +239,16 @@ class LiveSpeechBridge(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf(
+                            "grievance history", "my grievances", "complaint status",
+                            "track complaint", "ticket ID", "ward number", "pothole",
+                            "garbage collection", "water supply", "streetlight", "drainage",
+                            "तक्रार", "तक्रारींची स्थिती", "शिकायत", "शिकायत की स्थिति"
+                        ))
+                    }
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1350L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1050L)
                 }
                 sr.startListening(intent)
                 result.success(true)

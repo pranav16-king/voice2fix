@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -20,6 +22,11 @@ class AiAgentPlanningCard extends StatefulWidget {
     this.draft,
     this.errorMessage,
     this.initiallyExpanded,
+    this.intentElapsedMs,
+    this.intentReason,
+    this.intentLanguage,
+    this.intentModel,
+    this.queryPreview,
   });
 
   final bool isGenerating;
@@ -29,6 +36,11 @@ class AiAgentPlanningCard extends StatefulWidget {
   final GrievanceDraft? draft;
   final String? errorMessage;
   final bool? initiallyExpanded;
+  final int? intentElapsedMs;
+  final String? intentReason;
+  final String? intentLanguage;
+  final String? intentModel;
+  final String? queryPreview;
 
   @override
   State<AiAgentPlanningCard> createState() => _AiAgentPlanningCardState();
@@ -36,18 +48,35 @@ class AiAgentPlanningCard extends StatefulWidget {
 
 class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
   late bool _isMainExpanded;
+  Timer? _progressTimer;
+  final Stopwatch _elapsedWatch = Stopwatch();
+  int _liveActiveStep = 1;
+  int? _extractDoneMs;
   final Map<String, bool> _expandedSteps = <String, bool>{
+    'intent': false,
+    'catalog': false,
+    'extract': true,
+    'synth': true,
     'intake': false,
     'policy': false,
     'vector': false,
-    'synth': true,
   };
+
+  static String _formatDuration(int ms) {
+    if (ms <= 0) return '';
+    if (ms < 1000) return '${ms}ms';
+    return '${(ms / 1000).toStringAsFixed(1)}s';
+  }
 
   @override
   void initState() {
     super.initState();
-    _isMainExpanded =
-        widget.initiallyExpanded ?? (widget.isGenerating || widget.errorMessage != null);
+    _isMainExpanded = widget.initiallyExpanded ??
+        (widget.isGenerating || widget.errorMessage != null);
+    if (widget.isGenerating) {
+      _elapsedWatch.start();
+    }
+    _syncLiveProgressTimer();
   }
 
   @override
@@ -55,10 +84,54 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isGenerating && widget.isGenerating) {
       _isMainExpanded = true;
+      _liveActiveStep = 1;
+      _extractDoneMs = null;
+      _elapsedWatch
+        ..reset()
+        ..start();
+      _expandedSteps['extract'] = true;
       _expandedSteps['synth'] = true;
+      _syncLiveProgressTimer();
+    } else if (oldWidget.isGenerating && !widget.isGenerating) {
+      _progressTimer?.cancel();
+      _progressTimer = null;
+      _elapsedWatch.stop();
     } else if (oldWidget.errorMessage == null && widget.errorMessage != null) {
       _isMainExpanded = true;
     }
+  }
+
+  void _syncLiveProgressTimer() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    if (!widget.isGenerating) return;
+    if (!AppMotion.enableContinuousAnimations) {
+      _liveActiveStep = 2;
+      return;
+    }
+    _progressTimer = Timer.periodic(const Duration(milliseconds: 400), (timer) {
+      if (!mounted || !widget.isGenerating) {
+        timer.cancel();
+        return;
+      }
+      final elapsed = _elapsedWatch.elapsedMilliseconds;
+      if (_liveActiveStep == 1 && elapsed >= 800) {
+        setState(() {
+          _extractDoneMs = elapsed;
+          _liveActiveStep = 2;
+        });
+      } else if (_liveActiveStep == 2 && elapsed >= 1800) {
+        setState(() => _liveActiveStep = 3);
+      } else {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _progressTimer?.cancel();
+    super.dispose();
   }
 
   void _toggleStep(String id) {
@@ -72,158 +145,182 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
     final colors = context.appColors;
     final strings = widget.strings;
     final isDark = colors.isDark;
-    final hasError = widget.errorMessage != null && widget.errorMessage!.trim().isNotEmpty;
+    final hasError =
+        widget.errorMessage != null && widget.errorMessage!.trim().isNotEmpty;
     final hasDraftOrAnalysis = widget.draft != null || widget.analysis != null;
 
     final steps = _buildSteps(colors, strings, hasError, hasDraftOrAnalysis);
 
     final Widget headerIcon;
     if (widget.isGenerating) {
-      headerIcon = SizedBox(
-        width: 16,
-        height: 16,
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          color: colors.primary,
-        ),
-      );
+      headerIcon = AppMotion.enableContinuousAnimations
+          ? SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: colors.primary,
+              ),
+            )
+          : Icon(
+              LucideIcons.brainCircuit,
+              size: 13,
+              color: colors.primary,
+            );
     } else if (hasError) {
       headerIcon = Icon(
         LucideIcons.triangleAlert,
-        size: 17,
+        size: 13,
         color: colors.danger,
       );
     } else if (hasDraftOrAnalysis) {
       headerIcon = Icon(
         LucideIcons.check,
-        size: 17,
+        size: 13,
         color: colors.success,
       );
     } else {
       headerIcon = Icon(
-        LucideIcons.brainCircuit,
-        size: 17,
-        color: colors.textSecondary,
+        LucideIcons.bot,
+        size: 13,
+        color: colors.primaryStrong,
       );
     }
 
     final titleText = widget.isGenerating
         ? strings.agentPlanningRunningTitle
-        : strings.agentPlanningDoneTitle;
+        : (widget.analysis?.isQuery == true
+            ? strings.queryModeBadge
+            : ((widget.analysis?.agentSteps.length ?? 0) > 1
+                ? strings.agentPlanningDoneTitle
+                : strings.agentAnalysisCompleteTitle));
 
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: widget.isGenerating
-              ? colors.primary.withValues(alpha: 0.45)
-              : hasError
-                  ? colors.danger.withValues(alpha: 0.45)
-                  : colors.border,
+    return AnimatedSize(
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppMotion.tabFade,
+      curve: AppMotion.easeOut,
+      alignment: Alignment.topCenter,
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          boxShadow: AppShadows.shadow1,
         ),
-        boxShadow: AppShadows.card(colors),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.vertical(
-              top: const Radius.circular(AppRadius.lg),
-              bottom: Radius.circular(_isMainExpanded ? 0 : AppRadius.lg),
-            ),
-            onTap: () => setState(() => _isMainExpanded = !_isMainExpanded),
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s16,
-                vertical: AppSpacing.s12,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.vertical(
+                top: const Radius.circular(AppRadius.lg),
+                bottom: Radius.circular(_isMainExpanded ? 0 : AppRadius.lg),
               ),
-              decoration: BoxDecoration(
-                color: _isMainExpanded
-                    ? (isDark
-                        ? colors.surfaceAlt.withValues(alpha: 0.55)
-                        : colors.surfaceAlt)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.vertical(
-                  top: const Radius.circular(AppRadius.lg),
-                  bottom: Radius.circular(_isMainExpanded ? 0 : AppRadius.lg),
+              onTap: () => setState(() => _isMainExpanded = !_isMainExpanded),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s12,
+                  vertical: 9,
                 ),
-                border: _isMainExpanded
-                    ? Border(bottom: BorderSide(color: colors.border))
-                    : null,
-              ),
-              child: Row(
-                children: [
-                  SizedBox(width: 20, height: 20, child: Center(child: headerIcon)),
-                  const SizedBox(width: AppSpacing.s12),
-                  Expanded(
-                    child: Text(
-                      titleText,
-                      style: context.appText.titleMedium?.copyWith(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                decoration: BoxDecoration(
+                  color: _isMainExpanded
+                      ? (isDark
+                          ? colors.surfaceAlt.withValues(alpha: 0.55)
+                          : colors.surfaceAlt)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.vertical(
+                    top: const Radius.circular(AppRadius.lg),
+                    bottom: Radius.circular(_isMainExpanded ? 0 : AppRadius.lg),
                   ),
-                  if (widget.analysis != null && widget.analysis!.confidence > 0)
+                  border: _isMainExpanded
+                      ? Border(bottom: BorderSide(color: colors.border))
+                      : null,
+                ),
+                child: Row(
+                  children: [
                     Container(
-                      margin: const EdgeInsets.only(right: AppSpacing.s8),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s8,
-                        vertical: 2,
-                      ),
+                      width: 24,
+                      height: 24,
                       decoration: BoxDecoration(
-                        color: colors.primaryLight,
-                        borderRadius: BorderRadius.circular(AppRadius.full),
+                        shape: BoxShape.circle,
+                        color: hasError
+                            ? colors.danger.withValues(alpha: 0.14)
+                            : (hasDraftOrAnalysis
+                                ? colors.success.withValues(alpha: 0.14)
+                                : colors.primaryLight),
                       ),
+                      child: Center(child: headerIcon),
+                    ),
+                    const SizedBox(width: AppSpacing.s8),
+                    Expanded(
                       child: Text(
-                        '${(widget.analysis!.confidence * 100).round()}%',
-                        style: context.appText.labelSmall?.copyWith(
-                          color: colors.primaryStrong,
-                          fontWeight: FontWeight.w700,
+                        titleText,
+                        style: context.appText.titleMedium?.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
-                  Icon(
-                    _isMainExpanded
-                        ? LucideIcons.chevronDown
-                        : LucideIcons.chevronRight,
-                    size: 16,
-                    color: colors.textSecondary,
-                  ),
-                ],
+                    if (widget.analysis != null &&
+                        widget.analysis!.confidence > 0)
+                      Container(
+                        margin: const EdgeInsets.only(right: AppSpacing.s8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primaryLight,
+                          borderRadius: BorderRadius.circular(AppRadius.full),
+                        ),
+                        child: Text(
+                          '${(widget.analysis!.confidence * 100).round()}%',
+                          style: context.appText.labelSmall?.copyWith(
+                            color: colors.primaryStrong,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    Icon(
+                      _isMainExpanded
+                          ? LucideIcons.chevronDown
+                          : LucideIcons.chevronRight,
+                      size: 16,
+                      color: colors.textSecondary,
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
+            if (_isMainExpanded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.s16,
+                  AppSpacing.s16,
+                  AppSpacing.s16,
+                  AppSpacing.s12,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: List<Widget>.generate(steps.length, (i) {
+                    final step = steps[i];
+                    final isLast = i == steps.length - 1;
+                    final expanded = _expandedSteps[step.id] ?? false;
 
-          if (_isMainExpanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.s16,
-                AppSpacing.s16,
-                AppSpacing.s16,
-                AppSpacing.s12,
+                    return _TimelineStepTile(
+                      index: i,
+                      step: step,
+                      isLast: isLast,
+                      expanded: expanded,
+                      onToggle: step.details != null
+                          ? () => _toggleStep(step.id)
+                          : null,
+                    );
+                  }),
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: List<Widget>.generate(steps.length, (i) {
-                  final step = steps[i];
-                  final isLast = i == steps.length - 1;
-                  final expanded = _expandedSteps[step.id] ?? false;
-
-                  return _TimelineStepTile(
-                    step: step,
-                    isLast: isLast,
-                    expanded: expanded,
-                    onToggle: step.details != null
-                        ? () => _toggleStep(step.id)
-                        : null,
-                  );
-                }),
-              ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -237,130 +334,188 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
     final analysis = widget.analysis;
     final draft = widget.draft;
 
-    final detectedLangCode = analysis?.detectedLanguage.isNotEmpty == true
-        ? analysis!.detectedLanguage
-        : (draft?.language.isNotEmpty == true ? draft!.language : widget.speechLangCode);
-    final langName = strings.languageDisplayName(detectedLangCode);
+    if (widget.isGenerating) {
+      AgentPlanStepStatus stepStatusFor(int idx) {
+        if (idx < _liveActiveStep) return AgentPlanStepStatus.success;
+        if (idx == _liveActiveStep) return AgentPlanStepStatus.active;
+        return AgentPlanStepStatus.pending;
+      }
 
-    final AgentPlanStepStatus intakeStatus;
-    final AgentPlanStepStatus policyStatus;
-    final AgentPlanStepStatus vectorStatus;
-    final AgentPlanStepStatus synthStatus;
+      final effectiveLang = (widget.intentLanguage != null &&
+              widget.intentLanguage!.trim().isNotEmpty)
+          ? widget.intentLanguage!.trim()
+          : widget.speechLangCode;
+      final langDisplay = strings.languageDisplayName(effectiveLang);
+      final priorCategory = widget.draft?.categoryDisplay ??
+          (widget.analysis?.category.isNotEmpty == true
+              ? widget.analysis!.category
+              : 'Pending classification');
+      final priorLocation = (widget.draft?.broadLocationTaluka.isNotEmpty == true ||
+              widget.draft?.broadLocationLocality.isNotEmpty == true)
+          ? '${widget.draft!.broadLocationLocality} ${widget.draft!.broadLocationTaluka}'
+              .trim()
+          : (widget.draft?.location ?? '');
+      final liveClock = _formatDuration(_elapsedWatch.elapsedMilliseconds);
+      final intentBadge = widget.intentElapsedMs != null && widget.intentElapsedMs! > 0
+          ? _formatDuration(widget.intentElapsedMs!)
+          : (_liveActiveStep > 0 ? 'verified' : '...');
+      final querySnippet = (widget.queryPreview ?? '').trim();
 
-    if (hasError) {
-      intakeStatus = AgentPlanStepStatus.success;
-      policyStatus = AgentPlanStepStatus.error;
-      vectorStatus = AgentPlanStepStatus.pending;
-      synthStatus = AgentPlanStepStatus.pending;
-    } else if (widget.isGenerating) {
-      intakeStatus = AgentPlanStepStatus.success;
-      policyStatus = AgentPlanStepStatus.success;
-      vectorStatus = AgentPlanStepStatus.active;
-      synthStatus = AgentPlanStepStatus.active;
-    } else if (hasResult) {
-      intakeStatus = AgentPlanStepStatus.success;
-      policyStatus = AgentPlanStepStatus.success;
-      vectorStatus = AgentPlanStepStatus.success;
-      synthStatus = AgentPlanStepStatus.success;
-    } else {
-      intakeStatus = AgentPlanStepStatus.pending;
-      policyStatus = AgentPlanStepStatus.pending;
-      vectorStatus = AgentPlanStepStatus.pending;
-      synthStatus = AgentPlanStepStatus.pending;
+      return <_PlanStepData>[
+        _PlanStepData(
+          id: 'intent',
+          title: strings.planStepIntent,
+          status: stepStatusFor(0),
+          icon: LucideIcons.search,
+          badgeText: intentBadge,
+          details: _KeyValuePanel(
+            rows: <(String, String)>[
+              ('Intent', 'Civic grievance report'),
+              (strings.detectedLanguageLabel, langDisplay),
+              if (widget.intentReason != null && widget.intentReason!.trim().isNotEmpty)
+                ('Router', widget.intentReason!.trim()),
+              if (widget.intentModel != null && widget.intentModel!.trim().isNotEmpty)
+                ('Model', widget.intentModel!.trim()),
+            ],
+          ),
+        ),
+        _PlanStepData(
+          id: 'catalog',
+          title: strings.planStepCatalog,
+          status: stepStatusFor(1),
+          icon: LucideIcons.fileText,
+          badgeText: _liveActiveStep > 1
+              ? (_extractDoneMs != null ? _formatDuration(_extractDoneMs!) : null)
+              : (_liveActiveStep == 1 && liveClock.isNotEmpty ? liveClock : '...'),
+          details: _LiveToolTracePanel(
+            executingLabel: strings.executingToolLabel,
+            toolName: 'category_department_matcher',
+            summaryLines: <String>[
+              'Matching against live Category Master & Department directory',
+              if (priorCategory.isNotEmpty) 'Active category context: $priorCategory',
+            ],
+          ),
+        ),
+        _PlanStepData(
+          id: 'extract',
+          title: strings.planStepExtract,
+          status: stepStatusFor(2),
+          icon: LucideIcons.brainCircuit,
+          badgeText: _liveActiveStep > 2
+              ? liveClock
+              : (_liveActiveStep == 2 && liveClock.isNotEmpty ? liveClock : null),
+          details: _LiveToolTracePanel(
+            executingLabel: strings.executingToolLabel,
+            toolName: 'intake_nlp_extractor',
+            summaryLines: <String>[
+              if (querySnippet.isNotEmpty)
+                'Analyzing: "${querySnippet.length > 72 ? '${querySnippet.substring(0, 72)}...' : querySnippet}"'
+              else
+                'Extracting complaint description, taluka, locality & priority',
+              if (priorLocation.isNotEmpty) 'Preserving location: $priorLocation',
+              'Checking backend routing, duplicate memory & SLA policy',
+            ],
+          ),
+        ),
+        _PlanStepData(
+          id: 'synth',
+          title: strings.planStepDraft,
+          status: stepStatusFor(3),
+          icon: LucideIcons.sparkles,
+          badgeText: _liveActiveStep >= 3 && liveClock.isNotEmpty ? liveClock : null,
+        ),
+      ];
     }
 
-    return <_PlanStepData>[
-      _PlanStepData(
-        id: 'intake',
-        title: strings.agentStepIntakeTitle,
-        status: intakeStatus,
-        icon: LucideIcons.search,
-        badgeText: langName,
-        details: _KeyValuePanel(
-          rows: <(String, String)>[
-            (strings.detectedLanguageLabel, langName),
-            if (analysis != null && analysis.sttProvider.isNotEmpty)
-              ('Pipeline', analysis.sttProvider),
-            if (analysis != null && analysis.model.isNotEmpty)
-              ('Model', analysis.model),
-          ],
+    if (hasError) {
+      return <_PlanStepData>[
+        _PlanStepData(
+          id: 'error',
+          title: strings.agentAnalysisErrorTitle,
+          status: AgentPlanStepStatus.error,
+          icon: LucideIcons.triangleAlert,
+          details: Text(
+            widget.errorMessage!,
+            style: context.appText.bodySmall?.copyWith(color: colors.danger),
+          ),
         ),
-      ),
-      _PlanStepData(
-        id: 'policy',
-        title: strings.agentStepPolicyTitle,
-        status: policyStatus,
-        icon: LucideIcons.shieldCheck,
-        details: hasError
-            ? Container(
-                padding: const EdgeInsets.all(AppSpacing.s8),
-                decoration: BoxDecoration(
-                  color: colors.dangerBg,
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  border: Border.all(
-                    color: colors.danger.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Text(
-                  widget.errorMessage!,
-                  style: context.appText.bodySmall?.copyWith(
-                    color: colors.danger,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              )
-            : null,
-      ),
-      _PlanStepData(
-        id: 'vector',
-        title: strings.agentStepVectorTitle,
-        status: vectorStatus,
-        icon: LucideIcons.fileText,
-        toolBadge: 'vector_search',
-        details: (draft != null || (analysis != null && analysis.department.isNotEmpty))
-            ? _KeyValuePanel(
-                rows: <(String, String)>[
-                  if (draft != null && draft.categoryDisplay.isNotEmpty)
-                    (strings.categoryField, draft.categoryDisplay)
-                  else if (analysis != null && analysis.category.isNotEmpty)
-                    (strings.categoryField, analysis.category),
-                  if (analysis != null && analysis.department.isNotEmpty)
-                    (strings.departmentLabel, analysis.department),
-                ],
-              )
-            : null,
-      ),
-      _PlanStepData(
-        id: 'synth',
-        title: strings.agentStepSynthTitle,
-        status: synthStatus,
-        icon: LucideIcons.brainCircuit,
-        badgeText: draft != null ? '${draft.draftId} · v${draft.version}' : null,
-        details: widget.isGenerating
-            ? _ActiveSynthesisPreview(
-                strings: strings,
-                langName: langName,
-              )
-            : (draft != null
-                ? _KeyValuePanel(
-                    rows: <(String, String)>[
+      ];
+    }
+
+    if (!widget.isGenerating &&
+        !hasError &&
+        analysis != null &&
+        analysis.agentSteps.isNotEmpty) {
+      return analysis.agentSteps.asMap().entries.map((entry) {
+        final idx = entry.key;
+        final s = entry.value;
+        final isLast = idx == analysis.agentSteps.length - 1;
+        final icon = switch (idx) {
+          0 => LucideIcons.compass,
+          1 => LucideIcons.search,
+          2 => LucideIcons.shieldCheck,
+          _ => LucideIcons.sparkles,
+        };
+        return _PlanStepData(
+          id: s.id.isNotEmpty ? s.id : 'step_$idx',
+          title: s.agent,
+          status: s.status == 'error'
+              ? AgentPlanStepStatus.error
+              : (s.status == 'active'
+                  ? AgentPlanStepStatus.active
+                  : AgentPlanStepStatus.success),
+          icon: icon,
+          badgeText: s.durationMs > 0 ? _formatDuration(s.durationMs) : null,
+          details: s.detail.isNotEmpty
+              ? _KeyValuePanel(
+                  rows: <(String, String)>[
+                    if (s.tool.isNotEmpty) ('Tool', s.tool),
+                    ('Output', s.detail),
+                    if (analysis.detectedLanguage.isNotEmpty)
                       (
-                        strings.locationField,
-                        draft.location.isEmpty ? '—' : draft.location,
+                        strings.detectedLanguageLabel,
+                        strings.languageDisplayName(analysis.detectedLanguage),
                       ),
-                      (strings.urgencyField, draft.urgency.apiValue),
-                      if (draft.missingDetails.isNotEmpty)
-                        (
-                          strings.missingDetailsField,
-                          draft.missingDetails
-                              .map(strings.missingDetailLabel)
-                              .join(', '),
-                        ),
-                    ],
-                  )
-                : null),
-      ),
-    ];
+                    if (analysis.model.isNotEmpty && isLast)
+                      ('Model', analysis.model),
+                  ],
+                )
+              : null,
+        );
+      }).toList(growable: false);
+    }
+
+    if (hasResult) {
+      final rows = <(String, String)>[
+        if (draft != null && draft.categoryDisplay.isNotEmpty)
+          (strings.categoryField, draft.categoryDisplay)
+        else if (analysis != null && analysis.category.isNotEmpty)
+          (strings.categoryField, analysis.category),
+        if (draft != null && draft.location.isNotEmpty)
+          (strings.locationField, draft.location),
+        if (draft != null) (strings.urgencyField, draft.urgency.apiValue),
+        if (analysis != null && analysis.department.isNotEmpty)
+          (strings.departmentLabel, analysis.department),
+        if (analysis != null && analysis.detectedLanguage.isNotEmpty)
+          (
+            strings.detectedLanguageLabel,
+            strings.languageDisplayName(analysis.detectedLanguage),
+          ),
+        if (analysis != null && analysis.model.isNotEmpty)
+          ('Model', analysis.model),
+      ];
+      return <_PlanStepData>[
+        _PlanStepData(
+          id: 'result',
+          title: strings.agentAnalysisCompleteTitle,
+          status: AgentPlanStepStatus.success,
+          icon: LucideIcons.check,
+          details: _KeyValuePanel(rows: rows),
+        ),
+      ];
+    }
+
+    return const <_PlanStepData>[];
   }
 }
 
@@ -371,7 +526,6 @@ class _PlanStepData {
     required this.status,
     required this.icon,
     this.badgeText,
-    this.toolBadge,
     this.details,
   });
 
@@ -380,18 +534,19 @@ class _PlanStepData {
   final AgentPlanStepStatus status;
   final IconData icon;
   final String? badgeText;
-  final String? toolBadge;
   final Widget? details;
 }
 
 class _TimelineStepTile extends StatelessWidget {
   const _TimelineStepTile({
+    this.index = 0,
     required this.step,
     required this.isLast,
     required this.expanded,
     this.onToggle,
   });
 
+  final int index;
   final _PlanStepData step;
   final bool isLast;
   final bool expanded;
@@ -400,6 +555,7 @@ class _TimelineStepTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
 
     final ({Color fg, Color bg}) style = switch (step.status) {
       AgentPlanStepStatus.success => (fg: colors.success, bg: colors.successBg),
@@ -415,18 +571,22 @@ class _TimelineStepTile extends StatelessWidget {
     };
 
     final Widget iconWidget = switch (step.status) {
-      AgentPlanStepStatus.success => Icon(LucideIcons.check, size: 13, color: style.fg),
-      AgentPlanStepStatus.active => SizedBox(
-          width: 12,
-          height: 12,
-          child: CircularProgressIndicator(strokeWidth: 2, color: style.fg),
-        ),
+      AgentPlanStepStatus.success =>
+        Icon(LucideIcons.check, size: 13, color: style.fg),
+      AgentPlanStepStatus.active => AppMotion.enableContinuousAnimations &&
+              !disableAnim
+          ? SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(strokeWidth: 2, color: style.fg),
+            )
+          : Icon(step.icon, size: 12, color: style.fg),
       AgentPlanStepStatus.error =>
         Icon(LucideIcons.triangleAlert, size: 13, color: style.fg),
       AgentPlanStepStatus.pending => Icon(step.icon, size: 12, color: style.fg),
     };
 
-    return Opacity(
+    final rowContent = Opacity(
       opacity: step.status == AgentPlanStepStatus.pending ? 0.6 : 1.0,
       child: IntrinsicHeight(
         child: Row(
@@ -437,7 +597,8 @@ class _TimelineStepTile extends StatelessWidget {
               width: 24,
               child: Column(
                 children: [
-                  Container(
+                  AnimatedContainer(
+                    duration: disableAnim ? Duration.zero : AppMotion.tabFade,
                     width: 24,
                     height: 24,
                     decoration: BoxDecoration(
@@ -479,35 +640,18 @@ class _TimelineStepTile extends StatelessWidget {
                               child: Text(
                                 step.title,
                                 style: context.appText.bodyMedium?.copyWith(
-                                  color: step.status == AgentPlanStepStatus.error
-                                      ? colors.danger
-                                      : colors.textPrimary,
-                                  fontWeight: step.status == AgentPlanStepStatus.active
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
+                                  color:
+                                      step.status == AgentPlanStepStatus.error
+                                          ? colors.danger
+                                          : colors.textPrimary,
+                                  fontWeight:
+                                      step.status == AgentPlanStepStatus.active
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
                                 ),
                               ),
                             ),
-                            if (step.toolBadge != null)
-                              Container(
-                                margin: const EdgeInsets.only(left: 6),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: colors.primaryLight,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  step.toolBadge!,
-                                  style: context.appText.labelSmall?.copyWith(
-                                    color: colors.primaryStrong,
-                                    fontSize: 10,
-                                  ),
-                                ),
-                              )
-                            else if (step.badgeText != null)
+                            if (step.badgeText != null)
                               Padding(
                                 padding: const EdgeInsets.only(left: 6),
                                 child: Text(
@@ -545,6 +689,24 @@ class _TimelineStepTile extends StatelessWidget {
           ],
         ),
       ),
+    );
+
+    if (disableAnim) return rowContent;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey<String>('step_${step.id}_${step.status.name}'),
+      tween: Tween<double>(begin: 0.0, end: 1.0),
+      duration: Duration(milliseconds: 220 + (index.clamp(0, 5) * 90)),
+      curve: AppMotion.easeOut,
+      builder: (context, t, child) {
+        return Opacity(
+          opacity: t.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - t) * 10),
+            child: child,
+          ),
+        );
+      },
+      child: rowContent,
     );
   }
 }
@@ -604,14 +766,16 @@ class _KeyValuePanel extends StatelessWidget {
   }
 }
 
-class _ActiveSynthesisPreview extends StatelessWidget {
-  const _ActiveSynthesisPreview({
-    required this.strings,
-    required this.langName,
+class _LiveToolTracePanel extends StatelessWidget {
+  const _LiveToolTracePanel({
+    required this.executingLabel,
+    required this.toolName,
+    required this.summaryLines,
   });
 
-  final AppStrings strings;
-  final String langName;
+  final String executingLabel;
+  final String toolName;
+  final List<String> summaryLines;
 
   @override
   Widget build(BuildContext context) {
@@ -619,49 +783,67 @@ class _ActiveSynthesisPreview extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(AppSpacing.s12),
       decoration: BoxDecoration(
-        color: colors.isDark ? const Color(0xFF090D16) : const Color(0xFF0F172A),
+        color: HealthOsTokens.ink900,
         borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: colors.primary.withValues(alpha: 0.35)),
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(LucideIcons.terminal, size: 13, color: colors.primary),
+              Text(
+                executingLabel,
+                style: context.appText.bodySmall?.copyWith(
+                  color: HealthOsTokens.ink400,
+                  fontSize: 11,
+                ),
+              ),
               const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '${strings.analyzingSpeechLabel} ($langName)',
-                  style: context.appText.bodySmall?.copyWith(
-                    color: const Color(0xFF93C5FD),
-                    fontWeight: FontWeight.w600,
-                    fontSize: 11,
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: HealthOsTokens.blue600.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        LucideIcons.terminal,
+                        size: 11,
+                        color: HealthOsTokens.blue300,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          toolName,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.appText.labelSmall?.copyWith(
+                            color: HealthOsTokens.blue100,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              const Icon(
-                LucideIcons.chevronRight,
-                size: 13,
-                color: Color(0xFF60A5FA),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  'Intake · Policy · RAG · Duplicate · SLA',
-                  style: context.appText.bodySmall?.copyWith(
-                    color: const Color(0xFFCBD5E1),
-                    fontSize: 11,
-                  ),
+          const SizedBox(height: 8),
+          for (final line in summaryLines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                '• $line',
+                style: context.appText.bodySmall?.copyWith(
+                  color: HealthOsTokens.onDark.withValues(alpha: 0.88),
+                  fontSize: 11.5,
                 ),
               ),
-            ],
-          ),
+            ),
         ],
       ),
     );

@@ -159,11 +159,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
     >
       <div className="flex flex-col gap-5">
         <div
-          className="grid grid-cols-2 p-1 rounded-[12px]"
-          style={{
-            backgroundColor: 'var(--surface-alt)',
-            border: '1px solid var(--border)',
-          }}
+          className="grid grid-cols-2 p-1 rounded-[10px] bg-raised border border-line"
           role="tablist"
         >
           <button
@@ -171,11 +167,9 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             role="tab"
             aria-selected={tab === 'email'}
             onClick={() => setTab('email')}
-            style={{
-              backgroundColor: tab === 'email' ? 'var(--surface)' : 'transparent',
-              color: tab === 'email' ? 'var(--primary-text)' : 'var(--text-muted)',
-            }}
-            className="h-9 rounded-[8px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-120 cursor-pointer"
+            className={`h-9 rounded-[8px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-120 cursor-pointer ${
+              tab === 'email' ? 'bg-accent text-on-accent' : 'bg-transparent text-muted hover:text-ink'
+            }`}
           >
             <Mail className="w-4 h-4" strokeWidth={1.75} />
             <span>{trChangeEmail}</span>
@@ -185,11 +179,9 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             role="tab"
             aria-selected={tab === 'password'}
             onClick={() => setTab('password')}
-            style={{
-              backgroundColor: tab === 'password' ? 'var(--surface)' : 'transparent',
-              color: tab === 'password' ? 'var(--primary-text)' : 'var(--text-muted)',
-            }}
-            className="h-9 rounded-[8px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-120 cursor-pointer"
+            className={`h-9 rounded-[8px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-120 cursor-pointer ${
+              tab === 'password' ? 'bg-accent text-on-accent' : 'bg-transparent text-muted hover:text-ink'
+            }`}
           >
             <KeyRound className="w-4 h-4" strokeWidth={1.75} />
             <span>{trResetPassword}</span>
@@ -198,17 +190,10 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
 
         {tab === 'email' ? (
           <form onSubmit={emailForm.handleSubmit(onSubmitEmail)} className="flex flex-col gap-4">
-            <div
-              className="rounded-[12px] p-3 text-[13px]"
-              style={{
-                backgroundColor: 'var(--surface-alt)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-muted)',
-              }}
-            >
+            <div className="rounded-[12px] p-3 text-[13px] bg-raised border border-line text-muted">
               <div>
                 Current email:{' '}
-                <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                <span className="font-semibold text-ink">
                   {user?.email || 'Not set'}
                 </span>
               </div>
@@ -241,9 +226,9 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
                   type="checkbox"
                   checked={syncDeptDirectory}
                   onChange={(e) => setSyncDeptDirectory(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-[var(--primary)]"
+                  className="mt-0.5 w-4 h-4"
                 />
-                <span style={{ color: 'var(--text-muted)' }}>
+                <span className="text-muted">
                   Sync department directory routing email ({user.department_id}) and send Brevo
                   verification email
                 </span>
@@ -251,10 +236,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             ) : null}
 
             {emailStatusMsg ? (
-              <div
-                className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)' }}
-              >
+              <div className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-allow-bg border border-allow/25 text-allow">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
                 <span>{emailStatusMsg}</span>
               </div>
@@ -276,18 +258,12 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
           </form>
         ) : (
           <div className="flex flex-col gap-4">
-            <div
-              className="rounded-[12px] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              style={{
-                backgroundColor: 'var(--surface-alt)',
-                border: '1px solid var(--border)',
-              }}
-            >
+            <div className="rounded-[12px] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-raised border border-line">
               <div className="text-[13px]">
-                <div className="font-semibold" style={{ color: 'var(--text)' }}>
+                <div className="font-semibold text-ink">
                   <Tr text="Brevo email verification" />
                 </div>
-                <div style={{ color: 'var(--text-muted)' }}>
+                <div className="text-muted">
                   <Tr text="Dispatch a one-time reset token to" /> {user?.email}
                 </div>
               </div>
@@ -303,10 +279,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             </div>
 
             {resetRequestedMsg ? (
-              <div
-                className="rounded-[12px] p-3 text-[13px]"
-                style={{ backgroundColor: 'var(--info-bg)', color: 'var(--info)' }}
-              >
+              <div className="rounded-[12px] p-3 text-[13px] bg-raised border border-line text-ink">
                 {resetRequestedMsg}
               </div>
             ) : null}
@@ -337,10 +310,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
               />
 
               {resetSuccessMsg ? (
-                <div
-                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)' }}
-                >
+                <div className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-allow-bg border border-allow/25 text-allow">
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
                   <span>{resetSuccessMsg}</span>
                 </div>

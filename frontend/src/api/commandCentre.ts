@@ -101,7 +101,7 @@ function extractList<T>(data: unknown, keys: string[]): T[] {
   return [];
 }
 
-function normConfidence(raw: unknown, fallbackFinal = 0.5): ConfidenceBreakdown {
+function normConfidence(raw: unknown, fallbackFinal = 0.0): ConfidenceBreakdown {
   if (typeof raw === 'number') {
     return { final: raw };
   }
@@ -118,7 +118,8 @@ function normConfidence(raw: unknown, fallbackFinal = 0.5): ConfidenceBreakdown 
 function normReviewItem(raw: unknown): ReviewQueueItem {
   const r = asObj(raw);
   const policyObj = asObj(r.policy_decision);
-  const priorityScore = asNum(r.priority_score ?? asObj(r.priority).score, 50);
+  const priorityRaw = r.priority_score ?? asObj(r.priority).score;
+  const priorityScore = asNum(priorityRaw, 0);
   const sentimentRaw = asObj(r.sentiment ?? r.sentiment_json);
   const confRaw = r.confidence ?? policyObj.confidence ?? r.confidence_json ?? r.confidence_final;
   const sensitive = asBool(r.sensitive);
@@ -128,36 +129,40 @@ function normReviewItem(raw: unknown): ReviewQueueItem {
   return {
     ticket_id: asStr(r.ticket_id ?? r.id),
     incident_id: r.incident_id ? asStr(r.incident_id) : null,
-    category_id: asStr(r.category_id, 'C000'),
-    category: asStr(r.category, 'General'),
+    category_id: asStr(r.category_id),
+    category: asStr(r.category, 'Unclassified'),
     subcategory: asStr(r.subcategory),
     department_id: asStr(r.department_id),
     department: asStr(r.department ?? r.department_name, 'Unassigned'),
-    status: asStr(r.status, 'OPEN').toUpperCase(),
-    urgency: asStr(r.urgency, 'MEDIUM').toUpperCase(),
+    status: asStr(r.status, 'UNKNOWN').toUpperCase(),
+    urgency: asStr(r.urgency, 'UNKNOWN').toUpperCase(),
     priority_score: Math.round(priorityScore),
-    priority_band: normPriorityBand(r.priority_band ?? asObj(r.priority).band, priorityScore),
+    priority_band: r.priority_band ?? asObj(r.priority).band
+      ? normPriorityBand(r.priority_band ?? asObj(r.priority).band, priorityScore)
+      : typeof priorityRaw === 'number'
+        ? normPriorityBand(undefined, priorityScore)
+        : 'UNKNOWN',
     priority_factors: asObj(r.priority_factors ?? r.priority_factors_json) as ReviewQueueItem['priority_factors'],
     summary_en: asStr(r.summary_en ?? r.description_en ?? r.description, 'No summary available'),
     description: r.description ? asStr(r.description) : undefined,
     language: asStr(r.language, 'en'),
-    location: asStr(r.location ?? r.location_label, 'Nanded'),
+    location: asStr(r.location ?? r.location_label, 'Unknown'),
     location_id: r.location_id ? asStr(r.location_id) : undefined,
     sentiment: {
-      label: asStr(sentimentRaw.label, 'NEUTRAL').toUpperCase(),
-      score: asNum(sentimentRaw.score, 0.5),
+      label: asStr(sentimentRaw.label, 'UNKNOWN').toUpperCase(),
+      score: asNum(sentimentRaw.score, 0),
       verified: false,
     },
-    confidence: normConfidence(confRaw, asNum(r.confidence_final, 0.72)),
-    decision: asStr(r.decision ?? policyObj.decision, restricted ? 'HUMAN_REVIEW_RESTRICTED' : 'HUMAN_REVIEW'),
-    rule_applied: asStr(r.rule_applied ?? policyObj.rule_applied, restricted ? 'R-01' : 'R-05'),
+    confidence: normConfidence(confRaw, asNum(r.confidence_final, 0)),
+    decision: asStr(r.decision ?? policyObj.decision, 'UNAVAILABLE'),
+    rule_applied: asStr(r.rule_applied ?? policyObj.rule_applied),
     rule_text: asStr(r.rule_text ?? policyObj.rule_text),
     policy_reasoning: asStr(r.policy_reasoning ?? r.reasoning ?? policyObj.reasoning),
     sensitive,
     identity_hiding: identityHiding,
     restricted,
     duplicate_count: asNum(r.duplicate_count ?? r.member_count ?? r.incident_member_count, 0),
-    sla_days: asNum(r.sla_days, 5),
+    sla_days: asNum(r.sla_days, 0),
     sla_deadline: r.sla_deadline ? asStr(r.sla_deadline) : null,
     alert_level: r.alert_level ? asStr(r.alert_level) : null,
     risk_band: r.risk_band ? asStr(r.risk_band) : null,
@@ -166,7 +171,7 @@ function normReviewItem(raw: unknown): ReviewQueueItem {
     reopen_count: asNum(r.reopen_count, 0),
     last_actor: normActor(r.last_actor),
     trace_id: r.trace_id ? asStr(r.trace_id) : null,
-    created_at: asStr(r.created_at, new Date().toISOString()),
+    created_at: asStr(r.created_at),
     updated_at: r.updated_at ? asStr(r.updated_at) : undefined,
   };
 }

@@ -1,221 +1,208 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import '../config/api_config.dart';
 import '../i18n/app_strings.dart';
 import 'app_tokens.dart';
 
-/// Persisted ThemeMode provider supporting System / Light / Dark.
-class ThemeModeNotifier extends Notifier<ThemeMode> {
-  static const String prefKey = 'voice2fix_theme_mode';
-
-  @override
-  ThemeMode build() {
-    final prefs = ref.watch(sharedPreferencesProvider);
-    final raw = prefs?.getString(prefKey);
-    if (raw != null) {
-      return _decode(raw);
-    }
-    _restoreAsync();
-    return ThemeMode.system;
-  }
-
-  Future<void> _restoreAsync() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!ref.mounted) return;
-      final raw = prefs.getString(prefKey);
-      if (raw != null) {
-        state = _decode(raw);
-      }
-    } catch (_) {
-      // Safe fallback to ThemeMode.system
-    }
-  }
-
-  Future<void> setThemeMode(ThemeMode mode) async {
-    state = mode;
-    try {
-      final prefs =
-          ref.read(sharedPreferencesProvider) ?? await SharedPreferences.getInstance();
-      await prefs.setString(prefKey, mode.name);
-    } catch (_) {
-      // Non-fatal persistence failure
-    }
-  }
-
-  static ThemeMode _decode(String value) {
-    for (final mode in ThemeMode.values) {
-      if (mode.name == value) return mode;
-    }
-    return ThemeMode.system;
-  }
-}
-
-final themeModeProvider =
-    NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
-
-/// Typography + Material ThemeData factory implementing Voice2Fix tokens.
+/// Builds the single unified HealthOS light theme using DM Sans (with automatic
+/// Noto Sans Devanagari fallback and +10% line-height padding for MR/HI).
 abstract final class AppTheme {
-  static const List<String> _fontFallback = <String>[
-    'Noto Sans Devanagari',
-    'Mukta',
-    'Inter',
-    'sans-serif',
-  ];
-
   static TextStyle _baseStyle({
     required AppLanguage language,
     required double fontSize,
-    required double baseLineHeightPx,
     required FontWeight fontWeight,
     required Color color,
+    required double baseLineHeightPx,
     double letterSpacing = 0,
   }) {
-    // Marathi/Hindi Devanagari requires +10% line-height for matras without clipping.
-    final lineHeightMultiplier = (baseLineHeightPx / fontSize) *
-        (language.isDevanagari ? 1.10 : 1.0);
-
+    final multiplier = language.isDevanagari ? 1.10 : 1.0;
+    final height = (baseLineHeightPx / fontSize) * multiplier;
     final style = TextStyle(
       fontSize: fontSize,
-      height: lineHeightMultiplier,
       fontWeight: fontWeight,
       color: color,
+      height: height,
       letterSpacing: letterSpacing,
-      fontFamilyFallback: _fontFallback,
-      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
     );
-
     return language.isDevanagari
         ? GoogleFonts.notoSansDevanagari(textStyle: style)
-        : GoogleFonts.inter(textStyle: style);
+        : GoogleFonts.dmSans(textStyle: style);
   }
 
+  /// Typography scale mapped directly from DESIGN.md Section 3.
   static TextTheme buildTextTheme(AppColors colors, AppLanguage language) {
     return TextTheme(
-      // display: 28 / 36, w700
-      displaySmall: _baseStyle(
+      // Display number (hero score): 56 / 56, w500, -0.02em
+      displayLarge: _baseStyle(
+        language: language,
+        fontSize: 56,
+        fontWeight: FontWeight.w500,
+        color: colors.textPrimary,
+        baseLineHeightPx: 56,
+        letterSpacing: -1.12,
+      ),
+      // Wordmark / Logo text fallback: 28 / 32, w400, -0.01em
+      displayMedium: _baseStyle(
         language: language,
         fontSize: 28,
-        baseLineHeightPx: 36,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w400,
         color: colors.textPrimary,
-        letterSpacing: language.isDevanagari ? 0 : -0.3,
+        baseLineHeightPx: 32,
+        letterSpacing: -0.28,
       ),
-      // h1: 22 / 30, w700
+      // Metric value: 24 / 28, w500
+      displaySmall: _baseStyle(
+        language: language,
+        fontSize: 24,
+        fontWeight: FontWeight.w500,
+        color: colors.textPrimary,
+        baseLineHeightPx: 28,
+      ),
+      // H1 (sheet title): 28 / 32, w500, -0.01em
+      headlineLarge: _baseStyle(
+        language: language,
+        fontSize: 28,
+        fontWeight: FontWeight.w500,
+        color: colors.textPrimary,
+        baseLineHeightPx: 32,
+        letterSpacing: -0.28,
+      ),
+      // Sub-H1 / prominent section header: 24 / 28, w500
+      headlineMedium: _baseStyle(
+        language: language,
+        fontSize: 24,
+        fontWeight: FontWeight.w500,
+        color: colors.textPrimary,
+        baseLineHeightPx: 28,
+        letterSpacing: -0.24,
+      ),
+      // H2 (section statement): 20 / 26, w500
       headlineSmall: _baseStyle(
         language: language,
-        fontSize: 22,
-        baseLineHeightPx: 30,
-        fontWeight: FontWeight.w700,
+        fontSize: 20,
+        fontWeight: FontWeight.w500,
         color: colors.textPrimary,
-        letterSpacing: language.isDevanagari ? 0 : -0.2,
+        baseLineHeightPx: 26,
       ),
-      // h2: 18 / 26, w600
       titleLarge: _baseStyle(
         language: language,
-        fontSize: 18,
-        baseLineHeightPx: 26,
-        fontWeight: FontWeight.w600,
+        fontSize: 20,
+        fontWeight: FontWeight.w500,
         color: colors.textPrimary,
+        baseLineHeightPx: 26,
       ),
-      // bodyStrong: 15 / 24, w600
+      // H3 (card title, list title): 16 / 22, w600
       titleMedium: _baseStyle(
         language: language,
-        fontSize: 15,
-        baseLineHeightPx: 24,
+        fontSize: 16,
         fontWeight: FontWeight.w600,
         color: colors.textPrimary,
+        baseLineHeightPx: 22,
       ),
-      // body: 15 / 24, w400
+      // Metric label: 12 / 16, w500
+      titleSmall: _baseStyle(
+        language: language,
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        color: colors.textSecondary,
+        baseLineHeightPx: 16,
+      ),
+      // Body: 15 / 22, w400
       bodyLarge: _baseStyle(
         language: language,
         fontSize: 15,
-        baseLineHeightPx: 24,
         fontWeight: FontWeight.w400,
         color: colors.textPrimary,
+        baseLineHeightPx: 22,
       ),
-      // secondary body: 14 / 21, w400
+      // Body secondary: 14 / 20, w400
       bodyMedium: _baseStyle(
         language: language,
         fontSize: 14,
-        baseLineHeightPx: 21,
         fontWeight: FontWeight.w400,
         color: colors.textSecondary,
+        baseLineHeightPx: 20,
       ),
-      // caption: 12 / 18, w400
+      // Caption: 12 / 16, w400
       bodySmall: _baseStyle(
         language: language,
         fontSize: 12,
-        baseLineHeightPx: 18,
         fontWeight: FontWeight.w400,
-        color: colors.textSecondary,
+        color: colors.textMuted,
+        baseLineHeightPx: 16,
       ),
-      // button: 15 / 20, w600
+      // Button: 16 / 20, w500
       labelLarge: _baseStyle(
         language: language,
-        fontSize: 15,
+        fontSize: 16,
+        fontWeight: FontWeight.w500,
+        color: colors.textPrimary,
         baseLineHeightPx: 20,
-        fontWeight: FontWeight.w600,
-        color: colors.onPrimary,
       ),
-      // label / chip: 11 / 14, w600
+      // Chip / badge: 12 / 16, w500
+      labelMedium: _baseStyle(
+        language: language,
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        color: colors.textSecondary,
+        baseLineHeightPx: 16,
+      ),
+      // Overline label: 11 / 14, w600, +0.06em
       labelSmall: _baseStyle(
         language: language,
         fontSize: 11,
-        baseLineHeightPx: 14,
         fontWeight: FontWeight.w600,
-        color: colors.textSecondary,
+        color: colors.amber700,
+        baseLineHeightPx: 14,
+        letterSpacing: 0.66,
       ),
     );
   }
 
-  static ThemeData light(AppLanguage language) =>
-      _build(AppColors.light, language);
-
-  static ThemeData dark(AppLanguage language) =>
-      _build(AppColors.dark, language);
-
-  static ThemeData _build(AppColors colors, AppLanguage language) {
+  static ThemeData light(
+    AppLanguage language, {
+    AppScreenAccent accent = AppScreenAccent.blue,
+  }) {
+    final colors = AppColors.forAccent(accent);
     final textTheme = buildTextTheme(colors, language);
 
     final colorScheme = ColorScheme(
-      brightness: colors.brightness,
-      primary: colors.primary,
+      brightness: Brightness.light,
+      primary: colors.accent,
       onPrimary: colors.onPrimary,
-      primaryContainer: colors.primaryLight,
-      onPrimaryContainer: colors.isDark ? colors.textPrimary : colors.primaryDark,
-      secondary: colors.secondary,
-      onSecondary: colors.onPrimary,
-      secondaryContainer: colors.secondarySoft,
-      onSecondaryContainer: colors.textPrimary,
+      secondary: colors.accentInk,
+      onSecondary: HealthOsTokens.onDark,
       error: colors.danger,
-      onError: colors.onPrimary,
+      onError: HealthOsTokens.onDark,
       surface: colors.surface,
       onSurface: colors.textPrimary,
       surfaceContainerHighest: colors.surfaceAlt,
-      onSurfaceVariant: colors.textSecondary,
       outline: colors.border,
-      outlineVariant: colors.border,
     );
 
     return ThemeData(
       useMaterial3: true,
-      brightness: colors.brightness,
+      brightness: Brightness.light,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: colors.background,
+      canvasColor: colors.canvas,
       textTheme: textTheme,
-      dividerColor: colors.border,
       extensions: <ThemeExtension<dynamic>>[colors],
+      dividerColor: colors.border,
+      dividerTheme: DividerThemeData(
+        color: colors.border,
+        thickness: 1,
+        space: 1,
+        indent: 16,
+        endIndent: 16,
+      ),
       appBarTheme: AppBarTheme(
-        backgroundColor: colors.background,
+        backgroundColor: Colors.transparent,
         foregroundColor: colors.textPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: textTheme.titleLarge,
+        titleTextStyle: textTheme.titleMedium,
       ),
       cardTheme: CardThemeData(
         color: colors.surface,
@@ -223,30 +210,58 @@ abstract final class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.lg),
-          side: BorderSide(color: colors.border),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: colors.background,
+        modalBarrierColor: colors.mauve500.withValues(alpha: 0.45),
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(AppRadius.xl),
+          ),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: colors.surface,
+        hintStyle: textTheme.bodyLarge?.copyWith(color: colors.textDisabled),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          borderSide: BorderSide(color: colors.border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          borderSide: BorderSide(color: colors.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          borderSide: BorderSide(color: colors.accent, width: 1.5),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          borderSide: BorderSide(color: colors.danger, width: 1.5),
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.s16,
+          vertical: AppSpacing.s12,
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: colors.isDark ? colors.surfaceAlt : colors.textPrimary,
+        backgroundColor: colors.emphasis,
         contentTextStyle: textTheme.bodyMedium?.copyWith(
-          color: colors.isDark ? colors.textPrimary : colors.surface,
+          color: HealthOsTokens.onDark,
         ),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
       ),
-      checkboxTheme: CheckboxThemeData(
-        fillColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return colors.primaryStrong;
-          }
-          return Colors.transparent;
-        }),
-        checkColor: WidgetStatePropertyAll(colors.onPrimary),
-        side: BorderSide(color: colors.border, width: 1.5),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(4),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: colors.accentInk,
+          minimumSize: const Size(0, AppSpacing.minTouchTarget),
+          shape: const StadiumBorder(),
         ),
       ),
     );

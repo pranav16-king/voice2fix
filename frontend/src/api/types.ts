@@ -12,7 +12,7 @@ export type SseConnectionState = 'disconnected' | 'connecting' | 'connected' | '
 
 export type ActorType = 'AI_SYSTEM' | 'HUMAN' | 'CITIZEN' | 'DEPARTMENT' | 'SYSTEM';
 
-export type PriorityBand = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type PriorityBand = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | 'UNKNOWN';
 
 export type WorkOrderStatus =
   | 'OPEN'
@@ -39,6 +39,7 @@ export interface AuthUser {
 export interface LoginRequest {
   email: string;
   password: string;
+  role?: UserRole;
   role_portal?: PortalTab;
   department_id?: string;
 }
@@ -703,6 +704,12 @@ export interface BackendHealth {
   app?: string;
   env?: string;
   database?: string;
+  data_provenance?: {
+    status?: string;
+    is_synthetic?: boolean;
+    provenance_documented?: boolean;
+    provenance_verified?: boolean;
+  };
   mongodb?: {
     configured?: boolean;
     reachable?: boolean;

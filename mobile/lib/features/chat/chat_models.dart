@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../dashboard/dashboard_models.dart';
+
 enum DraftUrgency { low, medium, high, critical }
 
 extension DraftUrgencyX on DraftUrgency {
@@ -61,8 +63,10 @@ class CategoryOption {
       category: (json['category'] ?? '').toString(),
       subcategory: (json['subcategory'] ?? '').toString(),
       responsibleDepartment:
-          (json['responsible_department'] ?? json['department'] ?? '').toString(),
-      slaDays: (json['sla_days'] is num) ? (json['sla_days'] as num).toInt() : 5,
+          (json['responsible_department'] ?? json['department'] ?? '')
+              .toString(),
+      slaDays:
+          (json['sla_days'] is num) ? (json['sla_days'] as num).toInt() : 5,
       sensitive: json['sensitive'] == true,
     );
   }
@@ -173,7 +177,8 @@ class DraftAttachment {
       filename:
           (json['original_filename'] ?? json['filename'] ?? 'evidence.jpg')
               .toString(),
-      fileUri: (json['file_uri'] ?? json['file'] ?? json['url'] ?? '').toString(),
+      fileUri:
+          (json['file_uri'] ?? json['file'] ?? json['url'] ?? '').toString(),
       thumbnailUri:
           (json['thumbnail_uri'] ?? json['thumb_uri'] ?? json['file_uri'] ?? '')
               .toString(),
@@ -213,14 +218,8 @@ class DraftVersionEntry {
     final rawTs = json['created_at'] ?? json['timestamp'];
     return DraftVersionEntry(
       version: (json['version'] is num) ? (json['version'] as num).toInt() : 1,
-      changeSource:
-          (json['change_source'] ?? json['by'] ?? 'AI_SYSTEM').toString(),
-      summary: (json['change'] ??
-              json['summary'] ??
-              (fields.isNotEmpty
-                  ? 'Updated ${fields.join(', ')}'
-                  : 'Draft version saved'))
-          .toString(),
+      changeSource: (json['change_source'] ?? json['by'] ?? '').toString(),
+      summary: (json['change'] ?? json['summary'] ?? '').toString(),
       changedFields: fields,
       timestamp: rawTs is String ? DateTime.tryParse(rawTs) : null,
     );
@@ -243,8 +242,11 @@ class GrievanceDraft {
     this.categoryId,
     this.subcategory = '',
     this.descriptionEn = '',
+    this.broadLocationTaluka = '',
+    this.broadLocationLocality = '',
     this.ward = '',
     this.missingDetails = const <String>[],
+    this.photoDeclined = false,
     this.isPossiblySensitive = false,
     this.confidence = 0.0,
     this.attachments = const <DraftAttachment>[],
@@ -264,9 +266,12 @@ class GrievanceDraft {
   final String description;
   final String descriptionEn;
   final String location;
+  final String broadLocationTaluka;
+  final String broadLocationLocality;
   final String ward;
   final DraftUrgency urgency;
   final List<String> missingDetails;
+  final bool photoDeclined;
   final bool isPossiblySensitive;
   final double confidence;
   final List<DraftAttachment> attachments;
@@ -292,9 +297,12 @@ class GrievanceDraft {
     String? description,
     String? descriptionEn,
     String? location,
+    String? broadLocationTaluka,
+    String? broadLocationLocality,
     String? ward,
     DraftUrgency? urgency,
     List<String>? missingDetails,
+    bool? photoDeclined,
     bool? isPossiblySensitive,
     double? confidence,
     List<DraftAttachment>? attachments,
@@ -314,9 +322,13 @@ class GrievanceDraft {
       description: description ?? this.description,
       descriptionEn: descriptionEn ?? this.descriptionEn,
       location: location ?? this.location,
+      broadLocationTaluka: broadLocationTaluka ?? this.broadLocationTaluka,
+      broadLocationLocality:
+          broadLocationLocality ?? this.broadLocationLocality,
       ward: ward ?? this.ward,
       urgency: urgency ?? this.urgency,
       missingDetails: missingDetails ?? this.missingDetails,
+      photoDeclined: photoDeclined ?? this.photoDeclined,
       isPossiblySensitive: isPossiblySensitive ?? this.isPossiblySensitive,
       confidence: confidence ?? this.confidence,
       attachments: attachments ?? this.attachments,
@@ -349,7 +361,9 @@ class GrievanceDraft {
     }
 
     String extractLocation() {
-      final rawLoc = json['location'] ?? payload['location'] ?? payload['extracted_location'];
+      final rawLoc = json['location'] ??
+          payload['location'] ??
+          payload['extracted_location'];
       if (rawLoc is String) return rawLoc.trim();
       if (rawLoc is Map<String, dynamic>) {
         final parts = <String>[
@@ -362,15 +376,22 @@ class GrievanceDraft {
       return previous?.location ?? '';
     }
 
-    final rawMissing =
-        json['missing_details'] ?? payload['missing_details'] ?? json['missing_details_json'];
+    final rawMissing = json['missing_details'] ??
+        payload['missing_details'] ??
+        json['missing_details_json'];
     final missing = rawMissing is List
-        ? rawMissing.map((e) => e.toString()).where((s) => s.isNotEmpty).toList()
+        ? rawMissing
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList()
         : const <String>[];
 
     final rawChanged = json['changed_fields'] ?? payload['changed_fields'];
     final changed = rawChanged is List
-        ? rawChanged.map((e) => e.toString()).where((s) => s.isNotEmpty).toList()
+        ? rawChanged
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList()
         : const <String>[];
 
     final rawAtts = json['attachments'];
@@ -393,8 +414,9 @@ class GrievanceDraft {
       }
     }
 
-    final newVersion =
-        (json['version'] is num) ? (json['version'] as num).toInt() : (previous?.version ?? 1);
+    final newVersion = (json['version'] is num)
+        ? (json['version'] as num).toInt()
+        : (previous?.version ?? 1);
     final newLocation = extractLocation();
     final newCategory = pickStr(
       <String>['category', 'suggested_category'],
@@ -413,15 +435,21 @@ class GrievanceDraft {
     if (previous != null) {
       if (newLocation != previous.location && newLocation.isNotEmpty) {
         prevDiffs['location'] = previous.location;
-        if (!computedChanged.contains('location')) computedChanged.add('location');
+        if (!computedChanged.contains('location')) {
+          computedChanged.add('location');
+        }
       }
       if (newUrgency != previous.urgency) {
         prevDiffs['urgency'] = previous.urgency.apiValue;
-        if (!computedChanged.contains('urgency')) computedChanged.add('urgency');
+        if (!computedChanged.contains('urgency')) {
+          computedChanged.add('urgency');
+        }
       }
       if (newCategory != previous.category) {
         prevDiffs['category'] = previous.category;
-        if (!computedChanged.contains('category')) computedChanged.add('category');
+        if (!computedChanged.contains('category')) {
+          computedChanged.add('category');
+        }
       }
       if (newDesc != previous.description && newDesc.isNotEmpty) {
         prevDiffs['description'] = previous.description;
@@ -433,48 +461,84 @@ class GrievanceDraft {
 
     final finalVersions = versions.isNotEmpty
         ? versions
-        : <DraftVersionEntry>[
-            ...?previous?.versions,
-            if (previous == null || newVersion > previous.version)
-              DraftVersionEntry(
-                version: newVersion,
-                changeSource: previous == null ? 'AI_SYSTEM' : 'CITIZEN',
-                summary: previous == null
-                    ? 'Draft created by AI intake'
-                    : (computedChanged.isNotEmpty
-                        ? 'Updated ${computedChanged.join(', ')}'
-                        : 'Draft updated to v$newVersion'),
-                changedFields: computedChanged,
-                timestamp: DateTime.now(),
-              ),
-          ];
+        : (previous?.versions ?? const <DraftVersionEntry>[]);
 
     return GrievanceDraft(
       draftId: pickStr(<String>['draft_id', 'id'], previous?.draftId ?? ''),
       sessionId: pickStr(<String>['session_id'], previous?.sessionId ?? ''),
       version: newVersion,
       status: pickStr(<String>['status'], previous?.status ?? 'DRAFT'),
-      language: pickStr(<String>['language', 'detected_language'], previous?.language ?? 'en'),
+      language: pickStr(<String>['language', 'detected_language'],
+          previous?.language ?? 'en'),
       categoryId: (json['category_id'] ?? payload['category_id'])?.toString(),
       category: newCategory,
-      subcategory: pickStr(<String>['subcategory', 'suggested_subcategory'], previous?.subcategory ?? ''),
+      subcategory: pickStr(<String>['subcategory', 'suggested_subcategory'],
+          previous?.subcategory ?? ''),
       description: newDesc,
-      descriptionEn: pickStr(<String>['description_en', 'normalized_english_translation'], newDesc),
+      descriptionEn: pickStr(
+          <String>['description_en', 'normalized_english_translation'],
+          newDesc),
       location: newLocation,
+      broadLocationTaluka: pickStr(
+        <String>['broad_location_taluka', 'taluka'],
+        previous?.broadLocationTaluka ?? '',
+      ),
+      broadLocationLocality: pickStr(
+        <String>['broad_location_locality', 'locality'],
+        previous?.broadLocationLocality ?? '',
+      ),
       ward: pickStr(<String>['ward', 'ward_estimated'], previous?.ward ?? ''),
       urgency: newUrgency,
       missingDetails: missing,
-      isPossiblySensitive:
-          json['is_possibly_sensitive'] == true || payload['is_possibly_sensitive'] == true,
+      photoDeclined: json['photo_declined'] == true ||
+          payload['photo_declined'] == true ||
+          (previous?.photoDeclined == true && atts.isEmpty),
+      isPossiblySensitive: json['is_possibly_sensitive'] == true ||
+          payload['is_possibly_sensitive'] == true,
       confidence: (json['confidence'] is num)
           ? (json['confidence'] as num).toDouble()
           : (payload['confidence'] is num)
               ? (payload['confidence'] as num).toDouble()
-              : (previous?.confidence ?? 0.85),
-      attachments: atts.isNotEmpty ? atts : (previous?.attachments ?? const <DraftAttachment>[]),
+              : (previous?.confidence ?? 0.0),
+      attachments: atts.isNotEmpty
+          ? atts
+          : (previous?.attachments ?? const <DraftAttachment>[]),
       changedFields: computedChanged,
       previousValues: prevDiffs,
       versions: finalVersions,
+    );
+  }
+}
+
+/// Individual backend AI agent stage recorded during query or grievance processing.
+@immutable
+class AgentTraceStep {
+  const AgentTraceStep({
+    required this.id,
+    required this.agent,
+    this.tool = '',
+    this.status = 'completed',
+    this.detail = '',
+    this.durationMs = 0,
+  });
+
+  final String id;
+  final String agent;
+  final String tool;
+  final String status;
+  final String detail;
+  final int durationMs;
+
+  factory AgentTraceStep.fromJson(Map<String, dynamic> json) {
+    return AgentTraceStep(
+      id: (json['id'] ?? '').toString(),
+      agent: (json['agent'] ?? '').toString(),
+      tool: (json['tool'] ?? '').toString(),
+      status: (json['status'] ?? 'completed').toString(),
+      detail: (json['detail'] ?? '').toString(),
+      durationMs: (json['duration_ms'] is num)
+          ? (json['duration_ms'] as num).toInt()
+          : 0,
     );
   }
 }
@@ -484,6 +548,7 @@ class GrievanceDraft {
 class LiveVoiceAnalysis {
   const LiveVoiceAnalysis({
     required this.detectedLanguage,
+    this.intent = 'grievance',
     this.transcript = '',
     this.category = '',
     this.subcategory = '',
@@ -493,9 +558,11 @@ class LiveVoiceAnalysis {
     this.confidence = 0.0,
     this.sttProvider = 'text_input',
     this.model = '',
+    this.agentSteps = const <AgentTraceStep>[],
   });
 
   final String detectedLanguage;
+  final String intent;
   final String transcript;
   final String category;
   final String subcategory;
@@ -505,10 +572,24 @@ class LiveVoiceAnalysis {
   final double confidence;
   final String sttProvider;
   final String model;
+  final List<AgentTraceStep> agentSteps;
 
-  factory LiveVoiceAnalysis.fromJson(Map<String, dynamic> json) {
+  bool get isQuery => intent.trim().toLowerCase() == 'query';
+
+  factory LiveVoiceAnalysis.fromJson(
+    Map<String, dynamic> json, {
+    List<AgentTraceStep>? agentSteps,
+  }) {
+    final parsedSteps = agentSteps ??
+        (json['agent_steps'] is List
+            ? (json['agent_steps'] as List<dynamic>)
+                .whereType<Map<String, dynamic>>()
+                .map(AgentTraceStep.fromJson)
+                .toList(growable: false)
+            : const <AgentTraceStep>[]);
     return LiveVoiceAnalysis(
       detectedLanguage: (json['detected_language'] ?? 'en').toString(),
+      intent: (json['intent'] ?? 'grievance').toString(),
       transcript: (json['transcript'] ?? '').toString(),
       category: (json['category'] ?? '').toString(),
       subcategory: (json['subcategory'] ?? '').toString(),
@@ -520,6 +601,7 @@ class LiveVoiceAnalysis {
           : 0.0,
       sttProvider: (json['stt_provider'] ?? 'text_input').toString(),
       model: (json['model'] ?? '').toString(),
+      agentSteps: parsedSteps,
     );
   }
 }
@@ -527,6 +609,33 @@ class LiveVoiceAnalysis {
 enum ChatSender { bot, user, system }
 
 enum ChatMessageKind { text, voice, draft, ticket }
+
+@immutable
+class RecentChatSession {
+  const RecentChatSession({
+    required this.sessionId,
+    required this.title,
+    required this.updatedAt,
+    this.messageCount = 0,
+  });
+
+  final String sessionId;
+  final String title;
+  final DateTime updatedAt;
+  final int messageCount;
+
+  factory RecentChatSession.fromJson(Map<String, dynamic> json) {
+    return RecentChatSession(
+      sessionId: (json['session_id'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      updatedAt: DateTime.tryParse((json['updated_at'] ?? '').toString()) ??
+          DateTime.fromMillisecondsSinceEpoch(0),
+      messageCount: json['message_count'] is num
+          ? (json['message_count'] as num).toInt()
+          : 0,
+    );
+  }
+}
 
 /// Conversation item rendered in Voice Chat & Modify Draft chat timelines.
 @immutable
@@ -539,17 +648,31 @@ class ChatMessage {
     this.text = '',
     this.textEn,
     this.speakText,
+    this.intent,
     this.analysis,
+    this.agentSteps = const <AgentTraceStep>[],
     this.voicePath,
     this.voiceDurationSeconds = 0,
     this.transcript,
-    this.waveformBars = const <double>[0.35, 0.7, 0.5, 0.9, 0.4, 0.8, 0.6, 0.45],
+    this.waveformBars = const <double>[
+      0.35,
+      0.7,
+      0.5,
+      0.9,
+      0.4,
+      0.8,
+      0.6,
+      0.45
+    ],
     this.draftId,
     this.ticketId,
     this.department,
+    this.liveTicket,
     this.isPending = false,
     this.isFailed = false,
     this.queuedOffline = false,
+    this.isVoiceTurn = false,
+    this.voiceReplyOnly = false,
   });
 
   final String id;
@@ -559,7 +682,9 @@ class ChatMessage {
   final String text;
   final String? textEn;
   final String? speakText;
+  final String? intent;
   final LiveVoiceAnalysis? analysis;
+  final List<AgentTraceStep> agentSteps;
   final String? voicePath;
   final int voiceDurationSeconds;
   final String? transcript;
@@ -567,22 +692,82 @@ class ChatMessage {
   final String? draftId;
   final String? ticketId;
   final String? department;
+  final GrievanceTicket? liveTicket;
   final bool isPending;
   final bool isFailed;
   final bool queuedOffline;
+  final bool isVoiceTurn;
+  final bool voiceReplyOnly;
+
+  factory ChatMessage.fromStoredJson(Map<String, dynamic> json) {
+    final metadata = json['metadata'] is Map<String, dynamic>
+        ? json['metadata'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final sender = switch ((json['sender'] ?? '').toString()) {
+      'user' => ChatSender.user,
+      'system' => ChatSender.system,
+      _ => ChatSender.bot,
+    };
+    final kind = switch ((json['kind'] ?? 'text').toString()) {
+      'voice' => ChatMessageKind.voice,
+      'draft' => ChatMessageKind.draft,
+      'ticket' => ChatMessageKind.ticket,
+      _ => ChatMessageKind.text,
+    };
+    final rawSteps = metadata['agent_steps'];
+    final steps = rawSteps is List
+        ? rawSteps
+            .whereType<Map<String, dynamic>>()
+            .map(AgentTraceStep.fromJson)
+            .toList(growable: false)
+        : const <AgentTraceStep>[];
+    final rawAnalysis = metadata['analysis'];
+    final rawLiveTicket = json['live_ticket'];
+    return ChatMessage(
+      id: (json['id'] ?? '').toString(),
+      sender: sender,
+      kind: kind,
+      timestamp: DateTime.tryParse((json['created_at'] ?? '').toString()) ??
+          DateTime.fromMillisecondsSinceEpoch(0),
+      text: (json['text'] ?? '').toString(),
+      transcript: kind == ChatMessageKind.voice
+          ? (json['text'] ?? '').toString()
+          : null,
+      speakText: metadata['speak_text']?.toString(),
+      intent: metadata['intent']?.toString(),
+      analysis: rawAnalysis is Map<String, dynamic>
+          ? LiveVoiceAnalysis.fromJson(rawAnalysis, agentSteps: steps)
+          : null,
+      agentSteps: steps,
+      draftId: metadata['draft_id']?.toString(),
+      ticketId: metadata['ticket_id']?.toString(),
+      department: metadata['department']?.toString(),
+      liveTicket: rawLiveTicket is Map<String, dynamic>
+          ? GrievanceTicket.fromJson(rawLiveTicket)
+          : null,
+      isVoiceTurn: kind == ChatMessageKind.voice,
+      voiceReplyOnly: sender == ChatSender.bot &&
+          (metadata['source_mode']?.toString().toUpperCase() == 'VOICE'),
+    );
+  }
 
   ChatMessage copyWith({
     String? text,
     String? textEn,
     String? speakText,
+    String? intent,
     LiveVoiceAnalysis? analysis,
+    List<AgentTraceStep>? agentSteps,
     String? transcript,
     String? draftId,
     String? ticketId,
     String? department,
+    GrievanceTicket? liveTicket,
     bool? isPending,
     bool? isFailed,
     bool? queuedOffline,
+    bool? isVoiceTurn,
+    bool? voiceReplyOnly,
   }) {
     return ChatMessage(
       id: id,
@@ -592,7 +777,9 @@ class ChatMessage {
       text: text ?? this.text,
       textEn: textEn ?? this.textEn,
       speakText: speakText ?? this.speakText,
+      intent: intent ?? this.intent,
       analysis: analysis ?? this.analysis,
+      agentSteps: agentSteps ?? this.agentSteps,
       voicePath: voicePath,
       voiceDurationSeconds: voiceDurationSeconds,
       transcript: transcript ?? this.transcript,
@@ -600,9 +787,12 @@ class ChatMessage {
       draftId: draftId ?? this.draftId,
       ticketId: ticketId ?? this.ticketId,
       department: department ?? this.department,
+      liveTicket: liveTicket ?? this.liveTicket,
       isPending: isPending ?? this.isPending,
       isFailed: isFailed ?? this.isFailed,
       queuedOffline: queuedOffline ?? this.queuedOffline,
+      isVoiceTurn: isVoiceTurn ?? this.isVoiceTurn,
+      voiceReplyOnly: voiceReplyOnly ?? this.voiceReplyOnly,
     );
   }
 }

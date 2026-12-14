@@ -40,7 +40,6 @@ class Voice2FixApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(appRouterProvider);
-    final themeMode = ref.watch(themeModeProvider);
     final language = ref.watch(localeProvider);
     final flutterLocale = ref.read(localeProvider.notifier).flutterLocale;
 
@@ -48,9 +47,8 @@ class Voice2FixApp extends ConsumerWidget {
       title: AppStrings.of(language).appName,
       debugShowCheckedModeBanner: false,
       routerConfig: router,
-      themeMode: themeMode,
+      themeMode: ThemeMode.light,
       theme: AppTheme.light(language),
-      darkTheme: AppTheme.dark(language),
       locale: flutterLocale,
       supportedLocales: const <Locale>[
         Locale('en', 'US'),

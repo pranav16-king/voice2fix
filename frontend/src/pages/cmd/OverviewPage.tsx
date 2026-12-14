@@ -2,17 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity,
+  AlertTriangle,
   ArrowRight,
-  Bot,
-  Database,
-  FileText,
-  Inbox,
-  MapPin,
   Radio,
   RefreshCw,
-  Send,
-  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import {
   Bar,
@@ -26,7 +20,6 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import {
-  SUBAGENT_CATALOG,
   fetchAlerts,
   fetchAuditLogs,
   fetchBackendHealth,
@@ -36,6 +29,7 @@ import {
 } from '../../api/commandCentre';
 import { getApiErrorMessage } from '../../api/client';
 import { useAuthStore } from '../../store/auth';
+import { useThemeColors } from '../../theme/useThemeColors';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
 import { ErrorBanner, PageHeader } from '../../components/cmd/CommandPrimitives';
@@ -51,20 +45,12 @@ interface LiveFeedEvent {
   timestamp: string;
 }
 
-const QUICK_LINKS = [
-  { to: '/cmd/queue', label: 'Review Queue', desc: 'Triage human review and low-confidence cases', Icon: Inbox },
-  { to: '/cmd/duplicates', label: 'Duplicate Groups & Map', desc: 'Incident clusters and Nanded GIS hotspots', Icon: MapPin },
-  { to: '/cmd/sla', label: 'Predictive SLA', desc: 'Breach forecasts, alerts, and bottlenecks', Icon: Activity },
-  { to: '/cmd/actions', label: 'Actions & Outbox', desc: 'Tool gateway, approvals, and webhooks', Icon: Send },
-  { to: '/cmd/assets', label: 'Departments & Assets', desc: 'Add departments, master rules, and history', Icon: Database },
-  { to: '/cmd/audit', label: 'Audit & Traces', desc: 'Immutable actor log and Langfuse spans', Icon: FileText },
-  { to: '/cmd/policy', label: 'Policy Config', desc: 'Thresholds, kill switch, and rule simulator', Icon: SlidersHorizontal },
-] as const;
-
 export const OverviewPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { sseState, user } = useAuthStore();
+  const themeColors = useThemeColors();
   const [liveEvents, setLiveEvents] = useState<LiveFeedEvent[]>([]);
+  const [drawerEvent, setDrawerEvent] = useState<LiveFeedEvent | null>(null);
 
   const trTitle = useTr('Overview');
   const trSub = useTr('Civic grievance triage, SLA compliance, and live operational telemetry');
@@ -73,17 +59,17 @@ export const OverviewPage: React.FC = () => {
   const trKpiSla = useTr('SLA At-Risk / Breached');
   const trKpiDup = useTr('Active Duplicate Clusters');
   const trKpiDisp = useTr('Disputed / Reopened');
+  const trKpiQueue = useTr('Total Queue');
+  const trKpiRestricted = useTr('Restricted Access');
   const trChartTitle = useTr('SLA Compliance by Department');
   const trFeedTitle = useTr('Live Activity Feed');
-  const trQuickTitle = useTr('Quick Navigation');
   const trOnTrack = useTr('On-track');
   const trAtRisk = useTr('At-risk / Disputed');
   const trNoChartData = useTr('No active department tickets available to chart');
   const trNoEvents = useTr('Listening for live SSE events and audit telemetry');
   const trLive = useTr('Live');
-  const trConnecting = useTr('Connecting');
+  const trConnecting = useTr('Reconnecting');
   const trOffline = useTr('Offline');
-  const trFleetTitle = useTr('6-Agent Intelligence Fleet & Runtime Health');
 
   const isPrivileged = user?.role === 'sensitive_cell' || user?.role === 'admin';
 
@@ -129,7 +115,6 @@ export const OverviewPage: React.FC = () => {
     retry: 0,
   });
 
-  // Subscribe to SSE stream events for live feed + Sonner alert toasts
   useEffect(() => {
     const onSse = (evt: Event) => {
       const detail = (evt as CustomEvent).detail as Record<string, unknown> | string | undefined;
@@ -171,6 +156,15 @@ export const OverviewPage: React.FC = () => {
     return () => window.removeEventListener('v2f:sse', onSse);
   }, [queryClient]);
 
+  useEffect(() => {
+    if (!drawerEvent) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerEvent(null);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [drawerEvent]);
+
   const queueItems = queueQuery.data ?? [];
   const alerts = alertsQuery.data ?? [];
   const incidents = incidentsQuery.data ?? [];
@@ -201,7 +195,6 @@ export const OverviewPage: React.FC = () => {
     };
   }, [queueItems, alerts, incidents, risks]);
 
-  // Single primary Recharts chart: SLA Compliance & Volume by Department
   const departmentChartData = useMemo(() => {
     const byDept = new Map<
       string,
@@ -268,7 +261,7 @@ export const OverviewPage: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <PageHeader
         title={trTitle}
         subtitle={trSub}
@@ -276,7 +269,7 @@ export const OverviewPage: React.FC = () => {
           <>
             <StatusChip
               label={sseState === 'connected' ? trLive : sseState === 'connecting' ? trConnecting : trOffline}
-              tone={sseState === 'connected' ? 'success' : sseState === 'connecting' ? 'warning' : 'neutral'}
+              tone={sseState === 'connected' ? 'success' : sseState === 'connecting' ? 'warning' : 'danger'}
               icon={<Radio className="w-3.5 h-3.5" strokeWidth={1.75} />}
             />
             <Button
@@ -292,6 +285,21 @@ export const OverviewPage: React.FC = () => {
         }
       />
 
+      {healthQuery.data?.data_provenance?.is_synthetic ||
+      healthQuery.data?.data_provenance?.provenance_verified === false ? (
+        <div
+          className="flex items-start gap-3 rounded-[12px] border border-ask/30 bg-ask-bg text-ink p-4"
+          role="status"
+        >
+          <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0 text-ask" strokeWidth={1.75} aria-hidden="true" />
+          <div className="text-[13px] leading-5">
+            {healthQuery.data?.data_provenance?.is_synthetic
+              ? 'Synthetic HackFusion evaluation data is loaded. These records, routing details, SLAs, and contacts are illustrative and are not official civic information.'
+              : 'The active dataset source has not been verified. Treat its records and derived analyses as unverified until an operator reviews the provenance.'}
+          </div>
+        </div>
+      ) : null}
+
       {anyError ? (
         <ErrorBanner
           message={getApiErrorMessage(anyError, 'Unable to load command centre overview')}
@@ -299,101 +307,94 @@ export const OverviewPage: React.FC = () => {
         />
       ) : null}
 
-      {/* 4 Compact KPI Numbers — strict /unslop: label, tabular-nums value, comparison line only */}
+      {/* Row 1: 6-Card KPI Strip (88px min-height, 6 cols on 1280+) */}
       {isInitialLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <SkeletonCard lines={2} />
-          <SkeletonCard lines={2} />
-          <SkeletonCard lines={2} />
-          <SkeletonCard lines={2} />
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <SkeletonCard key={i} lines={2} />
+          ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <Card>
-            <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-              {trKpiReview}
-            </div>
-            <div
-              className="text-[28px] lg:text-[32px] font-bold leading-10 mt-1 tabular-nums"
-              style={{ color: 'var(--text)' }}
-            >
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+          <Card className="min-h-[88px] flex flex-col justify-between p-4">
+            <div className="text-[12px] font-semibold text-muted truncate">{trKpiReview}</div>
+            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.pendingReview > 0 ? 'text-ask' : 'text-ink'}`}>
               {metrics.pendingReview}
             </div>
-            <div className="text-[12px] mt-1 tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              {metrics.totalQueue} <Tr text="total active in queue" />
+            <div className="text-[11px] text-muted tabular-nums">
+              {metrics.totalQueue} <Tr text="in active queue" />
             </div>
           </Card>
 
-          <Card>
-            <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-              {trKpiSla}
-            </div>
-            <div
-              className="text-[28px] lg:text-[32px] font-bold leading-10 mt-1 tabular-nums"
-              style={{ color: metrics.slaAtRisk > 0 ? 'var(--danger)' : 'var(--text)' }}
-            >
+          <Card className={`min-h-[88px] flex flex-col justify-between p-4 ${metrics.slaAtRisk > 0 ? 'bg-block-bg border-block/30' : ''}`}>
+            <div className="text-[12px] font-semibold text-muted truncate">{trKpiSla}</div>
+            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.slaAtRisk > 0 ? 'text-block' : 'text-ink'}`}>
               {metrics.slaAtRisk}
             </div>
-            <div className="text-[12px] mt-1 tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              {metrics.openAlerts} <Tr text="open escalation alerts" />
+            <div className="text-[11px] text-muted tabular-nums">
+              {metrics.openAlerts} <Tr text="open alerts" />
             </div>
           </Card>
 
-          <Card>
-            <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-              {trKpiDup}
-            </div>
-            <div
-              className="text-[28px] lg:text-[32px] font-bold leading-10 mt-1 tabular-nums"
-              style={{ color: 'var(--text)' }}
-            >
+          <Card className="min-h-[88px] flex flex-col justify-between p-4">
+            <div className="text-[12px] font-semibold text-muted truncate">{trKpiDup}</div>
+            <div className="text-[28px] font-bold leading-8 tabular-nums text-ink">
               {metrics.clusterCount}
             </div>
-            <div className="text-[12px] mt-1 tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              {metrics.linkedCitizens} <Tr text="linked citizen tickets" />
+            <div className="text-[11px] text-muted tabular-nums">
+              {metrics.linkedCitizens} <Tr text="linked tickets" />
             </div>
           </Card>
 
-          <Card>
-            <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-              {trKpiDisp}
-            </div>
-            <div
-              className="text-[28px] lg:text-[32px] font-bold leading-10 mt-1 tabular-nums"
-              style={{ color: metrics.disputedCount > 0 ? 'var(--warning)' : 'var(--text)' }}
-            >
+          <Card className="min-h-[88px] flex flex-col justify-between p-4">
+            <div className="text-[12px] font-semibold text-muted truncate">{trKpiDisp}</div>
+            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.disputedCount > 0 ? 'text-ask' : 'text-ink'}`}>
               {metrics.disputedCount}
             </div>
-            <div className="text-[12px] mt-1 tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <div className="text-[11px] text-muted">
+              <Tr text="Human review required" />
+            </div>
+          </Card>
+
+          <Card className="min-h-[88px] flex flex-col justify-between p-4">
+            <div className="text-[12px] font-semibold text-muted truncate">{trKpiQueue}</div>
+            <div className="text-[28px] font-bold leading-8 tabular-nums text-ink">
+              {metrics.totalQueue}
+            </div>
+            <div className="text-[11px] text-muted">
+              <Tr text="Policy-gated workflow" />
+            </div>
+          </Card>
+
+          <Card className="min-h-[88px] flex flex-col justify-between p-4">
+            <div className="text-[12px] font-semibold text-muted truncate">{trKpiRestricted}</div>
+            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.restrictedCount > 0 ? 'text-block' : 'text-allow'}`}>
+              {isPrivileged ? metrics.restrictedCount : '—'}
+            </div>
+            <div className="text-[11px] text-muted truncate">
               {isPrivileged ? (
-                <>
-                  {metrics.restrictedCount}{' '}
-                  <Tr text={metrics.restrictedCount === 1 ? 'restricted case' : 'restricted cases'} />
-                </>
+                <Tr text={metrics.restrictedCount === 1 ? 'Sensitive case active' : 'Sensitive cases active'} />
               ) : (
-                <Tr text="Sensitive rows access-gated" />
+                <Tr text="Access-gated" />
               )}
             </div>
           </Card>
         </div>
       )}
 
-      {/* Primary Chart (8 cols) + Live Activity Feed (4 cols) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      {/* Row 2: 12-Col Chart (8) + Live Activity Feed (4) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         <Card className="xl:col-span-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
-                {trChartTitle}
-              </h2>
-              <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              <h2 className="text-[15px] font-semibold text-ink">{trChartTitle}</h2>
+              <p className="text-[12px] mt-0.5 text-muted">
                 <Tr text="Active ticket volume split by SLA risk status across departments" />
               </p>
             </div>
             <Link
               to="/cmd/sla"
-              className="text-[13px] font-semibold inline-flex items-center gap-1"
-              style={{ color: 'var(--primary-text)' }}
+              className="text-[13px] font-semibold inline-flex items-center gap-1 text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
             >
               <Tr text="Predictive SLA" />
               <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
@@ -401,26 +402,23 @@ export const OverviewPage: React.FC = () => {
           </div>
 
           {departmentChartData.length === 0 ? (
-            <div
-              className="h-[280px] rounded-[12px] flex items-center justify-center text-[13px]"
-              style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-            >
+            <div className="h-[280px] rounded-[8px] flex items-center justify-center text-[13px] bg-raised text-muted border border-line">
               {trNoChartData}
             </div>
           ) : (
             <div className="w-full h-[300px] min-w-0">
               <ResponsiveContainer width="100%" height={300} minWidth={0} minHeight={280}>
                 <BarChart data={departmentChartData} margin={{ top: 8, right: 12, left: -12, bottom: 8 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={themeColors.border} vertical={false} />
                   <XAxis
                     dataKey="department"
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    axisLine={{ stroke: 'var(--border)' }}
+                    tick={{ fill: themeColors.muted, fontSize: 11 }}
+                    axisLine={{ stroke: themeColors.border }}
                     tickLine={false}
                   />
                   <YAxis
                     allowDecimals={false}
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                    tick={{ fill: themeColors.muted, fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -430,199 +428,147 @@ export const OverviewPage: React.FC = () => {
                       return row?.fullDepartment ?? String(_label);
                     }}
                     contentStyle={{
-                      backgroundColor: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      borderRadius: '10px',
-                      color: 'var(--text)',
+                      backgroundColor: themeColors.surface,
+                      border: `1px solid ${themeColors.border}`,
+                      borderRadius: '8px',
+                      color: themeColors.text,
                       fontSize: '12px',
                     }}
                   />
-                  <Legend wrapperStyle={{ fontSize: '12px', color: 'var(--text-muted)' }} />
-                  <Bar dataKey="onTrack" name={trOnTrack} stackId="a" fill="var(--chart-1)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="atRisk" name={trAtRisk} stackId="a" fill="var(--chart-5)" radius={[6, 6, 0, 0]} />
+                  <Legend wrapperStyle={{ fontSize: '12px', color: themeColors.muted }} />
+                  <Bar dataKey="onTrack" name={trOnTrack} stackId="a" fill={themeColors.allow} radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="atRisk" name={trAtRisk} stackId="a" fill={themeColors.block} radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
         </Card>
 
-        {/* Live SSE Activity Feed */}
+        {/* Live SSE Activity Feed (click row -> 480px Right Drawer) */}
         <Card className="xl:col-span-4">
           <div className="flex items-center justify-between gap-2 mb-4">
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
-              {trFeedTitle}
-            </h2>
+            <h2 className="text-[15px] font-semibold text-ink">{trFeedTitle}</h2>
             <Link
               to="/cmd/audit"
-              className="text-[12px] font-semibold"
-              style={{ color: 'var(--primary-text)' }}
+              className="text-[12px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
             >
               <Tr text="Audit & Traces" />
             </Link>
           </div>
 
           {combinedFeed.length === 0 ? (
-            <div
-              className="rounded-[12px] p-4 text-[13px]"
-              style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-            >
+            <div className="rounded-[8px] p-4 text-[13px] bg-raised text-muted border border-line">
               {trNoEvents}
             </div>
           ) : (
-            <ul className="flex flex-col divide-y divide-[var(--border)]">
-              {combinedFeed.map((ev) => (
-                <li key={ev.id} className="py-3 first:pt-0 last:pb-0 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <ActorBadge actor={ev.actor} />
-                    <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                      {formatIstShort(ev.timestamp)}
-                    </span>
-                  </div>
-                  <div className="text-[13px] leading-5 line-clamp-2" style={{ color: 'var(--text)' }}>
-                    {ev.summary}
-                  </div>
-                  {ev.ticketId ? (
-                    <Link
-                      to={`/cmd/cases/${encodeURIComponent(ev.ticketId)}`}
-                      className="font-mono-code text-[11px] font-semibold self-start"
-                      style={{ color: 'var(--primary-text)' }}
+            <ul className="flex flex-col gap-1.5" aria-live="polite">
+              {combinedFeed.map((ev) => {
+                const lower = ev.eventType.toLowerCase();
+                const rowTint =
+                  lower.includes('escalat') || lower.includes('breach') || lower.includes('disput')
+                    ? 'bg-block-bg border-block/20'
+                    : lower.includes('review') || lower.includes('pending')
+                      ? 'bg-ask-bg border-ask/20'
+                      : 'bg-surface border-line hover:bg-raised';
+                return (
+                  <li key={ev.id}>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerEvent(ev)}
+                      className={`w-full text-left rounded-[8px] border p-2.5 flex flex-col gap-1.5 transition-colors duration-120 cursor-pointer ${rowTint}`}
                     >
-                      {ev.ticketId}
-                    </Link>
-                  ) : null}
-                </li>
-              ))}
+                      <div className="flex items-center justify-between gap-2">
+                        <ActorBadge actor={ev.actor} />
+                        <span className="font-mono-code text-[11px] tabular-nums text-muted">
+                          {formatIstShort(ev.timestamp)}
+                        </span>
+                      </div>
+                      <div className="text-[13px] leading-5 line-clamp-2 text-ink">
+                        {ev.summary}
+                      </div>
+                      {ev.ticketId ? (
+                        <span className="font-mono-code text-[11px] font-semibold text-ink underline decoration-accent underline-offset-2">
+                          {ev.ticketId}
+                        </span>
+                      ) : null}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
       </div>
 
-      {/* 6-Agent Intelligence Fleet & Runtime Health */}
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div className="flex items-center gap-2">
-            <Bot className="w-4 h-4 shrink-0" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
-              {trFleetTitle}
-            </h2>
-          </div>
+      {/* 480px Right Detail Drawer (agentgauntlet-design §5) */}
+      {drawerEvent ? (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/40"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Event log detail"
+          onClick={() => setDrawerEvent(null)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[480px] h-full bg-surface hairline-r border-l border-line flex flex-col justify-between overflow-y-auto p-5"
+          >
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start justify-between gap-3 pb-3 hairline-b">
+                <div>
+                  <div className="text-[12px] font-semibold text-muted">Telemetry Event Detail</div>
+                  <h3 className="text-[16px] font-semibold text-ink mt-0.5 font-mono-code">
+                    {drawerEvent.eventType}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrawerEvent(null)}
+                  aria-label="Close detail drawer"
+                  className="w-9 h-9 rounded-[8px] inline-flex items-center justify-center hover:bg-raised text-muted cursor-pointer"
+                >
+                  <X className="w-4 h-4" strokeWidth={1.75} />
+                </button>
+              </div>
 
-          {healthQuery.data ? (
-            <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              <StatusChip
-                label={healthQuery.data.llm?.mode === 'live' ? 'LLM Live' : 'Deterministic Fallback'}
-                tone={healthQuery.data.llm?.mode === 'live' ? 'success' : 'warning'}
-              />
-              {healthQuery.data.vector_store?.points_count !== undefined ? (
-                <StatusChip
-                  label={`Qdrant: ${healthQuery.data.vector_store.points_count}`}
-                  tone="info"
-                />
-              ) : null}
-              {healthQuery.data.langfuse ? (
-                <StatusChip
-                  label={healthQuery.data.langfuse.online ? 'Langfuse Online' : 'Langfuse Offline'}
-                  tone={healthQuery.data.langfuse.online ? 'primary' : 'neutral'}
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <ActorBadge actor={drawerEvent.actor} />
+                <span className="font-mono-code text-[12px] text-muted">
+                  {formatIstShort(drawerEvent.timestamp)}
+                </span>
+              </div>
+
+              <div className="rounded-[12px] border border-line bg-raised p-4 text-[13px] leading-6 text-ink whitespace-pre-wrap">
+                {drawerEvent.summary}
+              </div>
+
+              {drawerEvent.ticketId ? (
+                <div className="flex items-center justify-between gap-2 rounded-[12px] border border-line bg-surface p-3">
+                  <div>
+                    <div className="text-[11px] font-semibold text-muted">Linked Case ID</div>
+                    <div className="font-mono-code text-[14px] font-semibold text-ink">
+                      {drawerEvent.ticketId}
+                    </div>
+                  </div>
+                  <Link
+                    to={`/cmd/cases/${encodeURIComponent(drawerEvent.ticketId)}`}
+                    className="h-9 px-3 rounded-[8px] bg-accent text-on-accent text-[13px] font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <span>Open Case</span>
+                    <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  </Link>
+                </div>
               ) : null}
             </div>
-          ) : null}
-        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {SUBAGENT_CATALOG.map((agent) => {
-            const routing = healthQuery.data?.llm?.agent_key_routing?.[agent.key];
-            const usageCount = healthQuery.data?.llm?.agent_usage_stats?.[agent.key] ?? 0;
-            const modelName =
-              healthQuery.data?.llm?.groq_llm_model ?? 'openai/gpt-oss-120b';
-            return (
-              <div
-                key={agent.key}
-                className="rounded-[12px] p-3.5 flex flex-col justify-between gap-2"
-                style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-              >
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
-                      <Tr text={agent.name} />
-                    </span>
-                    <span
-                      className="font-mono-code text-[11px] font-semibold px-1.5 py-0.5 rounded-[6px] shrink-0"
-                      style={{
-                        backgroundColor: routing?.primary_configured ? 'var(--success-bg)' : 'var(--surface)',
-                        color: routing?.primary_configured ? 'var(--success)' : 'var(--text-muted)',
-                      }}
-                    >
-                      {routing?.primary_configured ? 'KEY READY' : agent.key.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="text-[12px] font-medium" style={{ color: 'var(--primary-text)' }}>
-                    <Tr text={agent.role} />
-                  </div>
-                  <p className="text-[12px] leading-4 mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    <Tr text={agent.description} />
-                  </p>
-                </div>
-
-                <div
-                  className="pt-2 hairline-t flex flex-wrap items-center justify-between gap-2 font-mono-code text-[11px] tabular-nums"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <span className="truncate">{modelName}</span>
-                  <span>
-                    {routing
-                      ? `${routing.groq_failover_keys}+${routing.openrouter_backups} failover · ${usageCount} calls`
-                      : `${usageCount} calls`}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
+            <div className="pt-4 hairline-t flex justify-end">
+              <Button variant="secondary" size="sm" onClick={() => setDrawerEvent(null)}>
+                Close
+              </Button>
+            </div>
+          </aside>
         </div>
-      </Card>
-
-      {/* Quick Navigation Grid */}
-      <div className="flex flex-col gap-3">
-        <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
-          {trQuickTitle}
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {QUICK_LINKS.map((item) => (
-            <QuickNavCard key={item.to} {...item} />
-          ))}
-        </div>
-      </div>
+      ) : null}
     </div>
-  );
-};
-
-const QuickNavCard: React.FC<(typeof QUICK_LINKS)[number]> = ({ to, label, desc, Icon }) => {
-  const trLabel = useTr(label);
-  const trDesc = useTr(desc);
-
-  return (
-    <Link
-      to={to}
-      style={{
-        backgroundColor: 'var(--surface)',
-        border: '1px solid var(--border)',
-      }}
-      className="rounded-[12px] p-4 flex items-start gap-3 transition-colors duration-120 hover:bg-[var(--surface-alt)]"
-    >
-      <div
-        className="w-9 h-9 rounded-[10px] inline-flex items-center justify-center shrink-0"
-        style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--primary-text)' }}
-      >
-        <Icon className="w-4 h-4" strokeWidth={1.75} />
-      </div>
-      <div className="min-w-0">
-        <div className="text-[14px] font-semibold truncate" style={{ color: 'var(--text)' }}>
-          {trLabel}
-        </div>
-        <div className="text-[12px] leading-4 mt-0.5 line-clamp-2" style={{ color: 'var(--text-muted)' }}>
-          {trDesc}
-        </div>
-      </div>
-    </Link>
   );
 };

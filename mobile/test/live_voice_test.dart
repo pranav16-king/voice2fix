@@ -2,13 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:swag_citizen_mobile/core/i18n/app_strings.dart';
 import 'package:swag_citizen_mobile/core/theme/app_theme.dart';
+import 'package:swag_citizen_mobile/core/theme/app_tokens.dart';
+import 'package:swag_citizen_mobile/features/chat/ai_agent_planning_card.dart';
 import 'package:swag_citizen_mobile/features/chat/chat_models.dart';
 import 'package:swag_citizen_mobile/features/chat/chat_provider.dart';
 import 'package:swag_citizen_mobile/features/chat/draft_card_widget.dart';
+import 'package:swag_citizen_mobile/features/chat/voice_3d_assistant_sheet.dart';
 import 'package:swag_citizen_mobile/features/chat/voice_chat_screen.dart';
+import 'package:swag_citizen_mobile/features/dashboard/dashboard_models.dart';
 
 class _TestChatNotifier extends ChatNotifier {
   @override
@@ -20,6 +25,7 @@ class _TestChatNotifier extends ChatNotifier {
       messages: <ChatMessage>[
         ChatMessage(
           id: 'MSG-BOT-1',
+          voiceReplyOnly: true,
           sender: ChatSender.bot,
           kind: ChatMessageKind.text,
           timestamp: DateTime(2026, 12, 5, 11, 0),
@@ -43,12 +49,58 @@ class _TestChatNotifier extends ChatNotifier {
   }
 }
 
+class _Open3dTestChatNotifier extends ChatNotifier {
+  @override
+  ChatState build() {
+    return const ChatState(
+      sessionId: 'SES-3D-TEST',
+      is3dAgentVisible: true,
+    );
+  }
+}
+
+class _ConfirmedTicketChatNotifier extends ChatNotifier {
+  @override
+  ChatState build() {
+    const liveTicket = GrievanceTicket(
+      ticketId: 'GRV-00801',
+      status: 'RECEIVED',
+      category: 'Water Supply',
+      subcategory: 'Irregular water supply',
+      department: 'Water Supply Department',
+      urgency: 'HIGH',
+      priorityBand: 'HIGH',
+      description: 'No water supply in Bhokar Town for the last three days.',
+      location: 'Bhokar Town, Bhokar',
+      broadLocationTaluka: 'Bhokar',
+      broadLocationLocality: 'Bhokar Town',
+    );
+    return ChatState(
+      sessionId: 'SES-TKT-TEST',
+      messages: <ChatMessage>[
+        ChatMessage(
+          id: 'MSG-TKT-1',
+          sender: ChatSender.bot,
+          kind: ChatMessageKind.ticket,
+          timestamp: DateTime(2026, 12, 13, 10, 0),
+          ticketId: 'GRV-00801',
+          department: 'Water Supply Department',
+          liveTicket: liveTicket,
+        ),
+      ],
+    );
+  }
+}
+
 void main() {
   setUpAll(() {
     GoogleFonts.config.allowRuntimeFetching = false;
+    AppMotion.enableContinuousAnimations = false;
   });
 
-  testWidgets('VoiceChatScreen renders HI/MR/EN speech chips & live analysis pill cleanly at 390x844', (
+  testWidgets(
+      'VoiceChatScreen renders HI/MR/EN speech chips & live analysis pill cleanly at 390x844',
+      (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -68,19 +120,25 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Auto'), findsOneWidget);
-    expect(find.text('हिंदी'), findsOneWidget);
-    expect(find.text('मराठी'), findsOneWidget);
+    expect(find.textContaining('मैंने आपकी शिकायत समझ ली है।', findRichText: true), findsOneWidget);
     expect(find.text('Live AI Voice Analysis'), findsOneWidget);
     expect(find.text('Department: Water Supply Department'), findsOneWidget);
 
-    await tester.tap(find.text('मराठी'));
+    await tester.tap(find.byIcon(LucideIcons.slidersHorizontal));
+    await tester.pumpAndSettle();
+    expect(find.text('Auto'), findsOneWidget);
+    expect(find.text('हिंदी'), findsWidgets);
+    expect(find.text('मराठी'), findsWidgets);
+
+    await tester.tap(find.text('मराठी').first);
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('DraftCardWidget localizes missing details instead of showing raw snake_case keys', (
+  testWidgets(
+      'DraftCardWidget localizes missing details instead of showing raw snake_case keys',
+      (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -124,6 +182,108 @@ void main() {
     expect(find.text('Add Location'), findsOneWidget);
     expect(find.text('Photo (Optional)'), findsOneWidget);
     expect(find.text('photo_optional'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Voice3dFloatingAgent uses 15%-reduced 158x198 default bottom-right size and drags anywhere',
+      (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          chatProvider.overrideWith(_Open3dTestChatNotifier.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(AppLanguage.en),
+          home: const VoiceChatScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final finder = find.byType(Voice3dFloatingAgent);
+    expect(finder, findsOneWidget);
+
+    final initialRect = tester.getRect(finder);
+    expect(initialRect.width, closeTo(158, 0.5));
+    expect(initialRect.height, closeTo(198, 0.5));
+    // Default position sits on the right side above the bottom bar
+    expect(initialRect.right, greaterThan(340));
+    expect(initialRect.bottom, greaterThan(500));
+
+    // Drag directly from the 3D robot stage toward top-left
+    await tester.drag(finder, const Offset(-120, -220));
+    await tester.pumpAndSettle();
+
+    final movedRect = tester.getRect(finder);
+    expect(movedRect.left, lessThan(initialRect.left - 80));
+    expect(movedRect.top, lessThan(initialRect.top - 160));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'AiAgentPlanningCard renders interactive timeline during generation and 8-field grievance report in chat',
+      (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(AppLanguage.en),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AiAgentPlanningCard(
+                isGenerating: true,
+                speechLangCode: 'en',
+                strings: AppStrings.of(AppLanguage.en),
+                initiallyExpanded: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('AI Agents are analyzing...'), findsOneWidget);
+    expect(find.text('Extract issue, taluka & locality'), findsOneWidget);
+    expect(find.text('intake_nlp_extractor'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('report-scope'),
+        overrides: [
+          chatProvider.overrideWith(_ConfirmedTicketChatNotifier.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(AppLanguage.en),
+          home: const VoiceChatScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Grievance registered'), findsOneWidget);
+    expect(find.text('GRV-00801'), findsOneWidget);
+    expect(find.text('No water supply in Bhokar Town for the last three days.'),
+        findsOneWidget);
+    expect(find.text('Water Supply · Irregular water supply'), findsOneWidget);
+    expect(find.text('Bhokar'), findsOneWidget);
+    expect(find.text('Bhokar Town'), findsOneWidget);
+    expect(find.text('HIGH'), findsOneWidget);
+    expect(find.text('Track status'), findsOneWidget);
+    expect(find.text('View details'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

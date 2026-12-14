@@ -27,11 +27,11 @@ import { getApiErrorMessage } from '../../api/client';
 import type { IncidentCluster } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
 import { useTheme } from '../../theme/ThemeProvider';
+import { useThemeColors } from '../../theme/useThemeColors';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import { formatConfidence, formatIstShort } from '../../utils/formatters';
 import {
   getPriorityMapColor,
-  NANDED_CENTER,
   resolveNandedCoords,
 } from '../../utils/nandedGeo';
 import {
@@ -55,6 +55,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
   const { resolvedMode } = useTheme();
+  const themeColors = useThemeColors();
 
   const canAccessRestricted = user?.role === 'sensitive_cell' || user?.role === 'admin';
   const initialIncidentId = searchParams.get('incident') ?? '';
@@ -251,28 +252,24 @@ export const DuplicateGroupsMapPage: React.FC = () => {
             </Select>
 
             <label
-              className="h-10 px-3 rounded-[12px] flex items-center gap-2 text-[13px] font-semibold cursor-pointer whitespace-nowrap"
-              style={{
-                backgroundColor: chronicOnly ? 'var(--danger-bg)' : 'var(--surface-alt)',
-                color: chronicOnly ? 'var(--danger)' : 'var(--text)',
-                border: '1px solid var(--border)',
-              }}
+              className={`h-10 px-3 rounded-[12px] flex items-center gap-2 text-[13px] font-semibold cursor-pointer whitespace-nowrap border transition-colors ${
+                chronicOnly
+                  ? 'bg-block-bg text-block border-block/25'
+                  : 'bg-raised text-ink border-line hover:bg-surface'
+              }`}
             >
               <input
                 type="checkbox"
                 checked={chronicOnly}
                 onChange={(e) => setChronicOnly(e.target.checked)}
-                className="w-4 h-4 accent-[var(--primary)]"
+                className="w-4 h-4 accent-accent"
               />
               <Flame className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               <span><Tr text="Chronic clusters only" /></span>
             </label>
           </div>
 
-          <div
-            className="inline-flex items-center gap-1.5 text-[12px] px-3 py-2 rounded-[10px]"
-            style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-          >
+          <div className="inline-flex items-center gap-1.5 text-[12px] px-3 py-2 rounded-[10px] bg-raised text-muted border border-line">
             <Info className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span><Tr text="Rule 02: Map weights & priority scores exclude report count" /></span>
           </div>
@@ -281,39 +278,40 @@ export const DuplicateGroupsMapPage: React.FC = () => {
 
       {/* Interactive Leaflet GIS Hotspot Map (Nanded District) */}
       <Card padding="none" className="overflow-hidden">
-        <div className="px-4 py-3 hairline-b flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <MapPin className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            <MapPin className="w-4 h-4 text-ink" strokeWidth={1.75} />
+            <h2 className="text-[15px] font-semibold text-ink">
               {trMapTitle}
             </h2>
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
             <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444]" /> <Tr text="Critical (80+)" />
+              <span className="w-2.5 h-2.5 rounded-full bg-block" /> <Tr text="Critical (80+)" />
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B]" /> <Tr text="High (60–79)" />
+              <span className="w-2.5 h-2.5 rounded-full bg-ask" /> <Tr text="High (60–79)" />
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#0EA5E9]" /> <Tr text="Medium (35–59)" />
+              <span className="w-2.5 h-2.5 rounded-full bg-muted" /> <Tr text="Medium (35–59)" />
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#10B981]" /> <Tr text="Low (<35)" />
+              <span className="w-2.5 h-2.5 rounded-full bg-allow" /> <Tr text="Low (<35)" />
             </span>
           </div>
         </div>
 
-        <div className={`h-[360px] w-full relative z-0 ${resolvedMode === 'dark' ? 'v2f-map-dark' : ''}`}>
-          <MapContainer
-            center={NANDED_CENTER}
-            zoom={10}
-            scrollWheelZoom={false}
-            style={{ height: '100%', width: '100%' }}
-          >
-            <TileLayer key={resolvedMode} url={tileUrl} attribution={tileAttribution} />
-            {mappedIncidents.map(({ inc, coords }) => {
-              const color = getPriorityMapColor(inc.priority_score);
+        {mappedIncidents.length > 0 ? (
+          <div className={`h-[360px] w-full relative z-0 ${resolvedMode === 'dark' ? 'v2f-map-dark' : ''}`}>
+            <MapContainer
+              center={mappedIncidents[0].coords}
+              zoom={10}
+              scrollWheelZoom={false}
+              style={{ height: '100%', width: '100%' }}
+            >
+              <TileLayer key={resolvedMode} url={tileUrl} attribution={tileAttribution} />
+              {mappedIncidents.map(({ inc, coords }) => {
+              const color = getPriorityMapColor(inc.priority_score, themeColors);
               // Radius weighted strictly by priority_score (NOT member_count, per Rule 02)
               const radius = Math.max(8, Math.min(22, Math.round(inc.priority_score / 5)));
 
@@ -355,18 +353,22 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                   </Popup>
                 </CircleMarker>
               );
-            })}
-          </MapContainer>
-        </div>
+              })}
+            </MapContainer>
+          </div>
+        ) : (
+          <EmptyState
+            icon={<MapPin className="w-6 h-6" />}
+            title="No verified coordinates available"
+            description="Incident locations are listed below. Map pins appear only when a ticket has coordinates from an approved source."
+          />
+        )}
 
         {unmappedIncidents.length > 0 ? (
-          <div
-            className="px-4 py-2.5 hairline-t flex flex-wrap items-center justify-between gap-2 text-[12px]"
-            style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-          >
+          <div className="px-4 py-2.5 border-t border-line bg-raised text-muted flex flex-wrap items-center justify-between gap-2 text-[12px]">
             <span>
-              <Tr text="Incidents without GPS / locality match (excluded from map pins):" />{' '}
-              <strong style={{ color: 'var(--text)' }}>{unmappedIncidents.length}</strong>
+              <Tr text="Incidents without verified coordinates (excluded from map pins):" />{' '}
+              <strong className="text-ink">{unmappedIncidents.length}</strong>
             </span>
             <div className="flex flex-wrap gap-1.5">
               {unmappedIncidents.map((u) => (
@@ -374,8 +376,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                   key={u.incident_id}
                   type="button"
                   onClick={() => selectIncident(u.incident_id)}
-                  className="font-mono-code text-[11px] px-2 py-0.5 rounded-[6px] underline cursor-pointer"
-                  style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--primary-text)' }}
+                  className="font-mono-code text-[11px] px-2 py-0.5 rounded-[6px] bg-surface border border-line text-ink underline decoration-accent decoration-2 underline-offset-4 cursor-pointer hover:opacity-85"
                 >
                   {u.incident_id}
                 </button>
@@ -397,22 +398,19 @@ export const DuplicateGroupsMapPage: React.FC = () => {
       ) : (
         <div className="grid grid-cols-1 2xl:grid-cols-12 gap-6 items-start">
           <Card padding="none" className="2xl:col-span-7 overflow-hidden">
-            <div className="px-4 py-3 hairline-b flex items-center justify-between gap-2">
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trTableTitle}
               </h2>
-              <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-mono-code text-[12px] tabular-nums text-muted">
                 {visibleIncidents.length} <Tr text="clusters" />
               </span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr
-                    style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                    className="h-11 hairline-b text-[12px] font-semibold"
-                  >
+                <thead className="sticky top-0 z-10 bg-raised">
+                  <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                     <th className="px-3 whitespace-nowrap"><Tr text="Incident" /></th>
                     <th className="px-3"><Tr text="Category & Location" /></th>
                     <th className="px-3 whitespace-nowrap"><Tr text="Reports" /></th>
@@ -420,7 +418,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                     <th className="px-3 whitespace-nowrap"><Tr text="Status" /></th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border)]">
+                <tbody className="divide-y divide-line">
                   {visibleIncidents.map((inc) => {
                     const isSelected = inc.incident_id === selectedIncidentId;
                     const count = Math.max(inc.member_count, inc.members.length);
@@ -428,17 +426,16 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                       <tr
                         key={inc.incident_id}
                         onClick={() => selectIncident(inc.incident_id)}
-                        style={{
-                          backgroundColor: isSelected ? 'var(--primary-soft)' : 'transparent',
-                        }}
-                        className="hover:bg-[var(--surface-alt)] cursor-pointer transition-colors duration-120"
+                        className={`${
+                          isSelected ? 'bg-accent/15' : 'hover:bg-raised'
+                        } cursor-pointer transition-colors duration-120`}
                       >
                         <td className="px-3 py-3 whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5 font-mono-code text-[13px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                          <div className="inline-flex items-center gap-1.5 font-mono-code text-[13px] font-semibold text-ink">
                             {isSelected ? (
-                              <ChevronDown className="w-4 h-4" strokeWidth={1.75} />
+                              <ChevronDown className="w-4 h-4 text-ink" strokeWidth={1.75} />
                             ) : (
-                              <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+                              <ChevronRight className="w-4 h-4 text-muted" strokeWidth={1.75} />
                             )}
                             <span>{inc.incident_id}</span>
                           </div>
@@ -449,19 +446,16 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                           ) : null}
                         </td>
                         <td className="px-3 py-3">
-                          <div className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                          <div className="text-[13px] font-semibold text-ink">
                             {inc.category}
                           </div>
-                          <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                          <div className="text-[12px] text-muted">
                             {inc.location_label} · {inc.department}
                           </div>
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">
-                          <span
-                            className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] font-mono-code text-[12px] font-semibold tabular-nums"
-                            style={{ backgroundColor: 'var(--info-bg)', color: 'var(--info)' }}
-                          >
-                            <Link2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] font-mono-code text-[12px] font-semibold tabular-nums bg-raised text-ink border border-line">
+                            <Link2 className="w-3.5 h-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
                             <span>×{count}</span>
                           </span>
                         </td>
@@ -487,11 +481,11 @@ export const DuplicateGroupsMapPage: React.FC = () => {
           <Card className="2xl:col-span-5">
             {!selectedIncident ? (
               <div className="py-8 text-center flex flex-col items-center gap-2">
-                <Users className="w-6 h-6" strokeWidth={1.75} style={{ color: 'var(--text-muted)' }} />
-                <div className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                <Users className="w-6 h-6 text-muted" strokeWidth={1.75} />
+                <div className="text-[14px] font-semibold text-ink">
                   <Tr text="Select an incident cluster" />
                 </div>
-                <p className="text-[13px] max-w-[320px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] max-w-[320px] text-muted">
                   <Tr text="Inspect linked citizen GRV tickets in the Zero Silent Drops ledger, broadcast updates, or unlink false-positive duplicates." />
                 </p>
               </div>
@@ -499,10 +493,10 @@ export const DuplicateGroupsMapPage: React.FC = () => {
               <div className="flex flex-col gap-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-mono-code text-[15px] font-bold" style={{ color: 'var(--primary-text)' }}>
+                    <div className="font-mono-code text-[15px] font-bold text-ink">
                       {selectedIncident.incident_id}
                     </div>
-                    <div className="text-[13px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[13px] mt-0.5 text-muted">
                       {selectedIncident.category} · {selectedIncident.location_label}
                     </div>
                   </div>
@@ -518,28 +512,25 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                   </Button>
                 </div>
 
-                <div
-                  className="rounded-[12px] p-3 text-[12px] flex flex-col gap-1"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                >
+                <div className="rounded-[12px] p-3 text-[12px] flex flex-col gap-1 bg-raised border border-line">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                    <span className="font-semibold text-ink">
                       Zero Silent Drops Ledger
                     </span>
-                    <span className="font-mono-code tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span className="font-mono-code tabular-nums text-muted">
                       {selectedIncident.unique_reporters} unique reporters
                     </span>
                   </div>
-                  <span style={{ color: 'var(--text-muted)' }}>
+                  <span className="text-muted">
                     Every citizen retains an independent GRV ticket ID and localized status notifications while one consolidated work order ({selectedIncident.work_order_id ?? 'pending'}) is dispatched.
                   </span>
                 </div>
 
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                  <h3 className="text-[14px] font-semibold text-ink">
                     {trMembersTitle}
                   </h3>
-                  <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  <span className="font-mono-code text-[12px] tabular-nums text-muted">
                     {selectedIncident.members.length} linked
                   </span>
                 </div>
@@ -547,7 +538,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                 {detailQuery.isFetching && selectedIncident.members.length === 0 ? (
                   <SkeletonCard lines={3} />
                 ) : selectedIncident.members.length === 0 ? (
-                  <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[13px] text-muted">
                     Root ticket: {selectedIncident.root_ticket_id ?? '—'} (no additional linked tickets loaded).
                   </p>
                 ) : (
@@ -555,14 +546,12 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                     {selectedIncident.members.map((m) => (
                       <li
                         key={m.ticket_id}
-                        className="rounded-[12px] p-3 flex flex-col gap-2"
-                        style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                        className="rounded-[12px] p-3 flex flex-col gap-2 bg-raised border border-line"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <Link
                             to={`/cmd/cases/${encodeURIComponent(m.ticket_id)}`}
-                            className="font-mono-code text-[13px] font-semibold underline"
-                            style={{ color: 'var(--primary-text)' }}
+                            className="font-mono-code text-[13px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                           >
                             {m.ticket_id}
                           </Link>
@@ -585,7 +574,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
                           <span>Reporter: {m.citizen_pseudonym}</span>
                           <span>Lang: {m.language.toUpperCase()}</span>
                           <span className="font-mono-code tabular-nums">

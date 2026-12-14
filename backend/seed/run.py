@@ -1,8 +1,8 @@
 """Idempotent dataset and baseline account seeder for Voice2Fix Backend Core.
 
 Usage:
-    python -m seed.run
-    python -m seed.run --reset
+    python -m seed.run --reference-data-only
+    APP_ENV=test python -m seed.run --include-test-fixtures
 """
 
 from __future__ import annotations
@@ -19,7 +19,14 @@ from typing import Any
 
 from app.core.audit import log_human_audit
 from app.core.config import get_settings
-from app.core.database import get_session_factory, init_db
+from app.core.database import (
+    bulk_mirror_to_mongo,
+    get_mongo_db,
+    get_session_factory,
+    init_db,
+    mongo_status,
+    sync_sqlite_to_mongo,
+)
 from app.core.redact import redact_text
 from app.core.security import hash_password
 from app.db.models import (
@@ -79,12 +86,196 @@ def _file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, Any]:
+def _build_department_doc(row: dict[str, str]) -> dict[str, Any]:
+    dept_id = row["department_id"].strip()
+    jurisdictions = _parse_jurisdictions(row["jurisdiction_mapping"].strip())
+    return {
+        "department_id": dept_id,
+        "department_name": row["department_name"].strip(),
+        "service_scope": row["service_scope"].strip(),
+        "jurisdiction_type": row["jurisdiction_type"].strip(),
+        "jurisdiction_mapping": row["jurisdiction_mapping"].strip(),
+        "jurisdictions": jurisdictions,
+        "contact_email": row["contact_email"].strip().lower(),
+        "contact_channel": row["contact_channel"].strip(),
+        "mock_webhook_id": row["mock_webhook_id"].strip(),
+        "is_real_contact": _parse_bool(row["is_real_contact"]),
+        "notes": row["notes"].strip(),
+        "supervisor_id": f"SUP-{dept_id}",
+        "working_hours": "09:30-18:00",
+        "is_active": True,
+    }
+
+
+def _build_category_doc(row: dict[str, str]) -> dict[str, Any]:
+    return {
+        "category_id": row["category_id"].strip(),
+        "category": row["category"].strip(),
+        "subcategory": row["subcategory"].strip(),
+        "responsible_department_id": row["responsible_department_id"].strip(),
+        "responsible_department": row["responsible_department"].strip(),
+        "default_assignee": row["default_assignee"].strip(),
+        "sla_days": int(row["sla_days"]),
+        "sensitive": _parse_bool(row["sensitive"]),
+        "identity_hiding": _parse_bool(row["identity_hiding"]),
+        "default_priority": row["default_priority"].strip().upper(),
+        "auto_resolution_allowed": _parse_bool(row["auto_resolution_allowed"]),
+        "policy_note": row["policy_note"].strip(),
+        "master_version": 1,
+    }
+
+
+def _validate_master_csvs(
+    rows_dept: list[dict[str, str]],
+    rows_cat: list[dict[str, str]],
+) -> None:
+    dept_ids = {r["department_id"].strip() for r in rows_dept}
+    missing_dept_refs = {r["responsible_department_id"].strip() for r in rows_cat} - dept_ids
+    if missing_dept_refs:
+        raise ValueError(f"Category master references unknown departments: {missing_dept_refs}")
+
+    seen_pairs: set[tuple[str, str]] = set()
+    for r in rows_cat:
+        pair = (r["category"], r["subcategory"])
+        if pair in seen_pairs:
+            raise ValueError("Duplicate (category, subcategory) pair found in grievance_category_master.csv")
+        seen_pairs.add(pair)
+        if int(r["sla_days"]) <= 0:
+            raise ValueError("Category master contains non-positive sla_days")
+
+
+def sync_datasets_to_mongo(*, raise_on_unavailable: bool = True) -> dict[str, Any]:
+    """Check MongoDB Atlas status and idempotently upsert departments, category_master, and all 800 CSV grievances."""
+    settings = get_settings()
+    dept_csv = settings.datasets_dir / "department_directory.csv"
+    cat_csv = settings.datasets_dir / "grievance_category_master.csv"
+    hist_csv = settings.datasets_dir / "mock_grievance_history.csv"
+    for p in (dept_csv, cat_csv):
+        if not p.is_file():
+            raise FileNotFoundError(f"Required dataset CSV not found: {p}")
+
+    rows_dept = _read_csv_rows(dept_csv)
+    rows_cat = _read_csv_rows(cat_csv)
+    rows_hist = _read_csv_rows(hist_csv) if hist_csv.is_file() else []
+    _validate_master_csvs(rows_dept, rows_cat)
+
+    status_info = mongo_status()
+    mdb = get_mongo_db()
+    if mdb is None:
+        detail = status_info.get("error") or ""
+        msg = (
+            "MongoDB Atlas is not configured (set MONGODB_URI in backend/.env)."
+            if not status_info.get("configured")
+            else f"MongoDB Atlas is configured but unreachable ({detail or 'check Network Access IP allowlist, cluster state, or TLS'})."
+        )
+        if raise_on_unavailable:
+            raise RuntimeError(msg)
+        return {"synced": False, "reason": msg, "mongo_status": status_info}
+
+    before_counts = {
+        "departments": int(mdb["departments"].count_documents({})),
+        "category_master": int(mdb["category_master"].count_documents({})),
+        "grievance_history": int(mdb["grievance_history"].count_documents({})),
+    }
+
+    dept_docs = [_build_department_doc(r) for r in rows_dept]
+    cat_docs = [_build_category_doc(r) for r in rows_cat]
+
+    dept_res = bulk_mirror_to_mongo("departments", "department_id", dept_docs)
+    cat_res = bulk_mirror_to_mongo("category_master", "category_id", cat_docs)
+
+    hist_res = None
+    if rows_hist:
+        hist_docs = []
+        for r in rows_hist:
+            gid = r["grievance_id"].strip()
+            taluka = r["broad_location_taluka"].strip()
+            hist_docs.append(
+                {
+                    "grievance_id": gid,
+                    "complaint_text": r["complaint_text"].strip(),
+                    "category_id": r["category_id"].strip(),
+                    "category": r["category"].strip(),
+                    "subcategory": r["subcategory"].strip(),
+                    "department_id": r["department_id"].strip(),
+                    "broad_location_taluka": taluka,
+                    "broad_location_locality": r["broad_location_locality"].strip(),
+                    "location_id": f"TALUKA-{taluka.upper().replace(' ', '_')}" if taluka else "UNKNOWN",
+                    "submission_date": r["submission_date"].strip(),
+                    "resolution_date": r["resolution_date"].strip(),
+                    "status": r["status"].strip(),
+                    "resolution_text": r["resolution_text"].strip(),
+                    "citizen_feedback": r["citizen_feedback"].strip(),
+                    "priority": r["priority"].strip().upper(),
+                    "sla_days": int(r["sla_days"]),
+                    "sensitive": _parse_bool(r["sensitive"]),
+                    "identity_hiding": _parse_bool(r["identity_hiding"]),
+                    "resolution_actor": r["resolution_actor"].strip(),
+                    "ai_auto_closed": _parse_bool(r["ai_auto_closed"]),
+                    "data_origin": r["data_origin"].strip() or "SYNTHETIC_ARCHIVE",
+                }
+            )
+        hist_res = bulk_mirror_to_mongo("grievance_history", "grievance_id", hist_docs)
+
+    mdb["departments"].create_index("department_id", unique=True)
+    mdb["category_master"].create_index("category_id", unique=True)
+    mdb["category_master"].create_index("responsible_department_id")
+    if rows_hist:
+        mdb["grievance_history"].create_index("grievance_id", unique=True)
+        mdb["grievance_history"].create_index("category_id")
+
+    # Sync any live SQLite operational records (tickets, drafts, users, incidents) as well.
+    db = get_session_factory()()
+    try:
+        full_sync = sync_sqlite_to_mongo(db)
+    finally:
+        db.close()
+
+    result = {
+        "synced": True,
+        "database": settings.mongodb_db_name,
+        "before_counts": before_counts,
+        "departments": dept_res,
+        "category_master": cat_res,
+        "grievance_history": hist_res,
+        "full_sync": full_sync.get("collections", {}),
+    }
+    logger.info("MongoDB Atlas complete dataset sync completed: %s", result)
+    return result
+
+
+def run_seed(
+    *,
+    reset: bool = False,
+    skip_vectors: bool = False,
+    reference_data_only: bool = False,
+    include_test_fixtures: bool = False,
+) -> dict[str, Any]:
     """Run idempotent CSV + RBAC user + PolicyConfig + Webhook + Qdrant seeding."""
     settings = get_settings()
     init_db()
+    if reference_data_only and settings.app_env.strip().lower() == "production":
+        raise RuntimeError("Synthetic reference data may only be imported outside production.")
+    if include_test_fixtures and settings.app_env.strip().lower() != "test":
+        raise RuntimeError("Fixture users, policies, and mock webhooks are restricted to APP_ENV=test.")
 
     datasets_dir = settings.datasets_dir
+    provenance_note = datasets_dir / "README_dataset_notes.txt"
+    if settings.app_env.strip().lower() == "production":
+        if not provenance_note.is_file():
+            raise RuntimeError(
+                "Production dataset import requires a provenance document. Configure an approved real dataset first."
+            )
+        provenance = provenance_note.read_text(encoding="utf-8-sig").lower()
+        if "synthetic" in provenance:
+            raise RuntimeError(
+                "Refusing to seed a dataset documented as synthetic in production. "
+                "Configure an approved real dataset and its provenance documentation first."
+            )
+        if not any(line.strip() == "source_verified=true" for line in provenance.splitlines()):
+            raise RuntimeError(
+                "Production dataset import requires SOURCE_VERIFIED=true in the provenance document after source review."
+            )
     cat_csv = datasets_dir / "grievance_category_master.csv"
     dept_csv = datasets_dir / "department_directory.csv"
     hist_csv = datasets_dir / "mock_grievance_history.csv"
@@ -104,18 +295,7 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
     # Cross-asset validation
     dept_ids = {r["department_id"].strip() for r in rows_dept}
     cat_ids = {r["category_id"].strip() for r in rows_cat}
-    missing_dept_refs = {r["responsible_department_id"].strip() for r in rows_cat} - dept_ids
-    if missing_dept_refs:
-        raise ValueError(f"Category master references unknown departments: {missing_dept_refs}")
-
-    seen_pairs: set[tuple[str, str]] = set()
-    for r in rows_cat:
-        pair = (r["category"], r["subcategory"])
-        if pair in seen_pairs:
-            raise ValueError("Duplicate (category, subcategory) pair found in grievance_category_master.csv")
-        seen_pairs.add(pair)
-        if int(r["sla_days"]) <= 0:
-            raise ValueError("Category master contains non-positive sla_days")
+    _validate_master_csvs(rows_dept, rows_cat)
 
     factory = get_session_factory()
     db = factory()
@@ -293,6 +473,7 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
                     "case_id": gid,
                     "grievance_id": gid,
                     "source_type": "history",
+                    "data_origin": payload_data["data_origin"],
                     "category_id": cid,
                     "category": payload_data["category"],
                     "subcategory": payload_data["subcategory"],
@@ -332,6 +513,8 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
             preferred_language: str = "en",
         ) -> None:
             nonlocal created_users
+            if not include_test_fixtures:
+                return
             norm_email = email.strip().lower()
             existing_u = (
                 db.query(User)
@@ -400,7 +583,7 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
         )
 
         # 5. Seed PolicyConfig default (v1)
-        if db.query(PolicyConfig).filter(PolicyConfig.version == 1).first() is None:
+        if include_test_fixtures and db.query(PolicyConfig).filter(PolicyConfig.version == 1).first() is None:
             db.add(
                 PolicyConfig(
                     version=1,
@@ -424,7 +607,7 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
             )
 
         # 6. Seed Default Webhook Target (WT-001)
-        if db.get(WebhookTarget, "WT-001") is None:
+        if include_test_fixtures and db.get(WebhookTarget, "WT-001") is None:
             db.add(
                 WebhookTarget(
                     target_id="WT-001",
@@ -521,6 +704,13 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
             qdrant_mode = str(vs_status["mode"])
             qdrant_total = int(vs_status["points_count"])
 
+        # 8b. Mirror datasets + grievance_history into MongoDB Atlas whenever configured & reachable
+        mongo_sync = (
+            sync_datasets_to_mongo(raise_on_unavailable=False)
+            if settings.mongodb_uri
+            else {"synced": False, "reason": "MONGODB_URI not configured."}
+        )
+
         # 9. Append immutable SYSTEM audit entry
         log_human_audit(
             db,
@@ -529,7 +719,8 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
             action="SEED_COMPLETED",
             reasoning=(
                 f"Seeded {dept_count} departments, {cat_count} categories, {hist_count} history cases, "
-                f"{created_users} new users, Qdrant mode={qdrant_mode} points={qdrant_total}."
+                f"{created_users} new users, Qdrant mode={qdrant_mode} points={qdrant_total}, "
+                f"MongoDB synced={mongo_sync.get('synced', False)}."
             ),
             output_ref="data_assets",
             commit=True,
@@ -546,6 +737,8 @@ def run_seed(*, reset: bool = False, skip_vectors: bool = False) -> dict[str, An
             "qdrant_upserted": qdrant_upserted,
             "qdrant_total_points": qdrant_total,
             "qdrant_mode": qdrant_mode,
+            "mongodb_synced": bool(mongo_sync.get("synced", False)),
+            "mongodb_details": mongo_sync,
         }
         logger.info("Seed summary: %s", summary)
         return summary
@@ -557,8 +750,35 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Seed Voice2Fix database and Qdrant vector store.")
     parser.add_argument("--reset", action="store_true", help="Clear seeded dataset rows before re-seeding.")
     parser.add_argument("--skip-vectors", action="store_true", help="Skip Qdrant vector indexing.")
+    parser.add_argument(
+        "--reference-data-only",
+        action="store_true",
+        help="Import documented synthetic catalog/history for non-production evaluation only; skip demo users, policies, webhooks, and MongoDB mirror.",
+    )
+    parser.add_argument(
+        "--include-test-fixtures",
+        action="store_true",
+        help="Also provision fixture accounts, default test policy, and mock webhook; permitted only when APP_ENV=test.",
+    )
+    parser.add_argument(
+        "--mongo-only",
+        action="store_true",
+        help="Check and upsert department_directory.csv and grievance_category_master.csv directly into MongoDB Atlas.",
+    )
     args = parser.parse_args()
-    run_seed(reset=args.reset, skip_vectors=args.skip_vectors)
+    if args.mongo_only and args.reference_data_only:
+        parser.error("--mongo-only cannot be combined with --reference-data-only.")
+    if args.mongo_only and args.include_test_fixtures:
+        parser.error("--mongo-only cannot be combined with --include-test-fixtures.")
+    if args.mongo_only:
+        print(sync_datasets_to_mongo(raise_on_unavailable=True))
+    else:
+        run_seed(
+            reset=args.reset,
+            skip_vectors=args.skip_vectors,
+            reference_data_only=args.reference_data_only,
+            include_test_fixtures=args.include_test_fixtures,
+        )
 
 
 if __name__ == "__main__":

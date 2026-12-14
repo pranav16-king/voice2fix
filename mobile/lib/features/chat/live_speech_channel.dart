@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'web_speech_helper.dart';
+
 /// Live speech recognition event streamed from Android SpeechRecognizer.
 @immutable
 class LiveSpeechEvent {
@@ -45,6 +47,13 @@ class LiveSpeechChannel {
       MethodChannel('com.voice2fix.civic/speech');
   static const EventChannel _events =
       EventChannel('com.voice2fix.civic/speech_events');
+  final WebSpeechBridge _webSpeech = WebSpeechBridge();
+
+  void unlockAudioGesture() {
+    if (kIsWeb) {
+      _webSpeech.unlockAudioGesture();
+    }
+  }
 
   static String toSpeechLocaleTag(String languageCode) {
     switch (languageCode.trim().toLowerCase()) {
@@ -58,6 +67,9 @@ class LiveSpeechChannel {
   }
 
   Stream<LiveSpeechEvent> events() {
+    if (kIsWeb) {
+      return _webSpeech.events();
+    }
     try {
       return _events.receiveBroadcastStream().map((dynamic raw) {
         if (raw is Map) {
@@ -73,6 +85,9 @@ class LiveSpeechChannel {
   }
 
   Future<bool> isAvailable() async {
+    if (kIsWeb) {
+      return _webSpeech.isSupported;
+    }
     try {
       final res = await _method.invokeMethod<bool>('isAvailable');
       return res == true;
@@ -84,6 +99,9 @@ class LiveSpeechChannel {
   }
 
   Future<bool> startListening({required String languageCode}) async {
+    if (kIsWeb) {
+      return _webSpeech.startListening(languageCode: languageCode);
+    }
     try {
       final localeTag = toSpeechLocaleTag(languageCode);
       final res = await _method.invokeMethod<bool>(
@@ -101,6 +119,9 @@ class LiveSpeechChannel {
   }
 
   Future<String> stopListening() async {
+    if (kIsWeb) {
+      return _webSpeech.stopListening();
+    }
     try {
       final res = await _method.invokeMethod<String>('stopListening');
       return (res ?? '').trim();
@@ -110,6 +131,10 @@ class LiveSpeechChannel {
   }
 
   Future<void> cancelListening() async {
+    if (kIsWeb) {
+      await _webSpeech.cancelListening();
+      return;
+    }
     try {
       await _method.invokeMethod<void>('cancelListening');
     } catch (_) {

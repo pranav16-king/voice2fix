@@ -17,19 +17,16 @@ import {
   KeyRound,
   Lock,
   Mail,
-  Monitor,
-  Moon,
   RefreshCw,
   Send,
   ShieldCheck,
-  Sun,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchDepartments } from '../../api/department';
 import { apiClient, getApiErrorMessage } from '../../api/client';
 import type { PortalTab } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
-import { useTheme, type ThemeModePreference, type ThemeName } from '../../theme/ThemeProvider';
+import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, Tr, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { Button, Input, Select, SkeletonCard } from '../../components/ui/Primitives';
 
@@ -71,8 +68,8 @@ export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { isAuthenticated, user, login, bootstrapAdmin, forgotPassword, resetPassword } = useAuthStore();
-  const { theme, setTheme, mode, setMode, themes } = useTheme();
+  const { isAuthenticated, user, logout, login, bootstrapAdmin, forgotPassword, resetPassword } = useAuthStore();
+  const { theme, setTheme, themes } = useTheme();
   const { lang, setLang } = useTranslator();
 
   const initialResetToken = searchParams.get('token') ?? searchParams.get('reset_token') ?? '';
@@ -128,9 +125,14 @@ export const LoginPage: React.FC = () => {
 
   useEffect(() => {
     if (isAuthenticated && user) {
+      if (user.role === 'citizen') {
+        logout();
+        setAuthError('Citizen accounts are served on the Voice2Fix Mobile App.');
+        return;
+      }
       navigate(user.role === 'department' ? '/dept' : '/cmd/overview', { replace: true });
     }
-  }, [isAuthenticated, user, navigate]);
+  }, [isAuthenticated, user, navigate, logout]);
 
   const departmentsQuery = useQuery({
     queryKey: ['directory', 'departments'],
@@ -213,6 +215,11 @@ export const LoginPage: React.FC = () => {
         role_portal: portalTab,
         department_id: portalTab === 'department' && selectedDeptId ? selectedDeptId : undefined,
       });
+      if (signedIn.role === 'citizen') {
+        logout();
+        setAuthError('Citizen accounts are served exclusively on the Voice2Fix Mobile App.');
+        return;
+      }
       toast.success(`Signed in as ${signedIn.name}`);
       navigate(signedIn.role === 'department' ? '/dept' : '/cmd/overview', { replace: true });
     } catch (err) {
@@ -257,55 +264,41 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div
-      className="min-h-[100dvh] w-full grid grid-cols-1 lg:grid-cols-12"
-      style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
-    >
-      {/* Left Full-Height Branded Panel (Primary Tonal Surface) */}
+    <div className="min-h-[100dvh] w-full grid grid-cols-1 lg:grid-cols-12 bg-surface text-ink">
+      {/* Left Branded Panel (Neutral Raised Surface + Yellow Accent Brand Mark per sandboxX) */}
       <section
         aria-label="Voice2Fix platform summary"
-        className="lg:col-span-5 relative overflow-hidden p-8 sm:p-12 lg:p-14 flex flex-col justify-between gap-10 lg:min-h-[100dvh]"
-        style={{
-          backgroundColor: 'var(--primary-hover)',
-          color: 'var(--on-primary)',
-        }}
+        className="lg:col-span-5 relative overflow-hidden p-8 sm:p-12 lg:p-14 flex flex-col justify-between gap-10 lg:min-h-[100dvh] bg-raised text-ink hairline-r"
       >
-        {/* Subtle single-hue tonal architectural arcs */}
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 500 800"
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 w-full h-full opacity-25"
-        >
-          <circle cx="430" cy="90" r="240" fill="var(--primary)" />
-          <circle cx="40" cy="720" r="220" fill="var(--primary)" />
-        </svg>
-
-        {/* Top Brand + Hero Copy */}
         <div className="relative z-10 flex flex-col gap-10">
           <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-[12px] bg-white/15 border border-white/25 inline-flex items-center justify-center p-1.5 shrink-0">
+            <div className="w-11 h-11 rounded-[12px] bg-surface border border-line inline-flex items-center justify-center p-1.5 shrink-0">
               <img
-                src="/logo.png"
+                src="/logo.svg"
                 alt="Voice2Fix logo"
                 className="w-full h-full rounded-[8px] object-contain"
               />
             </div>
             <div className="min-w-0">
-              <span className="text-[22px] font-bold tracking-[-0.01em] text-white block leading-6">
-                <Tr text="Voice2Fix" />
-              </span>
-              <span className="text-[12px] text-white/75 block mt-0.5">
+              <div className="inline-flex items-center gap-2">
+                <span className="text-[22px] font-bold tracking-[-0.01em] text-ink block leading-6">
+                  <Tr text="Voice2Fix" />
+                </span>
+                <span className="px-2 py-0.5 rounded-[6px] bg-accent text-on-accent text-[11px] font-bold">
+                  OPS
+                </span>
+              </div>
+              <span className="text-[12px] text-muted block mt-0.5">
                 <Tr text="Civic Grievance Operations" />
               </span>
             </div>
           </div>
 
           <div className="flex flex-col gap-4 max-w-[440px]">
-            <h1 className="text-[32px] sm:text-[38px] lg:text-[42px] font-bold leading-[1.12] tracking-[-0.02em] text-white">
+            <h1 className="text-[32px] sm:text-[38px] lg:text-[42px] font-bold leading-[1.12] tracking-[-0.02em] text-ink">
               {trHeroTitle}
             </h1>
-            <p className="text-[15px] lg:text-[16px] leading-6 text-white/85">
+            <p className="text-[15px] lg:text-[16px] leading-6 text-muted">
               {trHeroSub}
             </p>
           </div>
@@ -314,28 +307,28 @@ export const LoginPage: React.FC = () => {
         {/* Bottom Capability Highlights */}
         <div className="relative z-10 flex flex-col gap-5 max-w-[440px]">
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-full bg-white/15 border border-white/20 inline-flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-white" strokeWidth={1.75} aria-hidden="true" />
+            <div className="w-11 h-11 rounded-[10px] bg-accent text-on-accent inline-flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold leading-5 text-white">
+              <div className="text-[15px] font-semibold leading-5 text-ink">
                 <Tr text="Command Centre" />
               </div>
-              <p className="text-[13px] leading-5 mt-1 text-white/80">
+              <p className="text-[13px] leading-5 mt-1 text-muted">
                 <Tr text="Review policy gates, duplicate clusters, and SLA risks" />
               </p>
             </div>
           </div>
 
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-full bg-white/15 border border-white/20 inline-flex items-center justify-center shrink-0">
-              <BarChart3 className="w-5 h-5 text-white" strokeWidth={1.75} aria-hidden="true" />
+            <div className="w-11 h-11 rounded-[10px] bg-surface border border-line text-ink inline-flex items-center justify-center shrink-0">
+              <BarChart3 className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold leading-5 text-white">
+              <div className="text-[15px] font-semibold leading-5 text-ink">
                 <Tr text="Department Officers" />
               </div>
-              <p className="text-[13px] leading-5 mt-1 text-white/80">
+              <p className="text-[13px] leading-5 mt-1 text-muted">
                 <Tr text="Accept assigned work orders, update field progress, and upload photos" />
               </p>
             </div>
@@ -346,22 +339,18 @@ export const LoginPage: React.FC = () => {
       {/* Right Full-Height Authentication Form Panel */}
       <main
         aria-label="Sign in form"
-        className="lg:col-span-7 flex flex-col justify-between lg:min-h-[100dvh]"
-        style={{ backgroundColor: 'var(--surface)' }}
+        className="lg:col-span-7 flex flex-col justify-between lg:min-h-[100dvh] bg-surface text-ink"
       >
-        {/* Top-Right Quiet Utility Strip inside Right Panel */}
+        {/* Top-Right Utility Strip */}
         <header className="w-full px-6 pt-5 sm:px-10 sm:pt-6 flex items-center justify-end gap-2">
-          {/* Language Switcher */}
           <div
-            className="inline-flex items-center p-0.5 rounded-[10px] h-9"
-            style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            className="inline-flex items-center p-0.5 rounded-[8px] h-9 bg-raised border border-line"
             role="group"
             aria-label="Language selector"
           >
             <Globe
-              className="w-3.5 h-3.5 mx-1.5 hidden sm:inline shrink-0"
+              className="w-3.5 h-3.5 mx-1.5 hidden sm:inline shrink-0 text-muted"
               strokeWidth={1.75}
-              style={{ color: 'var(--text-muted)' }}
               aria-hidden="true"
             />
             {LANGUAGE_OPTIONS.map((opt) => {
@@ -372,11 +361,9 @@ export const LoginPage: React.FC = () => {
                   type="button"
                   onClick={() => setLang(opt.code)}
                   aria-pressed={active}
-                  style={{
-                    backgroundColor: active ? 'var(--surface)' : 'transparent',
-                    color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                  }}
-                  className="px-2 md:px-2.5 h-7 rounded-[8px] text-[12px] font-semibold transition-colors duration-120 cursor-pointer"
+                  className={`px-2 md:px-2.5 h-7 rounded-[6px] text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                    active ? 'bg-accent text-on-accent' : 'bg-transparent text-muted hover:text-ink'
+                  }`}
                 >
                   {opt.label}
                 </button>
@@ -384,10 +371,9 @@ export const LoginPage: React.FC = () => {
             })}
           </div>
 
-          {/* Theme Swatches */}
+          {/* 4-Theme Swatch Selector */}
           <div
-            className="hidden sm:inline-flex items-center gap-1 px-2 h-9 rounded-[10px]"
-            style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+            className="hidden sm:inline-flex items-center gap-1 px-2 h-9 rounded-[8px] bg-raised border border-line"
             role="group"
             aria-label="Theme selector"
           >
@@ -401,49 +387,14 @@ export const LoginPage: React.FC = () => {
                   title={t.label}
                   aria-label={`${t.label} theme`}
                   aria-pressed={active}
-                  className="w-6 h-6 rounded-full inline-flex items-center justify-center cursor-pointer"
-                  style={{
-                    border: active ? '2px solid var(--text)' : '1px solid var(--border)',
-                  }}
+                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center cursor-pointer ${
+                    active ? 'border-2 border-ink' : 'border border-line'
+                  }`}
                 >
                   <span
-                    className="w-3.5 h-3.5 rounded-full"
-                    style={{ backgroundColor: t.swatch }}
+                    className="w-3.5 h-3.5 rounded-full bg-accent border border-line"
+                    data-theme={t.id}
                   />
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Light / Dark / System Mode Toggle */}
-          <div
-            className="inline-flex items-center p-0.5 rounded-[10px] h-9"
-            style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-            role="group"
-            aria-label="Color mode"
-          >
-            {(
-              [
-                { id: 'light', label: 'Light mode', Icon: Sun },
-                { id: 'dark', label: 'Dark mode', Icon: Moon },
-                { id: 'system', label: 'System mode', Icon: Monitor },
-              ] as Array<{ id: ThemeModePreference; label: string; Icon: typeof Sun }>
-            ).map(({ id, label, Icon }) => {
-              const active = mode === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setMode(id)}
-                  aria-label={label}
-                  aria-pressed={active}
-                  style={{
-                    backgroundColor: active ? 'var(--surface)' : 'transparent',
-                    color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                  }}
-                  className="w-8 h-7 rounded-[8px] inline-flex items-center justify-center transition-colors duration-120 cursor-pointer"
-                >
-                  <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               );
             })}
@@ -455,24 +406,21 @@ export const LoginPage: React.FC = () => {
           {authView === 'login' ? (
             <div className="flex flex-col gap-6 max-w-[480px] w-full">
               <div>
-                <h2 className="text-[26px] sm:text-[28px] font-bold leading-9" style={{ color: 'var(--text)' }}>
+                <h2 className="text-[26px] sm:text-[28px] font-bold leading-9 text-ink">
                   {trTitle}
                 </h2>
-                <p className="text-[14px] leading-5 mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[14px] leading-5 mt-1.5 text-muted">
                   {trCardSub}
                 </p>
               </div>
 
               {setupStatusQuery.data && !setupStatusQuery.data.staff_initialized ? (
-                <div
-                  className="rounded-[12px] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  style={{ backgroundColor: 'var(--primary-soft)', border: '1px solid var(--primary)' }}
-                >
+                <div className="rounded-[12px] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-ask-bg border border-ask/30">
                   <div className="text-[13px]">
-                    <div className="font-semibold" style={{ color: 'var(--primary-text)' }}>
+                    <div className="font-semibold text-ask">
                       <Tr text="Empty database detected — first-time setup required" />
                     </div>
-                    <div style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-muted">
                       <Tr text="Create your initial Command Centre Administrator account." />
                     </div>
                   </div>
@@ -503,16 +451,11 @@ export const LoginPage: React.FC = () => {
                     setPortalTab('command_centre');
                     setAuthError(null);
                   }}
-                  style={{
-                    backgroundColor:
-                      portalTab === 'command_centre' ? 'var(--primary)' : 'var(--surface)',
-                    color:
-                      portalTab === 'command_centre' ? 'var(--on-primary)' : 'var(--text)',
-                    border: `1px solid ${
-                      portalTab === 'command_centre' ? 'var(--primary)' : 'var(--border)'
-                    }`,
-                  }}
-                  className="h-11 px-4 rounded-[12px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-120 cursor-pointer"
+                  className={`h-10 px-4 rounded-[8px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 border transition-colors duration-120 cursor-pointer ${
+                    portalTab === 'command_centre'
+                      ? 'bg-accent text-on-accent border-transparent'
+                      : 'bg-surface text-ink border-line hover:bg-raised'
+                  }`}
                 >
                   <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                   <span className="truncate">{trCmdTab}</span>
@@ -526,15 +469,11 @@ export const LoginPage: React.FC = () => {
                     setPortalTab('department');
                     setAuthError(null);
                   }}
-                  style={{
-                    backgroundColor:
-                      portalTab === 'department' ? 'var(--primary)' : 'var(--surface)',
-                    color: portalTab === 'department' ? 'var(--on-primary)' : 'var(--text)',
-                    border: `1px solid ${
-                      portalTab === 'department' ? 'var(--primary)' : 'var(--border)'
-                    }`,
-                  }}
-                  className="h-11 px-4 rounded-[12px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-120 cursor-pointer"
+                  className={`h-10 px-4 rounded-[8px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 border transition-colors duration-120 cursor-pointer ${
+                    portalTab === 'department'
+                      ? 'bg-accent text-on-accent border-transparent'
+                      : 'bg-surface text-ink border-line hover:bg-raised'
+                  }`}
                 >
                   <Building2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                   <span className="truncate">{trDeptTab}</span>
@@ -543,18 +482,12 @@ export const LoginPage: React.FC = () => {
 
               {/* Dynamic Department Directory Selector */}
               {portalTab === 'department' ? (
-                <div
-                  className="rounded-[12px] p-4 flex flex-col gap-3"
-                  style={{
-                    backgroundColor: 'var(--surface-alt)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
+                <div className="rounded-[12px] p-4 flex flex-col gap-3 bg-raised border border-line">
                   {departmentsQuery.isLoading ? (
                     <SkeletonCard lines={2} />
                   ) : departmentsQuery.isError ? (
                     <div className="flex flex-col gap-2 text-[13px]">
-                      <div className="flex items-start gap-2" style={{ color: 'var(--warning)' }}>
+                      <div className="flex items-start gap-2 text-ask">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
                         <span>
                           {getApiErrorMessage(
@@ -564,7 +497,7 @@ export const LoginPage: React.FC = () => {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="text-[12px] text-muted">
                           You can still enter your department email manually below
                         </span>
                         <Button
@@ -578,7 +511,7 @@ export const LoginPage: React.FC = () => {
                       </div>
                     </div>
                   ) : (departmentsQuery.data ?? []).length === 0 ? (
-                    <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[13px] text-muted">
                       <Tr text="No departments provisioned yet. Sign in as Admin to add departments or import CSV datasets." />
                     </p>
                   ) : (
@@ -607,10 +540,7 @@ export const LoginPage: React.FC = () => {
               ) : null}
 
               {resetInfoMsg ? (
-                <div
-                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)' }}
-                >
+                <div className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-allow-bg border border-allow/25 text-allow">
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
                   <span>{resetInfoMsg}</span>
                 </div>
@@ -618,8 +548,7 @@ export const LoginPage: React.FC = () => {
 
               {authError ? (
                 <div
-                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
+                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-block-bg border border-block/30 text-block"
                   role="alert"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -654,8 +583,7 @@ export const LoginPage: React.FC = () => {
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? trHidePw : trShowPw}
-                      className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
-                      style={{ color: 'var(--text-muted)' }}
+                      className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center transition-colors duration-120 hover:bg-raised text-muted cursor-pointer"
                     >
                       {showPassword ? (
                         <EyeOff className="w-4 h-4" strokeWidth={1.75} />
@@ -678,8 +606,7 @@ export const LoginPage: React.FC = () => {
                       if (currentEmail) forgotForm.setValue('email', currentEmail);
                       setAuthView('forgot');
                     }}
-                    className="text-[13px] font-semibold hover:underline cursor-pointer"
-                    style={{ color: 'var(--primary-text)' }}
+                    className="text-[13px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80 cursor-pointer"
                   >
                     {trForgot}
                   </button>
@@ -704,24 +631,22 @@ export const LoginPage: React.FC = () => {
                     setAuthError(null);
                     setAuthView('login');
                   }}
-                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold mb-3 cursor-pointer"
-                  style={{ color: 'var(--primary-text)' }}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold mb-3 text-ink underline decoration-accent decoration-2 underline-offset-4 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
                   <span>{trBackToLogin}</span>
                 </button>
-                <h2 className="text-[22px] font-bold" style={{ color: 'var(--text)' }}>
+                <h2 className="text-[22px] font-bold text-ink">
                   <Tr text="Reset password via Brevo email" />
                 </h2>
-                <p className="text-[13px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] mt-1 text-muted">
                   <Tr text="Enter your Command Centre or Department account email to receive a reset token" />
                 </p>
               </div>
 
               {authError ? (
                 <div
-                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
+                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-block-bg border border-block/30 text-block"
                   role="alert"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -745,8 +670,7 @@ export const LoginPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setAuthView('reset')}
-                    className="text-[13px] font-semibold hover:underline cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
+                    className="text-[13px] font-semibold text-muted hover:underline cursor-pointer"
                   >
                     <Tr text="Already have a reset token" />
                   </button>
@@ -770,24 +694,22 @@ export const LoginPage: React.FC = () => {
                     setAuthError(null);
                     setAuthView('login');
                   }}
-                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold mb-3 cursor-pointer"
-                  style={{ color: 'var(--primary-text)' }}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold mb-3 text-ink underline decoration-accent decoration-2 underline-offset-4 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
                   <span>{trBackToLogin}</span>
                 </button>
-                <h2 className="text-[22px] font-bold" style={{ color: 'var(--text)' }}>
+                <h2 className="text-[22px] font-bold text-ink">
                   <Tr text="Initialize System Administrator" />
                 </h2>
-                <p className="text-[13px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] mt-1 text-muted">
                   <Tr text="Create the first admin account to configure departments, categories, and operational policies." />
                 </p>
               </div>
 
               {authError ? (
                 <div
-                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
+                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-block-bg border border-block/30 text-block"
                   role="alert"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -846,33 +768,28 @@ export const LoginPage: React.FC = () => {
                     setAuthError(null);
                     setAuthView('login');
                   }}
-                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold mb-3 cursor-pointer"
-                  style={{ color: 'var(--primary-text)' }}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold mb-3 text-ink underline decoration-accent decoration-2 underline-offset-4 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
                   <span>{trBackToLogin}</span>
                 </button>
-                <h2 className="text-[22px] font-bold" style={{ color: 'var(--text)' }}>
+                <h2 className="text-[22px] font-bold text-ink">
                   <Tr text="Confirm password reset" />
                 </h2>
-                <p className="text-[13px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] mt-1 text-muted">
                   <Tr text="Enter the reset token from your Brevo email and choose a new password" />
                 </p>
               </div>
 
               {resetInfoMsg ? (
-                <div
-                  className="rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--info-bg)', color: 'var(--info)' }}
-                >
+                <div className="rounded-[12px] p-3 text-[13px] bg-raised border border-line text-ink">
                   {resetInfoMsg}
                 </div>
               ) : null}
 
               {authError ? (
                 <div
-                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px]"
-                  style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
+                  className="flex items-start gap-2 rounded-[12px] p-3 text-[13px] bg-block-bg border border-block/30 text-block"
                   role="alert"
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -926,8 +843,11 @@ export const LoginPage: React.FC = () => {
           )}
         </div>
 
-        {/* Quiet bottom footer spacing */}
-        <div className="px-6 pb-5 sm:px-10 text-[12px] flex items-center justify-end" style={{ color: 'var(--text-muted)' }}>
+        {/* Quiet bottom footer */}
+        <div className="px-6 pb-5 sm:px-10 text-[12px] flex items-center justify-between gap-4 text-muted">
+          <span>
+            <Tr text="Citizens submit grievances via the Voice2Fix Mobile App." />
+          </span>
           <span>{trRbacFooter}</span>
         </div>
       </main>

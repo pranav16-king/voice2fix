@@ -187,26 +187,31 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     final strings = ref.watch(stringsProvider);
     final authState = ref.watch(authProvider);
 
-    return Scaffold(
-      backgroundColor: colors.background,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s24,
-                vertical: AppSpacing.s16,
-              ),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: (constraints.maxHeight - AppSpacing.s32)
-                      .clamp(0, double.infinity),
+    return HealthOsScreenBackground(
+      accent: AppScreenAccent.blue,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s24,
+                  vertical: AppSpacing.s16,
                 ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 440),
-                    child: Column(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: (constraints.maxHeight - AppSpacing.s32)
+                        .clamp(0, double.infinity),
+                  ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: AppSpacing.maxMobileWidth,
+                      ),
+                      child: Column(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -288,7 +293,8 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           },
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildStep1(
@@ -429,7 +435,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           decoration: BoxDecoration(
             color: colors.surface,
             borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: colors.border),
+            boxShadow: AppShadows.shadow1,
           ),
           child: Row(
             children: [
@@ -671,7 +677,7 @@ class _StepProgressPills extends StatelessWidget {
       width: active ? 28 : 16,
       height: 6,
       decoration: BoxDecoration(
-        color: active ? colors.primaryStrong : colors.border,
+        color: active ? colors.emphasis : colors.border,
         borderRadius: BorderRadius.circular(AppRadius.full),
       ),
     );

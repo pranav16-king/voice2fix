@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any
 
+import certifi
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,8 +23,9 @@ _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 _mongo_client: Any = None
 _mongo_async_client: Any = None
-_mongo_checked: bool = False
 _mongo_available: bool = False
+_mongo_retry_after: float = 0.0
+_mongo_last_error: str | None = None
 
 
 def _configure_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
@@ -63,12 +66,18 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 def init_db() -> None:
-    """Create tables and enforce append-only SQLite triggers on audit_log."""
+    """Create tables, safely add new columns if upgrading, and enforce audit_log triggers."""
     engine = get_engine()
     Base.metadata.create_all(bind=engine)
     settings = get_settings()
     if settings.is_sqlite:
         with engine.begin() as conn:
+            for tbl in ("drafts", "tickets"):
+                cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({tbl});")).fetchall()}
+                if "broad_location_taluka" not in cols:
+                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN broad_location_taluka VARCHAR(120) NOT NULL DEFAULT '';"))
+                if "broad_location_locality" not in cols:
+                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN broad_location_locality VARCHAR(160) NOT NULL DEFAULT '';"))
             conn.execute(
                 text(
                     """
@@ -95,7 +104,7 @@ def init_db() -> None:
 
 def reset_engine_for_tests() -> None:
     """Dispose current engine/session factory (used by tests overriding settings)."""
-    global _engine, _SessionLocal, _mongo_client, _mongo_async_client, _mongo_checked, _mongo_available
+    global _engine, _SessionLocal, _mongo_client, _mongo_async_client, _mongo_available, _mongo_retry_after, _mongo_last_error
     if _engine is not None:
         _engine.dispose()
     _engine = None
@@ -107,8 +116,9 @@ def reset_engine_for_tests() -> None:
             pass
     _mongo_client = None
     _mongo_async_client = None
-    _mongo_checked = False
     _mongo_available = False
+    _mongo_retry_after = 0.0
+    _mongo_last_error = None
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -161,24 +171,38 @@ def _serialize_mongo_doc(doc: dict[str, Any]) -> dict[str, Any]:
 
 def get_mongo_db() -> Any | None:
     """Return pymongo database if MONGODB_URI is set and reachable; else None."""
-    global _mongo_client, _mongo_checked, _mongo_available
+    global _mongo_client, _mongo_available, _mongo_retry_after, _mongo_last_error
     settings = get_settings()
     if not settings.mongodb_uri:
+        _mongo_last_error = "MONGODB_URI is not configured."
         return None
-    if _mongo_checked:
-        return _mongo_client[settings.mongodb_db_name] if _mongo_available and _mongo_client is not None else None
+    if _mongo_available and _mongo_client is not None:
+        return _mongo_client[settings.mongodb_db_name]
+    if time.monotonic() < _mongo_retry_after:
+        return None
 
-    _mongo_checked = True
     try:
         from pymongo import MongoClient
 
-        client = MongoClient(settings.mongodb_uri, serverSelectionTimeoutMS=1500, connectTimeoutMS=1500)
+        client = MongoClient(
+            settings.mongodb_uri,
+            tlsCAFile=certifi.where(),
+            appName="Voice2Fix",
+            serverSelectionTimeoutMS=2500,
+            connectTimeoutMS=2500,
+        )
         client.admin.command("ping")
         _mongo_client = client
         _mongo_available = True
+        _mongo_last_error = None
         return _mongo_client[settings.mongodb_db_name]
     except Exception as exc:
-        logger.warning("MongoDB mirror unavailable (%s); continuing with SQLite primary.", exc)
+        _mongo_last_error = str(exc)
+        _mongo_retry_after = time.monotonic() + 300.0
+        short_err = _mongo_last_error.splitlines()[0]
+        if len(short_err) > 160:
+            short_err = short_err[:157] + "..."
+        logger.warning("MongoDB Atlas unavailable (%s); continuing with SQLite primary.", short_err)
         _mongo_available = False
         _mongo_client = None
         return None
@@ -196,7 +220,11 @@ def get_motor_db() -> Any | None:
         from motor.motor_asyncio import AsyncIOMotorClient
 
         _mongo_async_client = AsyncIOMotorClient(
-            settings.mongodb_uri, serverSelectionTimeoutMS=1500, connectTimeoutMS=1500
+            settings.mongodb_uri,
+            tlsCAFile=certifi.where(),
+            appName="Voice2Fix",
+            serverSelectionTimeoutMS=6000,
+            connectTimeoutMS=6000,
         )
     return _mongo_async_client[settings.mongodb_db_name]
 
@@ -212,8 +240,81 @@ def mirror_to_mongo(collection_name: str, doc_id: str, document: dict[str, Any])
         mongo_db[collection_name].replace_one({"_id": str(doc_id)}, payload, upsert=True)
         return True
     except Exception as exc:
-        logger.debug("MongoDB mirror write skipped for %s/%s: %s", collection_name, doc_id, exc)
+        logger.warning("MongoDB mirror write failed for %s/%s: %s", collection_name, doc_id, exc)
         return False
+
+
+def bulk_mirror_to_mongo(
+    collection_name: str,
+    id_field: str,
+    documents: list[dict[str, Any]],
+) -> dict[str, int] | None:
+    """Bulk idempotent upsert into MongoDB when configured & reachable."""
+    mongo_db = get_mongo_db()
+    if mongo_db is None:
+        return None
+    if not documents:
+        return {"upserted": 0, "modified": 0, "matched": 0, "collection_count": mongo_db[collection_name].count_documents({})}
+
+    from pymongo import ReplaceOne
+
+    ops: list[Any] = []
+    for doc in documents:
+        doc_id = str(doc[id_field])
+        payload = _serialize_mongo_doc(doc)
+        payload["_id"] = doc_id
+        ops.append(ReplaceOne({"_id": doc_id}, payload, upsert=True))
+
+    res = mongo_db[collection_name].bulk_write(ops, ordered=False)
+    total_count = int(mongo_db[collection_name].count_documents({}))
+    return {
+        "upserted": int(res.upserted_count),
+        "modified": int(res.modified_count),
+        "matched": int(res.matched_count),
+        "collection_count": total_count,
+    }
+
+
+def _orm_row_to_dict(row: Any) -> dict[str, Any]:
+    return {col.name: getattr(row, col.name) for col in row.__table__.columns}
+
+
+def sync_sqlite_to_mongo(db: Session) -> dict[str, Any]:
+    """Sync all core SQLite tables into MongoDB Atlas idempotently when reachable."""
+    mongo_db = get_mongo_db()
+    if mongo_db is None:
+        return {"synced": False, "error": _mongo_last_error or "MongoDB Atlas unreachable"}
+
+    from app.db.models import (
+        CategoryMaster,
+        DataAsset,
+        Department,
+        Draft,
+        GrievanceHistory,
+        Incident,
+        Notification,
+        PolicyConfig,
+        Ticket,
+        User,
+    )
+
+    specs: list[tuple[str, Any, str]] = [
+        ("departments", Department, "department_id"),
+        ("category_master", CategoryMaster, "category_id"),
+        ("grievance_history", GrievanceHistory, "grievance_id"),
+        ("data_assets", DataAsset, "asset_name"),
+        ("tickets", Ticket, "ticket_id"),
+        ("drafts", Draft, "draft_id"),
+        ("incidents", Incident, "incident_id"),
+        ("users", User, "user_id"),
+        ("policy_configs", PolicyConfig, "version"),
+        ("notifications", Notification, "notification_id"),
+    ]
+    summary: dict[str, Any] = {"synced": True, "database": get_settings().mongodb_db_name, "collections": {}}
+    for coll_name, model_cls, pk_field in specs:
+        docs = [_orm_row_to_dict(r) for r in db.query(model_cls).all()]
+        summary["collections"][coll_name] = bulk_mirror_to_mongo(coll_name, pk_field, docs)
+    return summary
 
 
 def mongo_status() -> dict[str, Any]:
@@ -222,8 +323,11 @@ def mongo_status() -> dict[str, Any]:
     if not settings.mongodb_uri:
         return {"configured": False, "reachable": False}
     db = get_mongo_db()
-    return {
+    out: dict[str, Any] = {
         "configured": True,
         "reachable": db is not None,
         "database": settings.mongodb_db_name,
     }
+    if db is None and _mongo_last_error:
+        out["error"] = _mongo_last_error
+    return out

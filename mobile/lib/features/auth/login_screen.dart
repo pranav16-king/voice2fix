@@ -108,40 +108,44 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ? _validatePassword(strings) ?? authState.fieldErrors['password']
         : authState.fieldErrors['password'];
 
-    return Scaffold(
-      backgroundColor: colors.background,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s24,
-                vertical: AppSpacing.s16,
-              ),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: (constraints.maxHeight - AppSpacing.s32)
-                      .clamp(0, double.infinity),
+    return HealthOsScreenBackground(
+      accent: AppScreenAccent.blue,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s24,
+                  vertical: AppSpacing.s16,
                 ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 440),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const SizedBox(height: AppSpacing.s16),
-                            const Center(
-                              child: Voice2FixLogoMark(
-                                size: 64,
-                                radius: AppRadius.lg,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: (constraints.maxHeight - AppSpacing.s32)
+                        .clamp(0, double.infinity),
+                  ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints:
+                          const BoxConstraints(maxWidth: AppSpacing.maxMobileWidth),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const SizedBox(height: AppSpacing.s16),
+                              const Center(
+                                child: Voice2FixLogoMark(
+                                  size: 64,
+                                  radius: 32,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: AppSpacing.s12),
+                              const SizedBox(height: AppSpacing.s12),
                             const Voice2FixWordmark(fontSize: 24),
                             const SizedBox(height: AppSpacing.s4),
                             Text(
@@ -403,6 +407,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           },
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +11,8 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+
+import '../../core/utils/local_file_bytes.dart';
 
 /// Picked and compressed evidence image ready for `/api/media/upload`.
 @immutable
@@ -29,6 +30,17 @@ class PickedEvidenceImage {
   final bool exifStripped;
 }
 
+class EvidencePermissionException implements Exception {
+  const EvidencePermissionException();
+}
+
+enum LocationCaptureIssue { serviceDisabled, denied, deniedForever, unavailable }
+
+class LocationCaptureException implements Exception {
+  const LocationCaptureException(this.issue);
+  final LocationCaptureIssue issue;
+}
+
 /// Safe, lazy-initialized wrapper around device microphone (`record`),
 /// audio playback (`just_audio`), text-to-speech (`flutter_tts`),
 /// camera/gallery (`image_picker` + `flutter_image_compress`), and GPS (`geolocator`).
@@ -38,6 +50,8 @@ class PickedEvidenceImage {
 class VoiceHardwareService {
   AudioRecorder? _recorder;
   AudioPlayer? _player;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  int _playGeneration = 0;
   FlutterTts? _tts;
   ImagePicker? _picker;
 
@@ -99,14 +113,22 @@ class VoiceHardwareService {
   Future<bool> playAudio(String pathOrUrl, {VoidCallback? onComplete}) async {
     try {
       _player ??= AudioPlayer();
-      if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
+      await _playerStateSub?.cancel();
+      _playerStateSub = null;
+      final generation = ++_playGeneration;
+
+      if (pathOrUrl.startsWith('http://') ||
+          pathOrUrl.startsWith('https://') ||
+          pathOrUrl.startsWith('blob:')) {
         await _player!.setUrl(pathOrUrl);
-      } else if (!kIsWeb && File(pathOrUrl).existsSync()) {
+      } else if (!kIsWeb && localAudioPathExists(pathOrUrl)) {
         await _player!.setFilePath(pathOrUrl);
       } else {
         return false;
       }
-      _player!.playerStateStream.listen((state) {
+
+      _playerStateSub = _player!.playerStateStream.listen((state) {
+        if (generation != _playGeneration) return;
         if (state.processingState == ProcessingState.completed) {
           onComplete?.call();
         }
@@ -119,22 +141,69 @@ class VoiceHardwareService {
   }
 
   Future<void> stopAudio() async {
+    _playGeneration++;
+    try {
+      await _playerStateSub?.cancel();
+      _playerStateSub = null;
+    } catch (_) {}
     try {
       await _player?.stop();
     } catch (_) {}
   }
 
+  Completer<void>? _ttsDoneCompleter;
+
   Future<bool> speakText(String text, {required String languageCode}) async {
     try {
-      _tts ??= FlutterTts();
+      if (_tts == null) {
+        _tts = FlutterTts();
+        _tts!.setCompletionHandler(() {
+          if (_ttsDoneCompleter != null && !_ttsDoneCompleter!.isCompleted) {
+            _ttsDoneCompleter!.complete();
+          }
+        });
+        _tts!.setCancelHandler(() {
+          if (_ttsDoneCompleter != null && !_ttsDoneCompleter!.isCompleted) {
+            _ttsDoneCompleter!.complete();
+          }
+        });
+        _tts!.setErrorHandler((_) {
+          if (_ttsDoneCompleter != null && !_ttsDoneCompleter!.isCompleted) {
+            _ttsDoneCompleter!.complete();
+          }
+        });
+        try {
+          await _tts!.awaitSpeakCompletion(true);
+        } catch (_) {}
+      }
+      if (_ttsDoneCompleter != null && !_ttsDoneCompleter!.isCompleted) {
+        _ttsDoneCompleter!.complete();
+      }
+      final completer = Completer<void>();
+      _ttsDoneCompleter = completer;
+
       final localeTag = switch (languageCode.toLowerCase()) {
         'mr' => 'mr-IN',
         'hi' => 'hi-IN',
         _ => 'en-IN',
       };
-      await _tts!.setLanguage(localeTag);
-      await _tts!.setSpeechRate(0.48);
+      try {
+        await _tts!.setLanguage(localeTag);
+      } catch (_) {}
+      try {
+        await _tts!.setVolume(1.0);
+        await _tts!.setSpeechRate(kIsWeb ? 0.96 : 0.48);
+      } catch (_) {}
+
       await _tts!.speak(text);
+      final waitMs = (text.length * 95).clamp(3200, 32000);
+      await completer.future.timeout(
+        Duration(milliseconds: waitMs),
+        onTimeout: () {},
+      );
+      if (identical(_ttsDoneCompleter, completer)) {
+        _ttsDoneCompleter = null;
+      }
       return true;
     } catch (_) {
       return false;
@@ -142,6 +211,10 @@ class VoiceHardwareService {
   }
 
   Future<void> stopSpeaking() async {
+    if (_ttsDoneCompleter != null && !_ttsDoneCompleter!.isCompleted) {
+      _ttsDoneCompleter!.complete();
+    }
+    _ttsDoneCompleter = null;
     try {
       await _tts?.stop();
     } catch (_) {}
@@ -170,6 +243,12 @@ class VoiceHardwareService {
         filename: xfile.name.isNotEmpty ? xfile.name : 'evidence.jpg',
         exifStripped: true,
       );
+    } on PlatformException catch (error) {
+      final code = error.code.toLowerCase();
+      if (code.contains('denied') || code.contains('permission')) {
+        throw const EvidencePermissionException();
+      }
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -221,14 +300,18 @@ class VoiceHardwareService {
   Future<String?> getCurrentLocationLabel() async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return null;
+      if (!serviceEnabled) {
+        throw const LocationCaptureException(LocationCaptureIssue.serviceDisabled);
+      }
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
       }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return null;
+      if (permission == LocationPermission.deniedForever) {
+        throw const LocationCaptureException(LocationCaptureIssue.deniedForever);
+      }
+      if (permission == LocationPermission.denied) {
+        throw const LocationCaptureException(LocationCaptureIssue.denied);
       }
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -237,12 +320,23 @@ class VoiceHardwareService {
         ),
       );
       return '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
+    } on LocationCaptureException {
+      rethrow;
     } catch (_) {
-      return null;
+      throw const LocationCaptureException(LocationCaptureIssue.unavailable);
     }
   }
 
+  Future<bool> openAppSettings() => Geolocator.openAppSettings();
+
+  Future<bool> openLocationSettings() => Geolocator.openLocationSettings();
+
   Future<void> dispose() async {
+    _playGeneration++;
+    try {
+      await _playerStateSub?.cancel();
+      _playerStateSub = null;
+    } catch (_) {}
     try {
       await _recorder?.dispose();
     } catch (_) {}

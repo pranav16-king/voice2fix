@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,10 @@ DEFAULT_DATA_DIR = BACKEND_ROOT / "data"
 DEFAULT_SQLITE_PATH = DEFAULT_DATA_DIR / "voice2fix.db"
 DEFAULT_QDRANT_PATH = DEFAULT_DATA_DIR / "qdrant_local"
 DEFAULT_UPLOADS_DIR = DEFAULT_DATA_DIR / "uploads"
+DEFAULT_TTS_CACHE_DIR = DEFAULT_DATA_DIR / "tts_cache"
+DEFAULT_OMNIVOICE_MODEL_DIR = BACKEND_ROOT / "models" / "OmniVoice"
+DEFAULT_OMNIVOICE_REF_AUDIO = BACKEND_ROOT / "assets" / "voice_reference" / "reference_voice.wav"
+DEFAULT_OMNIVOICE_PROMPT_CACHE = BACKEND_ROOT / "assets" / "voice_reference" / "voice_prompt.pt"
 DEFAULT_DATASETS_DIR = PROJECT_ROOT / "docs" / "datasets"
 
 
@@ -95,6 +100,7 @@ class Settings(BaseSettings):
     faster_whisper_model: str = Field(default="base")
     groq_llm_model: str = Field(default="openai/gpt-oss-120b")
     groq_fallback_llm_model: str = Field(default="openai/gpt-oss-20b")
+    groq_fast_llm_model: str = Field(default="qwen/qwen3.8-27b")
     openrouter_model: str = Field(default="openrouter/auto")
     openrouter_vision_model: str = Field(default="openrouter/auto")
     gemini_model: str = Field(default="gemini-2.5-flash")
@@ -102,14 +108,14 @@ class Settings(BaseSettings):
     # SLA & Action / Channels configuration
     sla_scan_interval_min: int = Field(default=15)
     sla_tz: str = Field(default="Asia/Kolkata")
-    webhook_signing_default_secret: str = Field(default="voice2fix-webhook-signing-secret-dev")
+    webhook_signing_default_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     whatsapp_mode: str = Field(default="SIMULATED")
     twilio_account_sid: str | None = Field(default=None)
     twilio_auth_token: str | None = Field(default=None)
     twilio_whatsapp_from: str | None = Field(default=None)
 
     # Security / Auth / Service tokens
-    jwt_secret: str = Field(default="voice2fix-local-dev-jwt-secret-change-in-prod-32bytes")
+    jwt_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     jwt_algorithm: str = Field(default="HS256")
     jwt_expire_minutes: int = Field(default=60 * 24 * 7)
     agent_token_intake: str | None = Field(default=None)
@@ -119,11 +125,33 @@ class Settings(BaseSettings):
     agent_token_predictive: str | None = Field(default=None)
     agent_token_action: str | None = Field(default=None)
 
-    # Datasets path
+    # Datasets & Voice Cloning TTS (k2-fsa/OmniVoice)
     datasets_dir: Path = Field(default=DEFAULT_DATASETS_DIR)
+    omnivoice_enabled: bool = Field(default=False)
+    omnivoice_model_path: str = Field(default=str(DEFAULT_OMNIVOICE_MODEL_DIR))
+    omnivoice_ref_audio_path: Path = Field(default=DEFAULT_OMNIVOICE_REF_AUDIO)
+    omnivoice_ref_text: str = Field(default="")
+    omnivoice_prompt_cache_path: Path = Field(default=DEFAULT_OMNIVOICE_PROMPT_CACHE)
+    omnivoice_num_step: int = Field(default=8)
+    omnivoice_device: str = Field(default="cpu")
+    tts_cache_dir: Path = Field(default=DEFAULT_TTS_CACHE_DIR)
 
     @model_validator(mode="after")
     def _normalize_derived(self) -> "Settings":
+        if self.app_env.strip().lower() == "production":
+            if (
+                "jwt_secret" not in self.model_fields_set
+                or len(self.jwt_secret) < 32
+                or self.jwt_secret.strip().lower().startswith(("replace-", "change-", "your-"))
+            ):
+                raise ValueError("Production requires an explicitly configured JWT_SECRET of at least 32 characters.")
+            if (
+                "webhook_signing_default_secret" not in self.model_fields_set
+                or len(self.webhook_signing_default_secret) < 32
+                or self.webhook_signing_default_secret.strip().lower().startswith(("replace-", "change-", "your-"))
+            ):
+                raise ValueError("Production requires an explicitly configured WEBHOOK_SIGNING_DEFAULT_SECRET of at least 32 characters.")
+
         # Normalize Langfuse base URL / host symmetrically
         resolved_lf = self.langfuse_base_url or self.langfuse_host or "https://us.cloud.langfuse.com"
         self.langfuse_base_url = resolved_lf
@@ -133,9 +161,13 @@ class Settings(BaseSettings):
         self.sqlite_path = Path(self.sqlite_path)
         self.qdrant_local_path = Path(self.qdrant_local_path)
         self.uploads_dir = Path(self.uploads_dir)
+        self.tts_cache_dir = Path(self.tts_cache_dir)
+        self.omnivoice_ref_audio_path = Path(self.omnivoice_ref_audio_path)
+        self.omnivoice_prompt_cache_path = Path(self.omnivoice_prompt_cache_path)
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self.qdrant_local_path.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
 
         if not self.database_url:
             db_posix = self.sqlite_path.resolve().as_posix()

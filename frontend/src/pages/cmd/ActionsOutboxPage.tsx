@@ -237,20 +237,23 @@ export const ActionsOutboxPage: React.FC = () => {
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              style={{
-                backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface)',
-                color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-              }}
-              className="h-9 px-3.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer"
+              className={`h-9 px-3.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                active
+                  ? 'bg-accent text-on-accent border-accent'
+                  : 'bg-surface text-muted border-line hover:bg-raised hover:text-ink'
+              }`}
             >
               <span>{tab.label}</span>
               <span
-                className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] tabular-nums"
-                style={{
-                  backgroundColor: tab.highlight ? 'var(--warning-bg)' : 'var(--surface-alt)',
-                  color: tab.highlight ? 'var(--warning)' : 'var(--text)',
-                }}
+                className={`font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] tabular-nums ${
+                  tab.highlight
+                    ? active
+                      ? 'bg-surface text-ask'
+                      : 'bg-ask-bg text-ask'
+                    : active
+                      ? 'bg-surface/20 text-on-accent'
+                      : 'bg-raised text-ink'
+                }`}
               >
                 {tab.count}
               </span>
@@ -264,12 +267,12 @@ export const ActionsOutboxPage: React.FC = () => {
         <Card>
           <div className="flex items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <ShieldCheck className="w-4 h-4 text-ink" strokeWidth={1.75} />
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trTabApprovals}
               </h2>
             </div>
-            <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[12px] text-muted">
               HIGH-risk actions require explicit human sign-off before execution
             </span>
           </div>
@@ -287,41 +290,40 @@ export const ActionsOutboxPage: React.FC = () => {
               {approvals.map((app) => (
                 <div
                   key={app.approval_id}
-                  className="rounded-[12px] p-4 flex flex-col gap-3"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  className={`rounded-[12px] p-4 flex flex-col gap-3 border ${
+                    app.status === 'PENDING'
+                      ? 'bg-surface border-ask/35 border-l-4 border-l-ask'
+                      : 'bg-raised border-line'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono-code text-[13px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                      <span className="font-mono-code text-[13px] font-semibold text-ink">
                         {app.approval_id}
                       </span>
                       <StatusChip label={app.status} />
-                      <span className="font-mono-code text-[12px]" style={{ color: 'var(--text)' }}>
+                      <span className="font-mono-code text-[12px] text-ink">
                         {app.tool}
                       </span>
                       {app.ticket_id ? (
                         <Link
                           to={`/cmd/cases/${encodeURIComponent(app.ticket_id)}`}
-                          className="font-mono-code text-[12px] underline"
-                          style={{ color: 'var(--primary-text)' }}
+                          className="font-mono-code text-[12px] text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                         >
                           {app.ticket_id}
                         </Link>
                       ) : null}
                     </div>
-                    <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span className="font-mono-code text-[11px] tabular-nums text-muted">
                       {formatIstShort(app.created_at)}
                     </span>
                   </div>
 
-                  <p className="text-[13px]" style={{ color: 'var(--text)' }}>
+                  <p className="text-[13px] text-ink">
                     {app.reasoning}
                   </p>
 
-                  <pre
-                    className="rounded-[8px] p-2.5 text-[11px] font-mono-code overflow-x-auto"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-                  >
+                  <pre className="rounded-[8px] p-2.5 text-[11px] font-mono-code overflow-x-auto bg-raised border border-line text-muted">
                     {JSON.stringify(app.params, null, 2)}
                   </pre>
 
@@ -350,7 +352,7 @@ export const ActionsOutboxPage: React.FC = () => {
                       </Button>
                     </div>
                   ) : app.decided_by ? (
-                    <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[12px] text-muted">
                       Decided by {app.decided_by}
                       {app.decision_reason ? ` · ${app.decision_reason}` : ''}
                     </div>
@@ -365,9 +367,9 @@ export const ActionsOutboxPage: React.FC = () => {
       {/* 2. Tool Calls Ledger Tab */}
       {activeTab === 'tool_calls' && (
         <Card padding="none" className="overflow-hidden">
-          <div className="px-4 py-3 hairline-b flex items-center gap-2">
-            <Terminal className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+          <div className="px-4 py-3 border-b border-line flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-ink" strokeWidth={1.75} />
+            <h2 className="text-[15px] font-semibold text-ink">
               {trTabTools}
             </h2>
           </div>
@@ -386,11 +388,8 @@ export const ActionsOutboxPage: React.FC = () => {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr
-                    style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                    className="h-11 hairline-b text-[12px] font-semibold"
-                  >
+                <thead className="sticky top-0 z-10 bg-raised">
+                  <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                     <th className="px-4"><Tr text="Call ID / Tool" /></th>
                     <th className="px-4"><Tr text="Actor" /></th>
                     <th className="px-4"><Tr text="Risk Tier" /></th>
@@ -399,14 +398,14 @@ export const ActionsOutboxPage: React.FC = () => {
                     <th className="px-4"><Tr text="Timestamp" /></th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border)]">
+                <tbody className="divide-y divide-line">
                   {toolCalls.map((tc) => (
-                    <tr key={tc.call_id}>
+                    <tr key={tc.call_id} className="hover:bg-raised/60 transition-colors">
                       <td className="px-4 py-3">
-                        <div className="font-mono-code text-[12px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <div className="font-mono-code text-[12px] font-semibold text-ink">
                           {tc.tool}
                         </div>
-                        <div className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="font-mono-code text-[11px] text-muted">
                           {tc.call_id}
                         </div>
                       </td>
@@ -423,8 +422,7 @@ export const ActionsOutboxPage: React.FC = () => {
                         {tc.ticket_id ? (
                           <Link
                             to={`/cmd/cases/${encodeURIComponent(tc.ticket_id)}`}
-                            className="font-mono-code text-[12px] underline"
-                            style={{ color: 'var(--primary-text)' }}
+                            className="font-mono-code text-[12px] text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                           >
                             {tc.ticket_id}
                           </Link>
@@ -435,7 +433,7 @@ export const ActionsOutboxPage: React.FC = () => {
                       <td className="px-4 py-3 whitespace-nowrap">
                         <StatusChip label={tc.status} />
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[11px] tabular-nums text-muted">
                         {formatIstShort(tc.created_at)}
                       </td>
                     </tr>
@@ -450,14 +448,14 @@ export const ActionsOutboxPage: React.FC = () => {
       {/* 3. Signed Webhook Outbox & DLQ Replay Tab */}
       {activeTab === 'outbox' && (
         <Card padding="none" className="overflow-hidden">
-          <div className="px-4 py-3 hairline-b flex items-center justify-between gap-2">
+          <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Send className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <Send className="w-4 h-4 text-ink" strokeWidth={1.75} />
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trTabOutbox}
               </h2>
             </div>
-            <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[12px] text-muted">
               HMAC-SHA256 signed payloads · idempotent replay
             </span>
           </div>
@@ -477,11 +475,8 @@ export const ActionsOutboxPage: React.FC = () => {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr
-                    style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                    className="h-11 hairline-b text-[12px] font-semibold"
-                  >
+                <thead className="sticky top-0 z-10 bg-raised">
+                  <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                     <th className="px-4"><Tr text="Event" /></th>
                     <th className="px-4"><Tr text="Target" /></th>
                     <th className="px-4"><Tr text="Status / Attempts" /></th>
@@ -489,22 +484,22 @@ export const ActionsOutboxPage: React.FC = () => {
                     <th className="px-4"><Tr text="Actions" /></th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border)]">
+                <tbody className="divide-y divide-line">
                   {outbox.map((ev) => (
-                    <tr key={ev.event_id}>
+                    <tr key={ev.event_id} className="hover:bg-raised/60 transition-colors">
                       <td className="px-4 py-3">
-                        <div className="font-mono-code text-[12px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <div className="font-mono-code text-[12px] font-semibold text-ink">
                           {ev.event_type}
                         </div>
-                        <div className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="font-mono-code text-[11px] text-muted">
                           {ev.event_id}
                         </div>
                       </td>
                       <td className="px-4 py-3 max-w-[260px]">
-                        <div className="text-[12px] truncate" style={{ color: 'var(--text)' }}>
+                        <div className="text-[12px] truncate text-ink">
                           {ev.target_url || ev.channel}
                         </div>
-                        <div className="font-mono-code text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        <div className="font-mono-code text-[11px] truncate text-muted">
                           Key: {ev.idempotency_key}
                         </div>
                       </td>
@@ -514,17 +509,17 @@ export const ActionsOutboxPage: React.FC = () => {
                             label={ev.status}
                             tone={ev.status === 'SENT' ? 'success' : ev.status === 'DLQ' || ev.status === 'FAILED' ? 'danger' : 'warning'}
                           />
-                          <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          <span className="font-mono-code text-[11px] tabular-nums text-muted">
                             ×{ev.attempts}
                           </span>
                         </div>
                         {ev.last_error ? (
-                          <div className="text-[11px] mt-1 max-w-[220px] truncate" style={{ color: 'var(--danger)' }}>
+                          <div className="text-[11px] mt-1 max-w-[220px] truncate text-block">
                             {ev.last_error}
                           </div>
                         ) : null}
                       </td>
-                      <td className="px-4 py-3 font-mono-code text-[12px] tabular-nums">
+                      <td className="px-4 py-3 font-mono-code text-[12px] tabular-nums text-ink">
                         {ev.http_status ?? '—'}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
@@ -552,8 +547,8 @@ export const ActionsOutboxPage: React.FC = () => {
         <Card>
           <div className="flex items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
-              <Webhook className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <Webhook className="w-4 h-4 text-ink" strokeWidth={1.75} />
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trTabTargets}
               </h2>
             </div>
@@ -577,33 +572,31 @@ export const ActionsOutboxPage: React.FC = () => {
               {targets.map((t) => (
                 <div
                   key={t.target_id}
-                  className="rounded-[12px] p-4 flex flex-col justify-between gap-3"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  className="rounded-[12px] p-4 flex flex-col justify-between gap-3 bg-raised border border-line"
                 >
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                      <span className="text-[14px] font-semibold text-ink">
                         {t.name}
                       </span>
                       <StatusChip label={t.active ? t.mode : 'INACTIVE'} tone={t.active ? 'success' : 'neutral'} />
                     </div>
-                    <div className="font-mono-code text-[12px] break-all" style={{ color: 'var(--primary-text)' }}>
+                    <div className="font-mono-code text-[12px] break-all text-ink">
                       {t.url}
                     </div>
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {t.events.map((ev) => (
                         <span
                           key={ev}
-                          className="font-mono-code text-[11px] px-2 py-0.5 rounded-[6px]"
-                          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
+                          className="font-mono-code text-[11px] px-2 py-0.5 rounded-[6px] bg-surface border border-line text-muted"
                         >
                           {ev}
                         </span>
                       ))}
                     </div>
                   </div>
-                  <div className="flex items-center justify-between pt-2 hairline-t">
-                    <span className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="flex items-center justify-between pt-2 border-t border-line">
+                    <span className="font-mono-code text-[11px] text-muted">
                       {t.target_id} {t.department_id ? `· ${t.department_id}` : ''}
                     </span>
                     <Button
@@ -627,8 +620,8 @@ export const ActionsOutboxPage: React.FC = () => {
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div className="flex items-center gap-2">
-              <Mail className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <Mail className="w-4 h-4 text-ink" strokeWidth={1.75} />
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trTabChannels}
               </h2>
             </div>
@@ -641,12 +634,11 @@ export const ActionsOutboxPage: React.FC = () => {
                     key={ch}
                     type="button"
                     onClick={() => setChannelFilter(ch)}
-                    style={{
-                      backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface-alt)',
-                      color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                      border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                    }}
-                    className="h-7 px-2.5 rounded-[6px] text-[12px] font-semibold cursor-pointer"
+                    className={`h-7 px-2.5 rounded-[6px] text-[12px] font-semibold cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      active
+                        ? 'bg-accent text-on-accent border-accent'
+                        : 'bg-raised text-muted border-line hover:text-ink'
+                    }`}
                   >
                     {ch}
                   </button>
@@ -666,12 +658,11 @@ export const ActionsOutboxPage: React.FC = () => {
               {filteredMessages.map((msg) => (
                 <li
                   key={msg.message_id}
-                  className="rounded-[12px] p-3.5 flex flex-col gap-1.5"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  className="rounded-[12px] p-3.5 flex flex-col gap-1.5 bg-raised border border-line"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusChip label={msg.channel} tone="primary" />
+                      <StatusChip label={msg.channel} tone="neutral" />
                       <StatusChip label={msg.status} />
                       {msg.restricted_redacted ? (
                         <StatusChip
@@ -680,20 +671,20 @@ export const ActionsOutboxPage: React.FC = () => {
                           icon={<Lock className="w-3 h-3" strokeWidth={1.75} />}
                         />
                       ) : null}
-                      <span className="font-mono-code text-[12px]" style={{ color: 'var(--text)' }}>
+                      <span className="font-mono-code text-[12px] text-ink">
                         {msg.recipient}
                       </span>
                     </div>
-                    <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span className="font-mono-code text-[11px] tabular-nums text-muted">
                       {formatIstShort(msg.created_at)}
                     </span>
                   </div>
                   {msg.subject ? (
-                    <div className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <div className="text-[13px] font-semibold text-ink">
                       {msg.subject}
                     </div>
                   ) : null}
-                  <p className="text-[13px] leading-5 whitespace-pre-wrap" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[13px] leading-5 whitespace-pre-wrap text-muted">
                     {msg.body}
                   </p>
                 </li>

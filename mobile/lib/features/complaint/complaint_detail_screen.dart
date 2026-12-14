@@ -202,19 +202,20 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   }
 
   Future<void> _openDisputeModal() async {
-    final colors = context.appColors;
     final strings = ref.read(stringsProvider);
 
     final disputed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
-      ),
-      builder: (ctx) => _DisputeModalSheet(
-        ticketId: widget.ticketId,
-        imagePicker: _imagePicker,
+      backgroundColor: Colors.transparent,
+      barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+      builder: (ctx) => HealthOsBottomSheetFrame(
+        accent: AppScreenAccent.lavender,
+        padding: EdgeInsets.zero,
+        child: _DisputeModalSheet(
+          ticketId: widget.ticketId,
+          imagePicker: _imagePicker,
+        ),
       ),
     );
 
@@ -250,56 +251,60 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final baseUrl = ref.watch(apiBaseUrlProvider);
     final ticket = _ticket;
 
-    return Scaffold(
-      backgroundColor: colors.background,
-      appBar: AppBar(
-        backgroundColor: colors.background,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              strings.complaintDetailsTitle,
-              style: context.appText.titleLarge,
-            ),
-            Text(
-              widget.ticketId,
-              style: context.appText.labelSmall?.copyWith(
-                color: colors.primary,
-                fontFeatures: const [FontFeature.tabularFigures()],
+    return HealthOsScreenBackground(
+      accent: AppScreenAccent.lavender,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                strings.complaintDetailsTitle,
+                style: context.appText.titleLarge?.copyWith(
+                  color: HealthOsTokens.plum900,
+                ),
               ),
-            ),
+              Text(
+                widget.ticketId,
+                style: context.appText.labelSmall?.copyWith(
+                  color: HealthOsTokens.lav700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          actions: const [
+            HeaderLanguagePill(),
+            SizedBox(width: AppSpacing.s12),
           ],
         ),
-        actions: const [
-          HeaderLanguagePill(),
-          SizedBox(width: AppSpacing.s8),
-        ],
-      ),
-      body: RefreshIndicator(
-        color: colors.primary,
-        onRefresh: _loadAll,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.s16,
-            AppSpacing.s8,
-            AppSpacing.s16,
-            AppSpacing.s32,
-          ),
-          children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppSpacing.maxTabletContentWidth,
-                ),
-                child: _buildBody(context, strings, baseUrl, ticket),
-              ),
+        body: RefreshIndicator(
+          color: HealthOsTokens.lav700,
+          onRefresh: _loadAll,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.s20,
+              AppSpacing.s8,
+              AppSpacing.s20,
+              AppSpacing.s32,
             ),
-          ],
+            children: [
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: AppSpacing.maxMobileWidth,
+                  ),
+                  child: _buildBody(context, strings, baseUrl, ticket),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -374,12 +379,11 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
         // Ticket Overview Card
         Container(
-          padding: const EdgeInsets.all(AppSpacing.s16),
+          padding: const EdgeInsets.all(AppSpacing.s20),
           decoration: BoxDecoration(
             color: colors.surface,
             borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: colors.border),
-            boxShadow: AppShadows.card(colors),
+            boxShadow: AppShadows.shadow1,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -447,12 +451,11 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
         // Confirm or Dispute Resolution Gate
         if (canActOnResolution || ticket.isClosed) ...[
           Container(
-            padding: const EdgeInsets.all(AppSpacing.s16),
+            padding: const EdgeInsets.all(AppSpacing.s20),
             decoration: BoxDecoration(
               color: colors.surface,
               borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(color: colors.border),
-              boxShadow: AppShadows.card(colors),
+              boxShadow: AppShadows.shadow1,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -503,12 +506,11 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
         // Evidence & Work Photos Carousel
         if (photoItems.isNotEmpty || !ticket.isClosed) ...[
           Container(
-            padding: const EdgeInsets.all(AppSpacing.s16),
+            padding: const EdgeInsets.all(AppSpacing.s20),
             decoration: BoxDecoration(
               color: colors.surface,
               borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(color: colors.border),
-              boxShadow: AppShadows.card(colors),
+              boxShadow: AppShadows.shadow1,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -602,12 +604,11 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
         // Audit Timeline distinguishing AI_SYSTEM vs HUMAN / DEPARTMENT
         Container(
-          padding: const EdgeInsets.all(AppSpacing.s16),
+          padding: const EdgeInsets.all(AppSpacing.s20),
           decoration: BoxDecoration(
             color: colors.surface,
             borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: colors.border),
-            boxShadow: AppShadows.card(colors),
+            boxShadow: AppShadows.shadow1,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -734,17 +735,16 @@ class _StatusStepperCard extends StatelessWidget {
     final currentIdx = _activeIndex();
 
     return Container(
-      padding: const EdgeInsets.all(AppSpacing.s16),
+      padding: const EdgeInsets.all(AppSpacing.s20),
       decoration: BoxDecoration(
         color: colors.surface,
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: colors.border),
-        boxShadow: AppShadows.card(colors),
+        boxShadow: AppShadows.shadow1,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(strings.statusStepperTitle, style: context.appText.titleLarge),
+          Text(strings.statusStepperTitle, style: context.appText.titleMedium),
           const SizedBox(height: AppSpacing.s12),
           _buildStageRow(context, colors, stages, currentIdx, 0, 3),
           const SizedBox(height: AppSpacing.s12),
@@ -779,44 +779,47 @@ class _StatusStepperCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Container(
-                      height: 2,
+                      height: 1.5,
                       color: hasPrevInRow
                           ? (i <= currentIdx
-                              ? colors.primaryStrong
-                              : colors.border)
+                              ? HealthOsTokens.lav400
+                              : HealthOsTokens.borderHairline)
                           : Colors.transparent,
                     ),
                   ),
                   Container(
-                    width: 24,
-                    height: 24,
+                    width: 28,
+                    height: 28,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: done ? colors.primaryStrong : colors.surfaceAlt,
-                      border: Border.all(
-                        color: done ? colors.primaryStrong : colors.border,
-                      ),
+                      color: done
+                          ? HealthOsTokens.lav400
+                          : HealthOsTokens.amber100,
                     ),
                     child: Center(
                       child: done
-                          ? Icon(
+                          ? const Icon(
                               LucideIcons.check,
-                              size: 13,
-                              color: colors.onPrimary,
+                              size: 14,
+                              color: HealthOsTokens.ink900,
                             )
                           : Text(
                               '${i + 1}',
-                              style: context.appText.labelSmall,
+                              style: context.appText.labelMedium?.copyWith(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: HealthOsTokens.amber700,
+                              ),
                             ),
                     ),
                   ),
                   Expanded(
                     child: Container(
-                      height: 2,
+                      height: 1.5,
                       color: hasNextInRow
                           ? (i < currentIdx
-                              ? colors.primaryStrong
-                              : colors.border)
+                              ? HealthOsTokens.lav400
+                              : HealthOsTokens.borderHairline)
                           : Colors.transparent,
                     ),
                   ),
@@ -830,11 +833,13 @@ class _StatusStepperCard extends StatelessWidget {
                   textAlign: TextAlign.center,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: context.appText.labelSmall?.copyWith(
-                    color: active ? colors.primary : colors.textSecondary,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                    fontSize: 10.5,
-                    height: 1.2,
+                  style: context.appText.bodySmall?.copyWith(
+                    color: active
+                        ? HealthOsTokens.plum900
+                        : colors.textSecondary,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    fontSize: 11,
+                    height: 1.25,
                   ),
                 ),
               ),
@@ -861,9 +866,8 @@ class _TimelineRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(AppSpacing.s12),
       decoration: BoxDecoration(
-        color: colors.surfaceAlt,
+        color: HealthOsTokens.bgSurfaceMuted,
         borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

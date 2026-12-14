@@ -49,6 +49,7 @@ import {
   ActorBadge,
   Button,
   Card,
+  DecisionBadge,
   Input,
   Modal,
   Select,
@@ -72,26 +73,23 @@ const TimelineRow: React.FC<{ ev: TimelineEvent }> = ({ ev }) => {
             model={ev.model ?? undefined}
             confidence={ev.confidence ?? undefined}
           />
-          <span className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+          <span className="text-[13px] font-semibold text-ink">
             {ev.event_type}
           </span>
           {ev.status_to ? <StatusChip label={ev.status_to} /> : null}
           {ev.rule_applied ? (
-            <span
-              className="font-mono-code text-[11px] font-semibold px-1.5 py-0.5 rounded-[6px]"
-              style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--primary-text)' }}
-            >
+            <span className="font-mono-code text-[11px] font-semibold px-1.5 py-0.5 rounded-[6px] bg-raised text-ink border border-line">
               {ev.rule_applied}
             </span>
           ) : null}
         </div>
-        <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+        <span className="font-mono-code text-[11px] tabular-nums text-muted">
           {formatIstTimestamp(ev.created_at)}
         </span>
       </div>
 
       {ev.reasoning ? (
-        <div className="text-[13px] leading-5" style={{ color: 'var(--text-muted)' }}>
+        <div className="text-[13px] leading-5 text-muted">
           {trReasoning}
         </div>
       ) : null}
@@ -101,8 +99,7 @@ const TimelineRow: React.FC<{ ev: TimelineEvent }> = ({ ev }) => {
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="self-start inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
-            style={{ color: 'var(--primary-text)' }}
+            className="self-start inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
           >
             {expanded ? (
               <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -112,10 +109,7 @@ const TimelineRow: React.FC<{ ev: TimelineEvent }> = ({ ev }) => {
             <span>AI model metadata</span>
           </button>
           {expanded ? (
-            <div
-              className="rounded-[10px] p-2.5 text-[12px] font-mono-code flex flex-wrap gap-x-4 gap-y-1"
-              style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-            >
+            <div className="rounded-[10px] p-2.5 text-[12px] font-mono-code flex flex-wrap gap-x-4 gap-y-1 bg-raised border border-line text-muted">
               <span>model: {ev.model ?? 'unspecified'}</span>
               <span>confidence: {formatConfidence(ev.confidence)}</span>
               {ev.trace_id ? <span>trace: {ev.trace_id}</span> : null}
@@ -245,7 +239,7 @@ export const CaseDetailPage: React.FC = () => {
 
         <Card>
           <div className="flex flex-col gap-4 max-w-[680px]">
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            <h2 className="text-[15px] font-semibold text-ink">
               {trSelectorTitle}
             </h2>
             <form
@@ -288,31 +282,30 @@ export const CaseDetailPage: React.FC = () => {
             {candidates.slice(0, 12).map((item) => (
               <Card
                 key={item.ticket_id}
-                className="flex flex-col justify-between gap-3 hover:bg-[var(--surface-alt)] transition-colors duration-120"
+                className="flex flex-col justify-between gap-3 hover:bg-raised transition-colors duration-120"
               >
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-code text-[13px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                    <span className="font-mono-code text-[13px] font-semibold text-ink">
                       {item.ticket_id}
                     </span>
                     <PriorityChip score={item.priority_score} band={item.priority_band} />
                   </div>
-                  <div className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-[12px] font-semibold text-muted">
                     {item.category}
                   </div>
-                  <p className="text-[13px] line-clamp-2" style={{ color: 'var(--text)' }}>
+                  <p className="text-[13px] line-clamp-2 text-ink">
                     {item.summary_en}
                   </p>
                   <UnverifiedAiBadge className="self-start" />
                 </div>
-                <div className="flex items-center justify-between pt-2 hairline-t">
-                  <span className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="flex items-center justify-between pt-2 border-t border-line">
+                  <span className="font-mono-code text-[11px] text-muted">
                     {item.rule_applied}
                   </span>
                   <Link
                     to={`/cmd/cases/${encodeURIComponent(item.ticket_id)}`}
-                    className="text-[13px] font-semibold inline-flex items-center gap-1"
-                    style={{ color: 'var(--primary-text)' }}
+                    className="text-[13px] font-semibold inline-flex items-center gap-1 text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                   >
                     <span>Inspect</span>
                     <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -380,7 +373,7 @@ export const CaseDetailPage: React.FC = () => {
           <Card>
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-mono-code text-[15px] font-bold" style={{ color: 'var(--primary-text)' }}>
+                <span className="font-mono-code text-[15px] font-bold text-ink">
                   {c.ticket_id}
                 </span>
                 <StatusChip label={c.status} />
@@ -406,14 +399,13 @@ export const CaseDetailPage: React.FC = () => {
                 ) : null}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted">
                 <span><Tr text="Last action" />:</span>
                 <ActorBadge actor={c.last_actor} />
                 {c.incident_id ? (
                   <Link
                     to={`/cmd/duplicates?incident=${encodeURIComponent(c.incident_id)}`}
-                    className="font-mono-code font-semibold underline"
-                    style={{ color: 'var(--primary-text)' }}
+                    className="font-mono-code font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                   >
                     {c.incident_id}
                   </Link>
@@ -422,14 +414,7 @@ export const CaseDetailPage: React.FC = () => {
             </div>
 
             {c.sensitive ? (
-              <div
-                className="mt-4 rounded-[12px] p-3 flex items-start gap-2.5 text-[13px]"
-                style={{
-                  backgroundColor: 'var(--danger-bg)',
-                  border: '1px solid var(--danger)',
-                  color: 'var(--danger)',
-                }}
-              >
+              <div className="mt-4 rounded-[12px] p-3 flex items-start gap-2.5 text-[13px] bg-block-bg border border-block/35 text-block">
                 <Lock className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>
                   Rule R-01 Active: Sensitive grievances can NEVER be auto-closed by AI_SYSTEM. Only an authorized human officer may resolve or close this case.
@@ -535,20 +520,17 @@ export const CaseDetailPage: React.FC = () => {
               {/* Citizen Issue + Unverified AI Summary */}
               <Card>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                  <h2 className="text-[15px] font-semibold text-ink">
                     {trCitizenIssue}
                   </h2>
-                  <span className="font-mono-code text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="font-mono-code text-[12px] text-muted">
                     Citizen: {c.citizen_pseudonym} · Lang: {c.language.toUpperCase()}
                   </span>
                 </div>
 
                 {c.revealed_identity ? (
-                  <div
-                    className="mb-4 rounded-[12px] p-3 text-[13px] flex flex-col gap-1"
-                    style={{ backgroundColor: 'var(--warning-bg)', border: '1px solid var(--warning)', color: 'var(--text)' }}
-                  >
-                    <div className="font-semibold inline-flex items-center gap-1.5">
+                  <div className="mb-4 rounded-[12px] p-3 text-[13px] flex flex-col gap-1 bg-ask-bg border border-ask/35 text-ink">
+                    <div className="font-semibold inline-flex items-center gap-1.5 text-ask">
                       <Eye className="w-4 h-4" strokeWidth={1.75} />
                       <span>Identity Revealed (Audited)</span>
                     </div>
@@ -556,7 +538,7 @@ export const CaseDetailPage: React.FC = () => {
                       {c.revealed_identity.full_name} · {c.revealed_identity.email} · {c.revealed_identity.mobile_number}
                     </div>
                     {c.revealed_identity.reason ? (
-                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[12px] text-muted">
                         Reason: {c.revealed_identity.reason}
                       </div>
                     ) : null}
@@ -564,43 +546,37 @@ export const CaseDetailPage: React.FC = () => {
                 ) : null}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div
-                    className="rounded-[12px] p-3.5"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
-                    <div className="text-[12px] font-semibold mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                  <div className="rounded-[12px] p-3.5 bg-raised border border-line">
+                    <div className="text-[12px] font-semibold mb-1.5 text-muted">
                       Original submission ({c.language.toUpperCase()})
                     </div>
-                    <p className="text-[14px] leading-6 whitespace-pre-wrap" style={{ color: 'var(--text)' }}>
+                    <p className="text-[14px] leading-6 whitespace-pre-wrap text-ink">
                       {c.description_original || '—'}
                     </p>
                   </div>
 
-                  <div
-                    className="rounded-[12px] p-3.5"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
+                  <div className="rounded-[12px] p-3.5 bg-raised border border-line">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                      <span className="text-[12px] font-semibold whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                      <span className="text-[12px] font-semibold whitespace-nowrap text-muted">
                         <Tr text="English working translation" />
                       </span>
                       <UnverifiedAiBadge />
                     </div>
-                    <p className="text-[14px] leading-6 whitespace-pre-wrap" style={{ color: 'var(--text)' }}>
+                    <p className="text-[14px] leading-6 whitespace-pre-wrap text-ink">
                       {trDescEn || '—'}
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-4 pt-4 hairline-t flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="mt-4 pt-4 border-t border-line flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="flex flex-col gap-1.5 min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                      <span className="text-[13px] font-semibold text-ink">
                         {trAiSummary}
                       </span>
                       <UnverifiedAiBadge />
                     </div>
-                    <p className="text-[14px] leading-6" style={{ color: 'var(--text)' }}>
+                    <p className="text-[14px] leading-6 text-ink">
                       {trSummary}
                     </p>
                   </div>
@@ -614,28 +590,25 @@ export const CaseDetailPage: React.FC = () => {
               <Card>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <h2 className="text-[15px] font-semibold text-ink">
                       {trRagPanel}
                     </h2>
                     <UnverifiedAiBadge />
                   </div>
                   {c.rag_evidence.median_days !== null && c.rag_evidence.median_days !== undefined ? (
-                    <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span className="font-mono-code text-[12px] tabular-nums text-muted">
                       Median resolution: {c.rag_evidence.median_days}d
                     </span>
                   ) : null}
                 </div>
 
-                <div
-                  className="rounded-[10px] p-3 mb-4 flex items-start gap-2 text-[12px]"
-                  style={{ backgroundColor: 'var(--info-bg)', color: 'var(--info)', border: '1px solid var(--border)' }}
-                >
-                  <Info className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+                <div className="rounded-[10px] p-3 mb-4 flex items-start gap-2 text-[12px] bg-raised border border-line text-muted">
+                  <Info className="w-4 h-4 shrink-0 mt-0.5 text-ink" strokeWidth={1.75} aria-hidden="true" />
                   <span>{trRagDisclaimer}</span>
                 </div>
 
                 {c.rag_evidence.precedents.length === 0 ? (
-                  <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[13px] text-muted">
                     No matching historical RAG precedents were attached to this case.
                   </p>
                 ) : (
@@ -643,24 +616,23 @@ export const CaseDetailPage: React.FC = () => {
                     {c.rag_evidence.precedents.map((p) => (
                       <div
                         key={p.case_id}
-                        className="rounded-[12px] p-3.5 flex flex-col gap-1.5"
-                        style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                        className="rounded-[12px] p-3.5 flex flex-col gap-1.5 bg-raised border border-line"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono-code text-[12px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                            <span className="font-mono-code text-[12px] font-semibold text-ink">
                               {p.case_id}
                             </span>
                             <StatusChip label={p.status} />
                           </div>
-                          <div className="flex items-center gap-3 font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          <div className="flex items-center gap-3 font-mono-code text-[12px] tabular-nums text-muted">
                             <span>Sim: {formatConfidence(p.similarity_score)}</span>
                             {p.resolution_days !== null && p.resolution_days !== undefined ? (
                               <span>{p.resolution_days}d</span>
                             ) : null}
                           </div>
                         </div>
-                        <p className="text-[13px] leading-5" style={{ color: 'var(--text)' }}>
+                        <p className="text-[13px] leading-5 text-ink">
                           {p.resolution_text || 'Resolved without text summary'}
                         </p>
                       </div>
@@ -673,8 +645,8 @@ export const CaseDetailPage: React.FC = () => {
               <Card>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2">
-                    <Camera className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-                    <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <Camera className="w-4 h-4 text-ink" strokeWidth={1.75} />
+                    <h2 className="text-[15px] font-semibold text-ink">
                       {trPhotosTitle}
                     </h2>
                   </div>
@@ -683,7 +655,7 @@ export const CaseDetailPage: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    <span className="text-[12px] font-semibold text-muted">
                       Before photo
                     </span>
                     {c.before_photo_url ? (
@@ -691,20 +663,17 @@ export const CaseDetailPage: React.FC = () => {
                         src={c.before_photo_url}
                         alt="Before resolution"
                         loading="lazy"
-                        className="w-full aspect-[4/3] object-cover rounded-[12px] hairline"
+                        className="w-full aspect-[4/3] object-cover rounded-[12px] border border-line"
                       />
                     ) : (
-                      <div
-                        className="w-full aspect-[4/3] rounded-[12px] hairline flex items-center justify-center text-[12px]"
-                        style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                      >
+                      <div className="w-full aspect-[4/3] rounded-[12px] border border-line flex items-center justify-center text-[12px] bg-raised text-muted">
                         No before photo uploaded
                       </div>
                     )}
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    <span className="text-[12px] font-semibold text-muted">
                       After photo
                     </span>
                     {c.after_photo_url ? (
@@ -712,13 +681,10 @@ export const CaseDetailPage: React.FC = () => {
                         src={c.after_photo_url}
                         alt="After resolution"
                         loading="lazy"
-                        className="w-full aspect-[4/3] object-cover rounded-[12px] hairline"
+                        className="w-full aspect-[4/3] object-cover rounded-[12px] border border-line"
                       />
                     ) : (
-                      <div
-                        className="w-full aspect-[4/3] rounded-[12px] hairline flex items-center justify-center text-[12px]"
-                        style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                      >
+                      <div className="w-full aspect-[4/3] rounded-[12px] border border-line flex items-center justify-center text-[12px] bg-raised text-muted">
                         No after photo uploaded yet
                       </div>
                     )}
@@ -726,22 +692,19 @@ export const CaseDetailPage: React.FC = () => {
                 </div>
 
                 {c.ai_photo_check ? (
-                  <div
-                    className="mt-4 rounded-[12px] p-3.5 flex flex-col gap-1.5"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
+                  <div className="mt-4 rounded-[12px] p-3.5 flex flex-col gap-1.5 bg-raised border border-line">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                        <span className="text-[13px] font-semibold text-ink">
                           Appears resolved:
                         </span>
                         <StatusChip label={c.ai_photo_check.appears_resolved.toUpperCase()} />
                       </div>
-                      <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      <span className="font-mono-code text-[12px] tabular-nums text-muted">
                         Conf: {formatConfidence(c.ai_photo_check.confidence)}
                       </span>
                     </div>
-                    <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[13px] text-muted">
                       {c.ai_photo_check.observations}
                     </p>
                   </div>
@@ -754,8 +717,8 @@ export const CaseDetailPage: React.FC = () => {
               <Card>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2">
-                    <Scale className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-                    <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <Scale className="w-4 h-4 text-ink" strokeWidth={1.75} />
+                    <h2 className="text-[15px] font-semibold text-ink">
                       {trPolicyPanel}
                     </h2>
                   </div>
@@ -764,27 +727,24 @@ export const CaseDetailPage: React.FC = () => {
 
                 <div className="flex flex-col gap-3">
                   {/* Category Master Source of Truth Row */}
-                  <div
-                    className="rounded-[12px] p-3 text-[12px] flex flex-col gap-1.5"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
+                  <div className="rounded-[12px] p-3 text-[12px] flex flex-col gap-1.5 bg-raised border border-line">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                      <span className="font-semibold text-ink">
                         Category Master Row
                       </span>
-                      <span className="font-mono-code font-semibold" style={{ color: 'var(--primary-text)' }}>
+                      <span className="font-mono-code font-semibold text-ink">
                         {c.master_row?.category_id ?? c.category_id}
                       </span>
                     </div>
-                    <div style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-muted">
                       {c.category} {c.subcategory ? `· ${c.subcategory}` : ''}
                     </div>
-                    <div style={{ color: 'var(--text-muted)' }}>
-                      Department: <strong style={{ color: 'var(--text)' }}>{c.department}</strong> · SLA:{' '}
+                    <div className="text-muted">
+                      Department: <strong className="text-ink">{c.department}</strong> · SLA:{' '}
                       <span className="font-mono-code tabular-nums">{c.sla_days}d</span>
                     </div>
                     {c.master_row?.default_assignee ? (
-                      <div style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-muted">
                         Default assignee: {c.master_row.default_assignee}
                       </div>
                     ) : null}
@@ -792,23 +752,20 @@ export const CaseDetailPage: React.FC = () => {
 
                   {/* Exact Policy Gate Decision */}
                   {c.policy_decision ? (
-                    <div
-                      className="rounded-[12px] p-3.5 flex flex-col gap-2"
-                      style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                    >
+                    <div className="rounded-[12px] p-3.5 flex flex-col gap-2 bg-raised border border-line">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className="font-mono-code text-[12px] font-semibold px-2 py-0.5 rounded-[6px]"
-                          style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--primary-text)' }}
-                        >
+                        <span className="font-mono-code text-[12px] font-semibold px-2 py-0.5 rounded-[6px] bg-surface text-ink border border-line">
                           {c.policy_decision.rule_applied}
                         </span>
-                        <StatusChip label={c.policy_decision.decision} tone="primary" />
+                        <DecisionBadge
+                          decision={c.policy_decision.decision}
+                          label={c.policy_decision.decision}
+                        />
                       </div>
-                      <p className="text-[13px] leading-5" style={{ color: 'var(--text)' }}>
+                      <p className="text-[13px] leading-5 text-ink">
                         {c.policy_decision.reasoning}
                       </p>
-                      <div className="pt-2 hairline-t flex items-center justify-between text-[12px] font-mono-code tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      <div className="pt-2 border-t border-line flex items-center justify-between text-[12px] font-mono-code tabular-nums text-muted">
                         <span>Final conf: {formatConfidence(c.policy_decision.confidence.final)}</span>
                         <span>{formatPercent(c.policy_decision.confidence.final)}</span>
                       </div>
@@ -816,18 +773,15 @@ export const CaseDetailPage: React.FC = () => {
                   ) : null}
 
                   {/* Rule 02 Holistic Priority Breakdown */}
-                  <div
-                    className="rounded-[12px] p-3 text-[12px]"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
-                    <div className="flex items-center justify-between font-semibold mb-1" style={{ color: 'var(--text)' }}>
+                  <div className="rounded-[12px] p-3 text-[12px] bg-raised border border-line">
+                    <div className="flex items-center justify-between font-semibold mb-1 text-ink">
                       <span>Holistic Priority Breakdown (Rule 02)</span>
                       <span className="font-mono-code tabular-nums">{c.priority_score}/100</span>
                     </div>
-                    <div style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-muted">
                       40% Severity ({c.priority_factors.severity ?? '—'}) · 35% Urgency ({c.priority_factors.urgency ?? '—'}) · 25% Affected Pop. ({c.priority_factors.affected_population ?? '—'})
                     </div>
-                    <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="mt-1 text-[11px] text-muted">
                       Duplicate report count is strictly excluded from priority scoring.
                     </div>
                   </div>
@@ -838,22 +792,22 @@ export const CaseDetailPage: React.FC = () => {
               <Card>
                 <div className="flex items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-                    <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <ShieldCheck className="w-4 h-4 text-allow" strokeWidth={1.75} />
+                    <h2 className="text-[15px] font-semibold text-ink">
                       {trTimelineTitle}
                     </h2>
                   </div>
-                  <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  <span className="font-mono-code text-[12px] tabular-nums text-muted">
                     {c.timeline.length} events
                   </span>
                 </div>
 
                 {c.timeline.length === 0 ? (
-                  <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[13px] text-muted">
                     No timeline events recorded yet.
                   </p>
                 ) : (
-                  <ul className="flex flex-col divide-y divide-[var(--border)]">
+                  <ul className="flex flex-col divide-y divide-line">
                     {c.timeline.map((ev) => (
                       <TimelineRow key={ev.event_id} ev={ev} />
                     ))}
@@ -930,10 +884,7 @@ export const CaseDetailPage: React.FC = () => {
               ) : null}
 
               {actionModal === 'reveal-identity' ? (
-                <div
-                  className="rounded-[10px] p-3 text-[12px]"
-                  style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning)', border: '1px solid var(--warning)' }}
-                >
+                <div className="rounded-[10px] p-3 text-[12px] bg-ask-bg text-ask border border-ask/35">
                   This privileged reveal is permanently logged to the immutable audit ledger with your officer ID and justification.
                 </div>
               ) : null}

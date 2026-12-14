@@ -153,12 +153,11 @@ export const AuditTracesPage: React.FC = () => {
                   type="button"
                   onClick={() => setActorFilter(actor)}
                   aria-pressed={active}
-                  style={{
-                    backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface-alt)',
-                    color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                    border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                  }}
-                  className="h-8 px-3 rounded-[8px] text-[12px] font-semibold cursor-pointer"
+                  className={`h-8 px-3 rounded-[8px] text-[12px] font-semibold cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    active
+                      ? 'bg-accent text-on-accent border-accent'
+                      : 'bg-raised text-muted border-line hover:text-ink'
+                  }`}
                 >
                   {actor === 'ALL' ? <Tr text="All" /> : actor}
                 </button>
@@ -192,14 +191,14 @@ export const AuditTracesPage: React.FC = () => {
 
       {/* Immutable Audit Log Table */}
       <Card padding="none" className="overflow-hidden">
-        <div className="px-4 py-3 hairline-b flex flex-wrap items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            <ShieldCheck className="w-4 h-4 text-allow" strokeWidth={1.75} />
+            <h2 className="text-[15px] font-semibold text-ink">
               {trAuditTitle}
             </h2>
           </div>
-          <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+          <span className="font-mono-code text-[12px] tabular-nums text-muted">
             {logs.length} entries · Append-only SHA-256 chain
           </span>
         </div>
@@ -219,11 +218,8 @@ export const AuditTracesPage: React.FC = () => {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
-              <thead>
-                <tr
-                  style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                  className="h-11 hairline-b text-[12px] font-semibold"
-                >
+              <thead className="sticky top-0 z-10 bg-raised">
+                <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                   <th className="px-3 whitespace-nowrap"><Tr text="Actor & Model" /></th>
                   <th className="px-3 whitespace-nowrap"><Tr text="Confidence" /></th>
                   <th className="px-3 whitespace-nowrap"><Tr text="Action & Rule" /></th>
@@ -232,9 +228,9 @@ export const AuditTracesPage: React.FC = () => {
                   <th className="px-3 whitespace-nowrap"><Tr text="Timestamp (IST)" /></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border)]">
+              <tbody className="divide-y divide-line">
                 {logs.map((entry) => (
-                  <tr key={entry.audit_id} className="hover:bg-[var(--surface-alt)]">
+                  <tr key={entry.audit_id} className="hover:bg-raised transition-colors">
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <div className="flex flex-col gap-1 items-start">
                         <ActorBadge
@@ -244,43 +240,40 @@ export const AuditTracesPage: React.FC = () => {
                           confidence={entry.confidence ?? undefined}
                         />
                         {entry.model ? (
-                          <span className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="font-mono-code text-[11px] text-muted">
                             {entry.model}
                           </span>
                         ) : null}
                       </div>
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[12px] font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                    <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[12px] font-semibold tabular-nums text-ink">
                       {entry.confidence !== null && entry.confidence !== undefined
                         ? formatConfidence(entry.confidence)
                         : '—'}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="font-mono-code text-[12px] font-semibold" style={{ color: 'var(--text)' }}>
+                      <div className="font-mono-code text-[12px] font-semibold text-ink">
                         {entry.action}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
                         {entry.agent ? (
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="text-[11px] text-muted">
                             agent:{entry.agent}
                           </span>
                         ) : null}
                         {entry.rule_applied ? (
-                          <span
-                            className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px]"
-                            style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--primary-text)' }}
-                          >
+                          <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] bg-raised text-ink border border-line">
                             {entry.rule_applied}
                           </span>
                         ) : null}
                       </div>
                     </td>
                     <td className="px-4 py-3 max-w-[360px]">
-                      <p className="text-[13px] leading-5" style={{ color: 'var(--text)' }}>
+                      <p className="text-[13px] leading-5 text-ink">
                         {entry.reasoning}
                       </p>
                       {entry.entry_hash ? (
-                        <span className="font-mono-code text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="font-mono-code text-[10px] text-muted">
                           hash: {entry.entry_hash.slice(0, 14)}...
                         </span>
                       ) : null}
@@ -290,24 +283,23 @@ export const AuditTracesPage: React.FC = () => {
                         {entry.ticket_id ? (
                           <Link
                             to={`/cmd/cases/${encodeURIComponent(entry.ticket_id)}`}
-                            className="font-mono-code text-[12px] font-semibold underline"
-                            style={{ color: 'var(--primary-text)' }}
+                            className="font-mono-code text-[12px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                           >
                             {entry.ticket_id}
                           </Link>
                         ) : (
-                          <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="text-[12px] text-muted">
                             —
                           </span>
                         )}
                         {entry.trace_id ? (
-                          <span className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="font-mono-code text-[11px] text-muted">
                             trace: {entry.trace_id.slice(0, 12)}...
                           </span>
                         ) : null}
                       </div>
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[11px] tabular-nums text-muted">
                       {formatIstTimestamp(entry.timestamp)}
                     </td>
                   </tr>
@@ -322,12 +314,12 @@ export const AuditTracesPage: React.FC = () => {
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-2">
-            <GitBranch className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            <GitBranch className="w-4 h-4 text-ink" strokeWidth={1.75} />
+            <h2 className="text-[15px] font-semibold text-ink">
               {trTracesTitle}
             </h2>
           </div>
-          <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+          <span className="text-[12px] text-muted">
             PII-redacted public traces + built-in fallback span tree
           </span>
         </div>
@@ -335,7 +327,7 @@ export const AuditTracesPage: React.FC = () => {
         {tracesQuery.isLoading ? (
           <SkeletonCard lines={3} />
         ) : traces.length === 0 ? (
-          <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+          <p className="text-[13px] text-muted">
             No Langfuse trace records available yet.
           </p>
         ) : (
@@ -343,16 +335,15 @@ export const AuditTracesPage: React.FC = () => {
             {traces.map((tr) => (
               <div
                 key={tr.trace_id}
-                className="rounded-[12px] p-4 flex flex-col justify-between gap-3"
-                style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                className="rounded-[12px] p-4 flex flex-col justify-between gap-3 bg-raised border border-line"
               >
                 <div className="flex flex-col gap-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono-code text-[13px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                    <span className="font-mono-code text-[13px] font-semibold text-ink">
                       {tr.ticket_id ?? tr.trace_id}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      {tr.scenario ? <StatusChip label={tr.scenario} tone="primary" /> : null}
+                      {tr.scenario ? <StatusChip label={tr.scenario} tone="neutral" /> : null}
                       {tr.restricted ? (
                         <StatusChip
                           label="Redacted"
@@ -362,17 +353,17 @@ export const AuditTracesPage: React.FC = () => {
                       ) : null}
                     </div>
                   </div>
-                  <div className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="font-mono-code text-[11px] text-muted">
                     trace_id: {tr.trace_id}
                   </div>
                   {tr.last_action ? (
-                    <div className="text-[12px]" style={{ color: 'var(--text)' }}>
+                    <div className="text-[12px] text-ink">
                       Last step: {tr.last_action}
                     </div>
                   ) : null}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-2 hairline-t">
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
                   {tr.langfuse_url ? (
                     <a
                       href={tr.langfuse_url}
@@ -413,7 +404,7 @@ export const AuditTracesPage: React.FC = () => {
         {inspectTrace ? (
           <div className="flex flex-col gap-3">
             {fallbackSpansForModal.length === 0 ? (
-              <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[13px] text-muted">
                 No span entries recorded for this trace ID yet.
               </p>
             ) : (
@@ -421,12 +412,11 @@ export const AuditTracesPage: React.FC = () => {
                 {fallbackSpansForModal.map((sp, idx) => (
                   <li
                     key={sp.span_id ?? idx}
-                    className="rounded-[12px] p-3 flex flex-col gap-1.5"
-                    style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                    className="rounded-[12px] p-3 flex flex-col gap-1.5 bg-raised border border-line"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono-code text-[12px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+                        <span className="font-mono-code text-[12px] font-semibold text-ink">
                           {sp.name}
                         </span>
                         {sp.actor ? (
@@ -437,15 +427,15 @@ export const AuditTracesPage: React.FC = () => {
                           />
                         ) : null}
                         {sp.rule_applied ? (
-                          <StatusChip label={sp.rule_applied} tone="primary" />
+                          <StatusChip label={sp.rule_applied} tone="neutral" />
                         ) : null}
                       </div>
-                      <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      <span className="font-mono-code text-[11px] tabular-nums text-muted">
                         {formatIstTimestamp(sp.timestamp)}
                       </span>
                     </div>
                     {sp.reasoning ? (
-                      <p className="text-[12px] leading-5" style={{ color: 'var(--text)' }}>
+                      <p className="text-[12px] leading-5 text-ink">
                         {sp.reasoning}
                       </p>
                     ) : null}

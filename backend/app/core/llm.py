@@ -63,6 +63,8 @@ _gemini_client: Any = None
 _client_cache: dict[str, "LLMClient"] = {}
 _usage_lock = threading.Lock()
 _agent_key_usage: dict[str, dict[str, Any]] = {}
+_unavailable_models: set[str] = set()
+_disabled_keys: set[str] = set()
 
 
 def _ensure_openinference() -> None:
@@ -111,7 +113,7 @@ def _get_groq_sdk(api_key: str) -> Any:
         if api_key not in _groq_clients:
             from groq import Groq
 
-            _groq_clients[api_key] = Groq(api_key=api_key, timeout=20.0)
+            _groq_clients[api_key] = Groq(api_key=api_key, timeout=10.0)
         return _groq_clients[api_key]
 
 
@@ -167,7 +169,9 @@ class LLMClient:
             if val and val not in seen_keys:
                 chain.append((env_name, val))
                 seen_keys.add(val)
-        return chain
+        with _pool_lock:
+            disabled = set(_disabled_keys)
+        return [(slot, key) for slot, key in chain if key not in disabled]
 
     def openrouter_key_chain(self) -> list[tuple[str, str]]:
         """Ordered deduplicated [(env_slot_name, api_key)] for OpenRouter backups."""
@@ -181,7 +185,9 @@ class LLMClient:
             if val and val not in seen:
                 chain.append((env_name, val))
                 seen.add(val)
-        return chain
+        with _pool_lock:
+            disabled = set(_disabled_keys)
+        return [(slot, key) for slot, key in chain if key not in disabled]
 
     def _get_gemini(self) -> Any | None:
         global _gemini_client
@@ -240,6 +246,7 @@ class LLMClient:
             "gemini_configured": bool(self.settings.gemini_api_key),
             "groq_llm_model": self.settings.groq_llm_model,
             "groq_fallback_llm_model": self.settings.groq_fallback_llm_model,
+            "groq_fast_llm_model": self.settings.groq_fast_llm_model,
             "groq_stt_model": self.settings.groq_stt_model,
             "faster_whisper_model": self.settings.faster_whisper_model,
             "openrouter_model": self.settings.openrouter_model,
@@ -258,21 +265,26 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         temperature: float,
+        max_tokens: int = 1200,
+        fast_mode: bool = False,
     ) -> dict[str, Any]:
         client = _get_groq_sdk(api_key)
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        # Reasoning models (e.g. openai/gpt-oss-120b) need headroom so reasoning doesn't truncate JSON output.
+        # Reasoning models (e.g. openai/gpt-oss-120b) need headroom so reasoning doesn't truncate JSON output,
+        # while fast chat queries cap reasoning effort to low for sub-second responses.
         for use_rf in (True, False):
             try:
                 kwargs: dict[str, Any] = {
                     "model": model_name,
                     "temperature": temperature,
-                    "max_tokens": 1536,
+                    "max_tokens": max_tokens,
                     "messages": messages,
                 }
+                if fast_mode and "gpt-oss" in model_name.lower():
+                    kwargs["reasoning_effort"] = "low"
                 if use_rf:
                     kwargs["response_format"] = {"type": "json_object"}
                 resp = client.chat.completions.create(**kwargs)
@@ -280,8 +292,8 @@ class LLMClient:
                 return extract_json_object(content)
             except Exception as exc:
                 err_txt = str(exc)
-                if use_rf and ("400" in err_txt or "Failed to validate JSON" in err_txt or "response_format" in err_txt):
-                    logger.debug("Retrying %s (%s) without strict response_format.", model_name, slot_name)
+                if use_rf and ("400" in err_txt or "Failed to validate JSON" in err_txt or "response_format" in err_txt or "reasoning_effort" in err_txt):
+                    logger.debug("Retrying %s (%s) without strict response_format/reasoning_effort.", model_name, slot_name)
                     continue
                 raise
         raise ValueError(f"Groq JSON call exhausted for {slot_name}/{model_name}")
@@ -294,6 +306,9 @@ class LLMClient:
         *,
         agent: str | None = None,
         temperature: float = 0.2,
+        max_tokens: int | None = None,
+        fast_mode: bool = False,
+        prefer_structured: bool = False,
         fallback_fn: Callable[[], dict[str, Any]] | None = None,
         fallback_model_name: str = "deterministic-nlp-fallback",
     ) -> tuple[dict[str, Any], str]:
@@ -304,9 +319,31 @@ class LLMClient:
         for provider in self.provider_order():
             if provider == "groq":
                 key_chain = self.groq_key_chain(eff_agent)
-                models = [self.settings.groq_llm_model]
-                if self.settings.groq_fallback_llm_model and self.settings.groq_fallback_llm_model not in models:
-                    models.append(self.settings.groq_fallback_llm_model)
+                raw_candidates: list[str | None]
+                if fast_mode and not prefer_structured:
+                    raw_candidates = [
+                        self.settings.groq_fast_llm_model,
+                        self.settings.groq_fallback_llm_model,
+                        self.settings.groq_llm_model,
+                    ]
+                elif fast_mode and prefer_structured:
+                    raw_candidates = [
+                        self.settings.groq_fallback_llm_model,
+                        self.settings.groq_fast_llm_model,
+                        self.settings.groq_llm_model,
+                    ]
+                else:
+                    raw_candidates = [
+                        self.settings.groq_llm_model,
+                        self.settings.groq_fallback_llm_model,
+                        self.settings.groq_fast_llm_model,
+                    ]
+                with _pool_lock:
+                    unavailable = set(_unavailable_models)
+                models = [
+                    m for m in dict.fromkeys(m for m in raw_candidates if m)
+                    if f"groq:{m}" not in unavailable
+                ]
 
                 for key_idx, (slot_name, api_key) in enumerate(key_chain):
                     for model_idx, model_name in enumerate(models):
@@ -318,6 +355,8 @@ class LLMClient:
                                 system_prompt=system_prompt,
                                 user_prompt=safe_user,
                                 temperature=temperature,
+                                max_tokens=max_tokens or (400 if fast_mode else 1200),
+                                fast_mode=fast_mode,
                             )
                             _record_usage(
                                 eff_agent,
@@ -336,9 +375,14 @@ class LLMClient:
                                 model_name,
                                 exc,
                             )
-                            # Only retry secondary model on the same key if model-level 400/404;
-                            # on rate-limit/auth/timeout immediately rotate to next Groq key.
-                            if "429" in err_l or "rate" in err_l or "401" in err_l or "timeout" in err_l:
+                            if "model_not_found" in err_l or "does not exist" in err_l:
+                                with _pool_lock:
+                                    _unavailable_models.add(f"groq:{model_name}")
+                            if "401" in err_l or "invalid_api_key" in err_l or "expired" in err_l:
+                                with _pool_lock:
+                                    _disabled_keys.add(api_key)
+                                break
+                            if "429" in err_l or "rate" in err_l or "timeout" in err_l:
                                 break
 
             elif provider == "openrouter":
@@ -421,16 +465,16 @@ class LLMClient:
         filename: str = "voice.webm",
         content_type: str = "audio/webm",
         language_hint: str | None = None,
-        fallback_transcript: str | None = None,
     ) -> dict[str, Any]:
-        """Transcribe voice complaint using Groq Whisper (primary+backup keys) -> Gemini -> client live STT -> Faster-Whisper."""
-        if not audio_bytes and not fallback_transcript:
+        """Transcribe uploaded audio using configured server-side speech providers."""
+        if not audio_bytes:
             raise ValueError("Empty audio payload.")
 
-        # 0. Plain UTF-8 text bytes sent directly by unit tests (non-binary)
+        # Unit tests may pass a UTF-8 fixture in place of a containerized audio file.
+        # This path is explicitly disabled outside APP_ENV=test.
         is_plain_text_fixture = False
         utf8_candidate = ""
-        if audio_bytes:
+        if self.settings.app_env == "test" and audio_bytes:
             try:
                 decoded = audio_bytes.decode("utf-8").strip()
                 if decoded and all(ch.isprintable() or ch.isspace() for ch in decoded) and not decoded.startswith(("RIFF", "OggS", "fLaC", "\x1aE\xdf\xa3", "ID3")):
@@ -535,17 +579,7 @@ class LLMClient:
             except Exception as exc:
                 logger.warning("Gemini STT failed (%s); trying client/local fallback.", exc)
 
-        # 3. Verified live client SpeechRecognizer transcript (if captured live on mobile)
-        if fallback_transcript and fallback_transcript.strip():
-            return {
-                "transcript": fallback_transcript.strip(),
-                "language": hint_clean if hint_clean in {"en", "mr", "hi"} else "en",
-                "model": "device-live-speech",
-                "provider": "client_live_stt",
-                "fallback": False,
-            }
-
-        # 4. Local offline/on-server Faster-Whisper multilingual STT (EN / HI / MR)
+        # Local offline/on-server Faster-Whisper multilingual STT (EN / HI / MR)
         if audio_bytes and not is_plain_text_fixture:
             from app.core.whisper_stt import transcribe_audio_locally
 
@@ -733,3 +767,5 @@ def reset_llm_client_for_tests() -> None:
     _openrouter_clients.clear()
     _gemini_client = None
     _agent_key_usage.clear()
+    _unavailable_models.clear()
+    _disabled_keys.clear()

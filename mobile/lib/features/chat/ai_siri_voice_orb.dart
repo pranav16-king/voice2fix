@@ -104,7 +104,8 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
     return List<double>.generate(targetCount, (i) {
       final raw = src[i % src.length].clamp(0.05, 1.0);
       // Center-weighted symmetry envelope similar to voice assistant waveforms
-      final normDist = ((i - (targetCount - 1) / 2.0) / (targetCount / 2.0)).abs();
+      final normDist =
+          ((i - (targetCount - 1) / 2.0) / (targetCount / 2.0)).abs();
       final envelope = 1.0 - normDist * 0.42;
       return (raw * envelope).clamp(0.08, 1.0);
     }, growable: false);
@@ -125,35 +126,33 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
     if (widget.isProcessing) {
       accentColor = colors.warning;
       secondaryGlowColor = colors.secondary;
-      coreGradient = isDark
-          ? const [Color(0xFFFBBF24), Color(0xFFD97706), Color(0xFFB45309)]
-          : const [Color(0xFFFCD34D), Color(0xFFF59E0B), Color(0xFFD97706)];
+      coreGradient = [colors.warning, colors.secondary, colors.warning];
       statusText = widget.strings.processingStatusLabel;
       orbIcon = LucideIcons.loader;
     } else if (widget.isSpeaking) {
       accentColor = colors.success;
-      secondaryGlowColor = const Color(0xFF0EA5E9);
-      coreGradient = isDark
-          ? const [Color(0xFF34D399), Color(0xFF10B981), Color(0xFF047857)]
-          : const [Color(0xFF34D399), Color(0xFF16A34A), Color(0xFF15803D)];
+      secondaryGlowColor = colors.success;
+      coreGradient = [colors.success, colors.success, colors.success];
       statusText = widget.strings.speakingStatusLabel;
       orbIcon = LucideIcons.volume2;
     } else if (widget.isListening) {
       accentColor = colors.primary;
-      secondaryGlowColor = const Color(0xFF36D6FF);
-      coreGradient = const [
-        Color(0xFF36D6FF),
-        Color(0xFF087BFF),
-        Color(0xFF1769E8),
+      secondaryGlowColor = colors.primaryBright;
+      coreGradient = [
+        colors.primaryBright,
+        colors.primaryStrong,
+        colors.primaryDark
       ];
       statusText = widget.strings.listeningStatusLabel;
       orbIcon = LucideIcons.mic;
     } else {
       accentColor = colors.primary;
-      secondaryGlowColor = const Color(0xFF36D6FF);
-      coreGradient = isDark
-          ? const [Color(0xFF5B8DF8), Color(0xFF3B6EF0), Color(0xFF1D4ED8)]
-          : const [Color(0xFF38BDF8), Color(0xFF2166E8), Color(0xFF1755C8)];
+      secondaryGlowColor = colors.primaryBright;
+      coreGradient = [
+        colors.primaryBright,
+        colors.primaryStrong,
+        colors.primaryDark
+      ];
       statusText = widget.strings.tapToSpeakLabel;
       orbIcon = LucideIcons.mic;
     }
@@ -192,7 +191,8 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
                       center: const Alignment(0, -0.62),
                       radius: 0.95,
                       colors: [
-                        secondaryGlowColor.withValues(alpha: isDark ? 0.12 : 0.08),
+                        secondaryGlowColor.withValues(
+                            alpha: isDark ? 0.12 : 0.08),
                         Colors.transparent,
                       ],
                     ),
@@ -216,10 +216,11 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
                     animation: _controller,
                     builder: (context, _) {
                       final t = disableAnim ? 0.0 : _controller.value;
-                      final breathScale = (widget.isListening || widget.isSpeaking) &&
-                              !disableAnim
-                          ? 1.0 + 0.035 * math.sin(t * math.pi * 2)
-                          : 1.0;
+                      final breathScale =
+                          (widget.isListening || widget.isSpeaking) &&
+                                  !disableAnim
+                              ? 1.0 + 0.035 * math.sin(t * math.pi * 2)
+                              : 1.0;
 
                       return Stack(
                         alignment: Alignment.center,
@@ -289,15 +290,10 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
                                     gradient: LinearGradient(
                                       begin: Alignment.topCenter,
                                       end: Alignment.bottomCenter,
-                                      colors: isDark
-                                          ? const [
-                                              Color(0xFF23375C),
-                                              Color(0xFF14213A),
-                                            ]
-                                          : const [
-                                              Color(0xFFFFFFFF),
-                                              Color(0xFFE7F0FF),
-                                            ],
+                                      colors: [
+                                        colors.surface,
+                                        colors.surfaceAlt
+                                      ],
                                     ),
                                     border: Border.all(
                                       color: _isActive
@@ -305,8 +301,9 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
                                               alpha: 0.72,
                                             )
                                           : (isDark
-                                              ? accentColor.withValues(alpha: 0.35)
-                                              : const Color(0xFFE4EEFF)),
+                                              ? accentColor.withValues(
+                                                  alpha: 0.35)
+                                              : colors.border),
                                       width: 1.5,
                                     ),
                                     boxShadow: [
@@ -403,8 +400,7 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
                           ? math.max(5.0, ratio * maxBarH)
                           : 5.0;
                       final centerProx = 1.0 -
-                          ((i - (bars.length - 1) / 2.0) /
-                                  (bars.length / 2.0))
+                          ((i - (bars.length - 1) / 2.0) / (bars.length / 2.0))
                               .abs();
                       final barColor = _isActive
                           ? Color.lerp(
@@ -477,7 +473,9 @@ class _AiSiriVoiceOrbState extends State<AiSiriVoiceOrb>
                       Text(
                         _formatTime(widget.recordingSeconds),
                         style: context.appText.bodySmall?.copyWith(
-                          color: _isActive ? colors.textPrimary : colors.textSecondary,
+                          color: _isActive
+                              ? colors.textPrimary
+                              : colors.textSecondary,
                           fontWeight: FontWeight.w700,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),

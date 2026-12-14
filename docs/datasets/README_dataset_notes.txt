@@ -38,3 +38,12 @@ SCHEMA / POLICY NOTES
 RECOMMENDED POLICY SAFETY
 Sensitive or identity-hiding cases should always be routed to human review and never
 auto-closed. Treat retrieved historical cases as supporting evidence, not as the final decision.
+
+LOCAL EVALUATION IMPORT
+- From backend/, run `python -m seed.run --reference-data-only` to load these documented
+  synthetic departments, categories, and history rows into the local development database
+  and Qdrant collection. This mode creates no demo accounts, policy defaults, webhooks,
+  or cloud MongoDB mirror.
+- This command is blocked in APP_ENV=production. The app must display synthetic source
+  provenance while this dataset is active. Replace it only with an approved dataset whose
+  provenance is reviewed and verified.

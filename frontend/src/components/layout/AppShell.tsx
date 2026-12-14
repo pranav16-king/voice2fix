@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  AlertTriangle,
   Building2,
+  Check,
   ChevronDown,
   ClipboardCheck,
   Database,
@@ -15,17 +17,14 @@ import {
   Mail,
   MapPin,
   Menu,
-  Monitor,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Send,
   SlidersHorizontal,
-  Sun,
   X,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/auth';
-import { useTheme, type ThemeModePreference, type ThemeName } from '../../theme/ThemeProvider';
+import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { AccountSecurityModal } from '../../pages/auth/AccountSecurityModal';
 import { StatusChip } from '../ui/Primitives';
@@ -85,27 +84,18 @@ const SidebarLinkItem: React.FC<{
       end={item.to === '/dept'}
       onClick={onNavigate}
       title={collapsed ? translated : undefined}
-      className="group relative flex items-center h-11 px-3 rounded-[12px] text-[14px] font-semibold transition-colors duration-120"
-      style={({ isActive }) => ({
-        backgroundColor: isActive ? 'var(--primary-soft)' : 'transparent',
-        color: isActive ? 'var(--primary-text)' : 'var(--text-muted)',
-      })}
+      className={({ isActive }) =>
+        `group relative flex items-center h-9 px-3 rounded-[8px] text-[13px] font-semibold transition-colors duration-120 ${
+          isActive
+            ? 'bg-accent text-on-accent'
+            : 'text-muted hover:bg-raised hover:text-ink'
+        }`
+      }
     >
-      {({ isActive }) => (
-        <>
-          {isActive ? (
-            <span
-              aria-hidden="true"
-              className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full"
-              style={{ backgroundColor: 'var(--primary)' }}
-            />
-          ) : null}
-          <span className="w-5 h-5 inline-flex items-center justify-center shrink-0">
-            <Icon className="w-5 h-5" strokeWidth={1.75} />
-          </span>
-          {!collapsed ? <span className="ml-3 truncate">{translated}</span> : null}
-        </>
-      )}
+      <span className="w-5 h-5 inline-flex items-center justify-center shrink-0">
+        <Icon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+      </span>
+      {!collapsed ? <span className="ml-2.5 truncate">{translated}</span> : null}
     </NavLink>
   );
 };
@@ -114,7 +104,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout, sseState, connectSse, disconnectSse } = useAuthStore();
-  const { theme, setTheme, mode, setMode, themes } = useTheme();
+  const { theme, setTheme, themes, largeMode, setLargeMode } = useTheme();
   const { lang, setLang, isTranslating } = useTranslator();
 
   const [collapsed, setCollapsed] = useState<boolean>(() =>
@@ -129,20 +119,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const trSignOut = useTr('Sign out');
   const trSecurity = useTr('Account security');
   const trTheme = useTr('Theme');
-  const trAppearance = useTr('Appearance');
-  const trLight = useTr('Light');
-  const trDark = useTr('Dark');
-  const trSystem = useTr('System');
+  const trLargeMode = useTr('Large mode (16px)');
   const trLive = useTr('Live');
-  const trConnecting = useTr('Connecting');
-  const trOffline = useTr('Offline');
+  const trConnecting = useTr('Reconnecting');
+  const trOffline = useTr('Offline · Stale');
 
   const navItems = useMemo(
     () => (user?.role === 'department' ? DEPARTMENT_NAV : COMMAND_CENTRE_NAV),
     [user?.role],
   );
 
-  // Auto-collapse sidebar below 1280px per voice2fix-web-design §5.2
   useEffect(() => {
     const mql = window.matchMedia('(max-width: 1279px)');
     const sync = (matches: boolean) => setCollapsed(matches);
@@ -170,8 +156,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         setThemeMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThemeMenuOpen(false);
+    };
     window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [themeMenuOpen]);
 
   const handleLogout = () => {
@@ -181,62 +174,51 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const sseMeta =
     sseState === 'connected'
-      ? { color: 'var(--success)', label: trLive }
+      ? { dotClass: 'bg-allow', pillClass: 'bg-allow-bg text-allow border-allow/25', label: trLive }
       : sseState === 'connecting'
-        ? { color: 'var(--warning)', label: trConnecting }
-        : { color: 'var(--text-disabled)', label: trOffline };
+        ? { dotClass: 'bg-ask', pillClass: 'bg-ask-bg text-ask border-ask/25', label: trConnecting }
+        : { dotClass: 'bg-block', pillClass: 'bg-block-bg text-block border-block/25', label: trOffline };
 
   const activeThemeObj = themes.find((t) => t.id === theme) ?? themes[0];
 
   return (
-    <div className="min-h-[100dvh] flex flex-col" style={{ backgroundColor: 'var(--bg)' }}>
-      {/* 64px Sticky Top Bar (§5.2) */}
-      <header
-        className="sticky top-0 z-30 h-16 px-4 lg:px-6 flex items-center justify-between gap-3 hairline-b"
-        style={{ backgroundColor: 'var(--surface)' }}
-      >
+    <div className="min-h-[100dvh] flex flex-col bg-bg text-ink">
+      {/* 56px Sticky Top Bar (agentgauntlet-design §5) */}
+      <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 flex items-center justify-between gap-3 bg-surface hairline-b">
         <div className="flex items-center gap-2.5 min-w-0">
-          {/* Mobile menu toggle */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label={mobileMenuOpen ? 'Close navigation' : 'Open navigation'}
-            className="md:hidden w-10 h-10 rounded-[12px] inline-flex items-center justify-center transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
-            style={{ color: 'var(--text)' }}
+            className="md:hidden w-9 h-9 rounded-[8px] inline-flex items-center justify-center transition-colors duration-120 hover:bg-raised text-ink cursor-pointer"
           >
             {mobileMenuOpen ? (
-              <X className="w-5 h-5" strokeWidth={1.75} />
+              <X className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <Menu className="w-5 h-5" strokeWidth={1.75} />
+              <Menu className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             )}
           </button>
 
-          {/* Desktop sidebar collapse toggle */}
           <button
             type="button"
             onClick={() => setCollapsed((v) => !v)}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="hidden md:inline-flex w-10 h-10 rounded-[12px] items-center justify-center transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
+            className="hidden md:inline-flex w-9 h-9 rounded-[8px] items-center justify-center transition-colors duration-120 hover:bg-raised text-muted cursor-pointer"
           >
             {collapsed ? (
-              <PanelLeftOpen className="w-5 h-5" strokeWidth={1.75} />
+              <PanelLeftOpen className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <PanelLeftClose className="w-5 h-5" strokeWidth={1.75} />
+              <PanelLeftClose className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             )}
           </button>
 
-          {/* 32px Logo + Wordmark */}
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/logo.png"
+              src="/logo.svg"
               alt="Voice2Fix logo"
-              className="w-8 h-8 rounded-[8px] object-contain shrink-0"
+              className="w-7 h-7 rounded-[6px] object-contain shrink-0"
             />
-            <span
-              className="hidden sm:block text-[16px] font-semibold leading-5 truncate"
-              style={{ color: 'var(--text)' }}
-            >
+            <span className="hidden sm:block text-[15px] font-semibold leading-5 truncate text-ink">
               {trBrand}
             </span>
           </div>
@@ -245,20 +227,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <div className="hidden sm:flex items-center gap-2 ml-2">
               <StatusChip
                 label={formatRoleLabel(user.role, user.department_id)}
-                tone="primary"
+                tone="neutral"
               />
               <span
-                className="hidden xl:inline-flex items-center gap-1.5 text-[12px] font-medium px-2 h-6 rounded-[6px]"
-                style={{
-                  backgroundColor: 'var(--surface-alt)',
-                  color: 'var(--text-muted)',
-                }}
+                className={`hidden xl:inline-flex items-center gap-1.5 text-[12px] font-semibold px-2 h-6 rounded-[6px] border ${sseMeta.pillClass}`}
                 title={`Event stream: ${sseMeta.label}`}
               >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: sseMeta.color }}
-                />
+                <span className={`w-2 h-2 rounded-full shrink-0 ${sseMeta.dotClass}`} />
                 <span>{sseMeta.label}</span>
               </span>
             </div>
@@ -269,11 +244,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <div className="flex items-center gap-2 shrink-0">
           {/* Language Switcher EN | मराठी | हिंदी */}
           <div
-            className="inline-flex items-center p-0.5 rounded-[10px] h-9"
-            style={{
-              backgroundColor: 'var(--surface-alt)',
-              border: '1px solid var(--border)',
-            }}
+            className="inline-flex items-center p-0.5 rounded-[8px] h-9 bg-raised border border-line"
             role="group"
             aria-label="Language switcher"
           >
@@ -285,167 +256,128 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   type="button"
                   onClick={() => setLang(opt.code)}
                   aria-pressed={active}
-                  style={{
-                    backgroundColor: active ? 'var(--surface)' : 'transparent',
-                    color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                  }}
-                  className="px-2 md:px-2.5 h-7 rounded-[8px] text-[12px] font-semibold transition-colors duration-120 cursor-pointer"
+                  className={`px-2 md:px-2.5 h-7 rounded-[6px] text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                    active ? 'bg-accent text-on-accent' : 'bg-transparent text-muted hover:text-ink'
+                  }`}
                 >
                   {opt.label}
                 </button>
               );
             })}
             {isTranslating ? (
-              <span
-                className="sr-only"
-                aria-live="polite"
-              >
+              <span className="sr-only" aria-live="polite">
                 Translating interface text
               </span>
             ) : null}
           </div>
 
-          {/* Theme Palette + Mode Selector */}
+          {/* 4-Theme Swatch Switcher + Large Mode (agentgauntlet-design §3) */}
           <div className="relative" ref={themeMenuRef}>
             <button
               type="button"
               onClick={() => setThemeMenuOpen((v) => !v)}
               aria-expanded={themeMenuOpen}
               aria-label="Select colour theme"
-              style={{
-                backgroundColor: 'var(--surface)',
-                border: '1px solid var(--border)',
-                color: 'var(--text)',
-              }}
-              className="h-9 px-2.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
+              className="h-9 px-2.5 rounded-[8px] inline-flex items-center gap-2 text-[13px] font-semibold bg-surface border border-line text-ink transition-colors duration-120 hover:bg-raised cursor-pointer"
             >
-              <span
-                className="w-3 h-3 rounded-full shrink-0"
-                style={{ backgroundColor: activeThemeObj.swatch }}
-              />
+              <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                <span className="w-2.5 h-2.5 rounded-full bg-surface border border-line" />
+                <span className="w-2.5 h-2.5 rounded-full bg-ink" />
+                <span className="w-2.5 h-2.5 rounded-full bg-accent border border-line" />
+              </span>
               <span className="hidden lg:inline">{activeThemeObj.label}</span>
-              <ChevronDown className="w-3.5 h-3.5 opacity-70" strokeWidth={1.75} />
+              <ChevronDown className="w-3.5 h-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
             </button>
 
             {themeMenuOpen ? (
               <div
-                style={{
-                  backgroundColor: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  boxShadow: 'var(--shadow-e2)',
-                }}
-                className="absolute right-0 mt-2 w-56 rounded-[12px] p-3 z-40 flex flex-col gap-3"
+                role="menu"
+                aria-label="Appearance options"
+                className="absolute right-0 mt-2 w-60 rounded-[12px] p-3 z-40 flex flex-col gap-3 bg-surface border border-line"
               >
                 <div>
-                  <div
-                    className="text-[12px] font-semibold mb-2"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
+                  <div className="text-[12px] font-semibold mb-2 text-muted">
                     {trTheme}
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex flex-col gap-1">
                     {themes.map((opt) => {
                       const active = opt.id === theme;
                       return (
                         <button
                           key={opt.id}
                           type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
                           onClick={() => {
                             setTheme(opt.id as ThemeName);
                             setThemeMenuOpen(false);
                           }}
-                          style={{
-                            backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface-alt)',
-                            color: active ? 'var(--primary-text)' : 'var(--text)',
-                            border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                          }}
-                          className="h-8 px-2.5 rounded-[8px] flex items-center gap-2 text-[12px] font-semibold cursor-pointer"
+                          className={`h-9 px-2.5 rounded-[8px] flex items-center justify-between gap-2 text-[13px] font-semibold border cursor-pointer ${
+                            active
+                              ? 'bg-accent text-on-accent border-transparent'
+                              : 'bg-raised text-ink border-line hover:bg-surface'
+                          }`}
                         >
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: opt.swatch }}
-                          />
-                          <span>{opt.label}</span>
+                          <span className="inline-flex items-center gap-2">
+                            <span
+                              data-theme={opt.id}
+                              className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-[4px] bg-bg border border-line"
+                              aria-hidden="true"
+                            >
+                              <span className="w-2.5 h-2.5 rounded-full bg-surface border border-line" />
+                              <span className="w-2.5 h-2.5 rounded-full bg-ink" />
+                              <span className="w-2.5 h-2.5 rounded-full bg-accent" />
+                            </span>
+                            <span>{opt.label}</span>
+                          </span>
+                          {active ? (
+                            <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+                          ) : null}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                <div className="hairline-t pt-2.5">
-                  <div
-                    className="text-[12px] font-semibold mb-2"
-                    style={{ color: 'var(--text-muted)' }}
+                <div className="pt-2 hairline-t flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-ink">{trLargeMode}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={largeMode}
+                    onClick={() => setLargeMode(!largeMode)}
+                    className={`h-7 px-2.5 rounded-[6px] text-[12px] font-semibold border cursor-pointer ${
+                      largeMode
+                        ? 'bg-accent text-on-accent border-transparent'
+                        : 'bg-raised text-muted border-line'
+                    }`}
                   >
-                    {trAppearance}
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        { id: 'light', label: trLight, Icon: Sun },
-                        { id: 'dark', label: trDark, Icon: Moon },
-                        { id: 'system', label: trSystem, Icon: Monitor },
-                      ] as Array<{ id: ThemeModePreference; label: string; Icon: typeof Sun }>
-                    ).map(({ id, label, Icon }) => {
-                      const active = mode === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => {
-                            setMode(id);
-                            setThemeMenuOpen(false);
-                          }}
-                          aria-pressed={active}
-                          style={{
-                            backgroundColor: active ? 'var(--primary-soft)' : 'transparent',
-                            color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                            border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                          }}
-                          className="h-8 rounded-[8px] inline-flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer"
-                        >
-                          <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                    {largeMode ? 'ON' : 'OFF'}
+                  </button>
                 </div>
               </div>
             ) : null}
           </div>
 
-          {/* Account Security (Change Email / Reset Password) */}
           <button
             type="button"
             onClick={() => setSecurityModalOpen(true)}
             aria-label={trSecurity}
             title={trSecurity}
-            style={{
-              backgroundColor: 'var(--surface)',
-              border: '1px solid var(--border)',
-              color: 'var(--text)',
-            }}
-            className="h-9 px-2.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
+            className="h-9 px-2.5 rounded-[8px] inline-flex items-center gap-2 text-[13px] font-semibold bg-surface border border-line text-ink transition-colors duration-120 hover:bg-raised cursor-pointer"
           >
-            <KeyRound className="w-4 h-4" strokeWidth={1.75} />
+            <KeyRound className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
             <span className="hidden xl:inline">{trSecurity}</span>
           </button>
 
-          {/* Logout */}
           <button
             type="button"
             onClick={handleLogout}
             aria-label={trSignOut}
             title={trSignOut}
-            style={{
-              backgroundColor: 'var(--surface)',
-              border: '1px solid var(--border)',
-              color: 'var(--text)',
-            }}
-            className="h-9 px-2.5 rounded-[10px] inline-flex items-center gap-2 text-[13px] font-semibold transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
+            className="h-9 px-2.5 rounded-[8px] inline-flex items-center gap-2 text-[13px] font-semibold bg-surface border border-line text-ink transition-colors duration-120 hover:bg-raised cursor-pointer"
           >
-            <LogOut className="w-4 h-4" strokeWidth={1.75} />
+            <LogOut className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
             <span className="hidden lg:inline">{trSignOut}</span>
           </button>
         </div>
@@ -453,14 +385,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Main Workspace Container */}
       <div className="flex flex-1 min-h-0">
-        {/* Desktop & Tablet Left Sidebar: 248px expanded / 72px collapsed */}
+        {/* Desktop & Tablet Left Sidebar: 240px expanded / 64px collapsed (§5) */}
         <aside
           aria-label="Primary navigation"
-          style={{
-            backgroundColor: 'var(--surface)',
-          }}
-          className={`hidden md:flex flex-col shrink-0 sticky top-16 h-[calc(100dvh-64px)] hairline-r transition-[width] duration-200 ease-in-out ${
-            collapsed ? 'w-[72px]' : 'w-[248px]'
+          className={`hidden md:flex flex-col shrink-0 sticky top-14 h-[calc(100dvh-56px)] bg-surface hairline-r transition-[width] duration-200 ease-in-out ${
+            collapsed ? 'w-[64px]' : 'w-[240px]'
           }`}
         >
           <nav className="flex-1 overflow-y-auto p-3 flex flex-col gap-1">
@@ -471,16 +400,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           {user && !collapsed ? (
             <div className="p-3 hairline-t">
-              <div
-                className="rounded-[12px] p-3 text-[12px]"
-                style={{ backgroundColor: 'var(--surface-alt)' }}
-              >
-                <div className="font-semibold truncate" style={{ color: 'var(--text)' }}>
-                  {user.name}
-                </div>
-                <div className="truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {user.email}
-                </div>
+              <div className="rounded-[8px] p-2.5 text-[12px] bg-raised border border-line">
+                <div className="font-semibold truncate text-ink">{user.name}</div>
+                <div className="truncate mt-0.5 text-muted">{user.email}</div>
               </div>
             </div>
           ) : null}
@@ -489,13 +411,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Mobile Drawer Navigation (< 768px) */}
         {mobileMenuOpen ? (
           <div
-            className="fixed inset-0 top-16 z-40 md:hidden bg-black/40"
+            className="fixed inset-0 top-14 z-40 md:hidden bg-black/50"
             onClick={() => setMobileMenuOpen(false)}
           >
             <aside
               onClick={(e) => e.stopPropagation()}
-              style={{ backgroundColor: 'var(--surface)' }}
-              className="w-[248px] h-full hairline-r p-3 flex flex-col justify-between overflow-y-auto"
+              className="w-[240px] h-full bg-surface hairline-r p-3 flex flex-col justify-between overflow-y-auto"
             >
               <nav className="flex flex-col gap-1">
                 {navItems.map((item) => (
@@ -511,20 +432,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 <div className="pt-3 hairline-t">
                   <StatusChip
                     label={formatRoleLabel(user.role, user.department_id)}
-                    tone="primary"
+                    tone="neutral"
                   />
-                  <div className="text-[12px] mt-2 truncate" style={{ color: 'var(--text-muted)' }}>
-                    {user.email}
-                  </div>
+                  <div className="text-[12px] mt-2 truncate text-muted">{user.email}</div>
                 </div>
               ) : null}
             </aside>
           </div>
         ) : null}
 
-        {/* Fluid Content Area capped at 1600px (§4.1 & §5.2) */}
-        <main className="flex-1 min-w-0">
-          <div className="max-w-[1600px] mx-auto p-4 md:p-6 2xl:p-8">{children}</div>
+        {/* Content Area capped at 1920px with 24px padding (§5) */}
+        <main className="flex-1 min-w-0 bg-bg">
+          {sseState === 'disconnected' && user ? (
+            <div
+              role="status"
+              className="mx-4 md:mx-6 mt-4 rounded-[8px] border border-ask/30 bg-ask-bg text-ask px-3 py-2 text-[12px] font-semibold flex items-center gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span>Live telemetry disconnected — displayed panels may be stale until reconnected.</span>
+            </div>
+          ) : null}
+          <div className="max-w-[1920px] mx-auto p-6">{children}</div>
         </main>
       </div>
 

@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.agents import intake, predictive
+from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db
 from app.core.security import hash_password
 from app.db.models import CategoryMaster, Ticket, User
@@ -56,6 +57,8 @@ def _ensure_demo_citizens(db: Session) -> tuple[User, User]:
 
 def seed_live_grievances(db: Session | None = None) -> dict[str, Any]:
     """Populate initial live grievances through the real 6-agent pipeline if tickets table is empty."""
+    if get_settings().app_env.strip().lower() != "test":
+        raise RuntimeError("This fixture seeder creates fictional people and tickets and is available only in APP_ENV=test.")
     owns_session = db is None
     if db is None:
         init_db()

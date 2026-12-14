@@ -7,7 +7,6 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/storage/session_storage.dart';
-import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/notifications_sheet.dart';
@@ -28,7 +27,8 @@ class ProfileScreen extends ConsumerStatefulWidget {
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   _ProfileSegment _segment = _ProfileSegment.info;
-  final TextEditingController _historySearchController = TextEditingController();
+  final TextEditingController _historySearchController =
+      TextEditingController();
   String _historyQuery = '';
   String? _statusMessage;
   FeedbackBannerType _statusType = FeedbackBannerType.success;
@@ -47,17 +47,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _openEditProfileSheet(UserProfile user) async {
-    final colors = context.appColors;
     final strings = ref.read(stringsProvider);
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+      backgroundColor: Colors.transparent,
+      barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+      builder: (_) => HealthOsBottomSheetFrame(
+        accent: AppScreenAccent.lavender,
+        padding: EdgeInsets.zero,
+        child: _EditProfileSheet(user: user),
       ),
-      builder: (_) => _EditProfileSheet(user: user),
     );
 
     if (saved == true && mounted) {
@@ -69,17 +70,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _openChangeEmailSheet() async {
-    final colors = context.appColors;
     final strings = ref.read(stringsProvider);
 
     final changed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+      backgroundColor: Colors.transparent,
+      barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+      builder: (_) => const HealthOsBottomSheetFrame(
+        accent: AppScreenAccent.lavender,
+        padding: EdgeInsets.zero,
+        child: _ChangeEmailSheet(),
       ),
-      builder: (_) => const _ChangeEmailSheet(),
     );
 
     if (changed == true && mounted) {
@@ -91,17 +93,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _openResetPasswordSheet(String? email) async {
-    final colors = context.appColors;
     final strings = ref.read(stringsProvider);
 
     final resetDone = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+      backgroundColor: Colors.transparent,
+      barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+      builder: (_) => HealthOsBottomSheetFrame(
+        accent: AppScreenAccent.lavender,
+        padding: EdgeInsets.zero,
+        child: _ResetPasswordSheet(initialEmail: email ?? ''),
       ),
-      builder: (_) => _ResetPasswordSheet(initialEmail: email ?? ''),
     );
 
     if (resetDone == true && mounted) {
@@ -126,200 +129,204 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final language = ref.watch(localeProvider);
-    final themeMode = ref.watch(themeModeProvider);
     final authState = ref.watch(authProvider);
     final dashState = ref.watch(dashboardProvider);
     final user = authState.user;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
 
-    return SafeArea(
-      bottom: false,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.s16,
-              AppSpacing.s12,
-              AppSpacing.s12,
-              AppSpacing.s8,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    strings.navProfile,
-                    style: context.appText.headlineLarge,
+    return HealthOsScreenBackground(
+      accent: AppScreenAccent.blue,
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: AppSpacing.maxMobileWidth,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.s20,
+                    AppSpacing.s12,
+                    AppSpacing.s20,
+                    AppSpacing.s8,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          strings.navProfile,
+                          style: context.appText.headlineLarge,
+                        ),
+                      ),
+                      const HeaderLanguagePill(),
+                      const SizedBox(width: AppSpacing.s8),
+                      NotificationBellButton(
+                        unreadCount: dashState.unreadCount,
+                        tooltip: strings.notificationsTitle,
+                        onPressed: () => showNotificationsSheet(context),
+                      ),
+                    ],
                   ),
                 ),
-                const HeaderLanguagePill(),
-                const SizedBox(width: AppSpacing.s4),
-                NotificationBellButton(
-                  unreadCount: dashState.unreadCount,
-                  tooltip: strings.notificationsTitle,
-                  onPressed: () => showNotificationsSheet(context),
-                ),
-              ],
-            ),
-          ),
-
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.s16,
-                AppSpacing.s8,
-                AppSpacing.s16,
-                AppSpacing.s32,
               ),
-              children: [
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: AppSpacing.maxTabletContentWidth,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (_statusMessage != null) ...[
-                          FeedbackBanner(
-                            message: _statusMessage!,
-                            type: _statusType,
-                          ),
-                          const SizedBox(height: AppSpacing.s12),
-                        ],
+            ),
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.s20,
+                  AppSpacing.s8,
+                  AppSpacing.s20,
+                  AppSpacing.dockClearance + safeBottom,
+                ),
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: AppSpacing.maxMobileWidth,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_statusMessage != null) ...[
+                            FeedbackBanner(
+                              message: _statusMessage!,
+                              type: _statusType,
+                            ),
+                            const SizedBox(height: AppSpacing.s12),
+                          ],
 
-                        // Profile Hero Card
-                        Container(
-                          padding: const EdgeInsets.all(AppSpacing.s20),
-                          decoration: BoxDecoration(
-                            color: colors.surface,
-                            borderRadius: BorderRadius.circular(AppRadius.lg),
-                            border: Border.all(color: colors.border),
-                            boxShadow: AppShadows.card(colors),
-                          ),
-                          child: Column(
-                            children: [
-                              CircleAvatar(
-                                radius: 36,
-                                backgroundColor: colors.primaryLight,
-                                child: Text(
-                                  user?.initials ?? 'C',
-                                  style: context.appText.headlineLarge?.copyWith(
-                                    color: colors.primary,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: AppSpacing.s12),
-                              Text(
-                                user?.fullName ?? strings.appName,
-                                textAlign: TextAlign.center,
-                                style: context.appText.headlineMedium,
-                              ),
-                              if (user != null &&
-                                  user.mobileNumber.isNotEmpty) ...[
-                                const SizedBox(height: AppSpacing.s4),
-                                Text(
-                                  user.mobileNumber,
-                                  style: context.appText.bodyMedium?.copyWith(
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                              if (user != null && user.email.isNotEmpty) ...[
-                                const SizedBox(height: 2),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        user.email,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: context.appText.bodySmall,
-                                      ),
+                          // Profile Hero Card (borderless white card + shadow-1)
+                          HealthOsCard(
+                            padding: const EdgeInsets.all(AppSpacing.s20),
+                            child: Column(
+                              children: [
+                                CircleAvatar(
+                                  radius: 36,
+                                  backgroundColor: colors.accentSoft,
+                                  child: Text(
+                                    user?.initials ?? 'C',
+                                    style:
+                                        context.appText.headlineLarge?.copyWith(
+                                      color: colors.accentInk,
                                     ),
-                                    if (user.emailVerified) ...[
-                                      const SizedBox(width: 4),
-                                      Icon(
-                                        LucideIcons.badgeCheck,
-                                        size: 14,
-                                        color: colors.success,
+                                  ),
+                                ),
+                                const SizedBox(height: AppSpacing.s12),
+                                Text(
+                                  user?.fullName ?? strings.appName,
+                                  textAlign: TextAlign.center,
+                                  style: context.appText.headlineMedium,
+                                ),
+                                if (user != null &&
+                                    user.mobileNumber.isNotEmpty) ...[
+                                  const SizedBox(height: AppSpacing.s4),
+                                  Text(
+                                    user.mobileNumber,
+                                    style: context.appText.bodyMedium?.copyWith(
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                if (user != null && user.email.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          user.email,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: context.appText.bodySmall,
+                                        ),
                                       ),
+                                      if (user.emailVerified) ...[
+                                        const SizedBox(width: 4),
+                                        Icon(
+                                          LucideIcons.badgeCheck,
+                                          size: 14,
+                                          color: colors.success,
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
+                                ],
+                                if (user != null) ...[
+                                  const SizedBox(height: AppSpacing.s16),
+                                  SecondaryButton(
+                                    label: strings.editProfile,
+                                    leadingIcon: LucideIcons.pencil,
+                                    fullWidth: false,
+                                    onPressed: () => _openEditProfileSheet(user),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.s16),
+
+                          // 3-Segment Selector: Info | History | Updates
+                          Container(
+                            padding: const EdgeInsets.all(AppSpacing.s4),
+                            decoration: BoxDecoration(
+                              color: colors.surfaceAlt,
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.full),
+                            ),
+                            child: Row(
+                              children: [
+                                _SegmentButton(
+                                  label: strings.segmentInfo,
+                                  selected: _segment == _ProfileSegment.info,
+                                  onTap: () =>
+                                      _selectSegment(_ProfileSegment.info),
+                                ),
+                                _SegmentButton(
+                                  label: strings.segmentHistory,
+                                  selected: _segment == _ProfileSegment.history,
+                                  onTap: () =>
+                                      _selectSegment(_ProfileSegment.history),
+                                ),
+                                _SegmentButton(
+                                  label: strings.segmentUpdates,
+                                  selected: _segment == _ProfileSegment.updates,
+                                  onTap: () =>
+                                      _selectSegment(_ProfileSegment.updates),
                                 ),
                               ],
-                              if (user != null) ...[
-                                const SizedBox(height: AppSpacing.s16),
-                                SecondaryButton(
-                                  label: strings.editProfile,
-                                  leadingIcon: LucideIcons.pencil,
-                                  fullWidth: false,
-                                  onPressed: () => _openEditProfileSheet(user),
-                                ),
-                              ],
-                            ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: AppSpacing.s16),
+                          const SizedBox(height: AppSpacing.s16),
 
-                        // 3-Segment Selector: Info | History | Updates
-                        Container(
-                          padding: const EdgeInsets.all(AppSpacing.s4),
-                          decoration: BoxDecoration(
-                            color: colors.surfaceAlt,
-                            borderRadius: BorderRadius.circular(AppRadius.full),
-                            border: Border.all(color: colors.border),
-                          ),
-                          child: Row(
-                            children: [
-                              _SegmentButton(
-                                label: strings.segmentInfo,
-                                selected: _segment == _ProfileSegment.info,
-                                onTap: () => _selectSegment(_ProfileSegment.info),
-                              ),
-                              _SegmentButton(
-                                label: strings.segmentHistory,
-                                selected: _segment == _ProfileSegment.history,
-                                onTap: () =>
-                                    _selectSegment(_ProfileSegment.history),
-                              ),
-                              _SegmentButton(
-                                label: strings.segmentUpdates,
-                                selected: _segment == _ProfileSegment.updates,
-                                onTap: () =>
-                                    _selectSegment(_ProfileSegment.updates),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: AppSpacing.s16),
-
-                        if (_segment == _ProfileSegment.info)
-                          _buildInfoSegment(
-                            context,
-                            strings,
-                            language,
-                            themeMode,
-                            user,
-                          )
-                        else if (_segment == _ProfileSegment.history)
-                          _buildHistorySegment(context, strings, dashState)
-                        else
-                          _buildUpdatesSegment(
-                            context,
-                            strings,
-                            user,
-                            dashState,
-                          ),
-                      ],
+                          if (_segment == _ProfileSegment.info)
+                            _buildInfoSegment(
+                              context,
+                              strings,
+                              language,
+                              user,
+                            )
+                          else if (_segment == _ProfileSegment.history)
+                            _buildHistorySegment(context, strings, dashState)
+                          else
+                            _buildUpdatesSegment(
+                              context,
+                              strings,
+                              user,
+                              dashState,
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -328,7 +335,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     BuildContext context,
     AppStrings strings,
     AppLanguage language,
-    ThemeMode themeMode,
     UserProfile? user,
   ) {
     final colors = context.appColors;
@@ -337,18 +343,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Citizen Details
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.s16),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: colors.border),
-            boxShadow: AppShadows.card(colors),
-          ),
+        HealthOsCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(strings.personalInfoTitle, style: context.appText.titleLarge),
+              Text(strings.personalInfoTitle,
+                  style: context.appText.titleMedium),
               const SizedBox(height: AppSpacing.s12),
               if (user?.pseudonym != null && user!.pseudonym!.isNotEmpty)
                 _InfoTileRow(
@@ -372,23 +372,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ],
           ),
         ),
-        const SizedBox(height: AppSpacing.s16),
+        const SizedBox(height: AppSpacing.s12),
 
         // Email & Security Card
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.s16),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: colors.border),
-            boxShadow: AppShadows.card(colors),
-          ),
+        HealthOsCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 strings.accountSecurityTitle,
-                style: context.appText.titleLarge,
+                style: context.appText.titleMedium,
               ),
               const SizedBox(height: AppSpacing.s12),
               _ActionRowTile(
@@ -407,58 +400,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ],
           ),
         ),
-        const SizedBox(height: AppSpacing.s16),
+        const SizedBox(height: AppSpacing.s12),
 
-        // Language & Theme Card
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.s16),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: colors.border),
-            boxShadow: AppShadows.card(colors),
-          ),
+        // Language Preferences Card
+        HealthOsCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(strings.languageLabel, style: context.appText.titleLarge),
+              Text(strings.languageLabel, style: context.appText.titleMedium),
               const SizedBox(height: AppSpacing.s12),
               LanguageSegmentedSwitch(
                 selected: language,
                 onSelected: _onLanguageChanged,
-              ),
-              const SizedBox(height: AppSpacing.s20),
-              Text(strings.themeLabel, style: context.appText.titleLarge),
-              const SizedBox(height: AppSpacing.s12),
-              Row(
-                children: [
-                  _ThemeOptionChip(
-                    label: strings.themeSystem,
-                    icon: LucideIcons.smartphone,
-                    selected: themeMode == ThemeMode.system,
-                    onTap: () => ref
-                        .read(themeModeProvider.notifier)
-                        .setThemeMode(ThemeMode.system),
-                  ),
-                  const SizedBox(width: AppSpacing.s8),
-                  _ThemeOptionChip(
-                    label: strings.themeLight,
-                    icon: LucideIcons.sun,
-                    selected: themeMode == ThemeMode.light,
-                    onTap: () => ref
-                        .read(themeModeProvider.notifier)
-                        .setThemeMode(ThemeMode.light),
-                  ),
-                  const SizedBox(width: AppSpacing.s8),
-                  _ThemeOptionChip(
-                    label: strings.themeDark,
-                    icon: LucideIcons.moon,
-                    selected: themeMode == ThemeMode.dark,
-                    onTap: () => ref
-                        .read(themeModeProvider.notifier)
-                        .setThemeMode(ThemeMode.dark),
-                  ),
-                ],
               ),
             ],
           ),
@@ -469,11 +422,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
             foregroundColor: colors.danger,
+            backgroundColor: colors.surface,
             side: BorderSide(color: colors.danger.withValues(alpha: 0.45)),
-            minimumSize: const Size.fromHeight(AppSpacing.s48),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppRadius.button),
-            ),
+            minimumSize: const Size.fromHeight(52),
+            shape: const StadiumBorder(),
           ),
           onPressed: () async {
             await ref.read(authProvider.notifier).logout();
@@ -554,14 +506,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.s16),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: colors.border),
-            boxShadow: AppShadows.card(colors),
-          ),
+        HealthOsCard(
           child: Material(
             type: MaterialType.transparency,
             child: Column(
@@ -569,28 +514,28 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               children: [
                 Text(
                   strings.notificationChannelsTitle,
-                  style: context.appText.titleLarge,
+                  style: context.appText.titleMedium,
                 ),
                 const SizedBox(height: AppSpacing.s8),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  activeTrackColor: colors.primaryStrong,
-                  title:
-                      Text(strings.pushAlerts, style: context.appText.titleMedium),
+                  activeTrackColor: colors.accent,
+                  title: Text(strings.pushAlerts,
+                      style: context.appText.titleMedium),
                   value: pushOn,
                   onChanged: (v) => toggleChannel('push', v),
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  activeTrackColor: colors.primaryStrong,
-                  title:
-                      Text(strings.emailAlerts, style: context.appText.titleMedium),
+                  activeTrackColor: colors.accent,
+                  title: Text(strings.emailAlerts,
+                      style: context.appText.titleMedium),
                   value: emailOn,
                   onChanged: (v) => toggleChannel('email', v),
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  activeTrackColor: colors.primaryStrong,
+                  activeTrackColor: colors.accent,
                   title: Text(
                     strings.whatsappAlerts,
                     style: context.appText.titleMedium,
@@ -612,9 +557,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
             ),
             StatusChip(
-              label: ref.watch(citizenRealtimeProvider)
-                  ? 'Live stream'
-                  : 'Synced',
+              label:
+                  ref.watch(citizenRealtimeProvider) ? 'Live stream' : 'Synced',
               variant: ref.watch(citizenRealtimeProvider)
                   ? StatusChipVariant.resolved
                   : StatusChipVariant.neutral,
@@ -623,8 +567,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             if (dashState.unreadCount > 0) ...[
               const SizedBox(width: AppSpacing.s8),
               TextButton(
-                onPressed: () =>
-                    ref.read(dashboardProvider.notifier).markAllNotificationsRead(),
+                onPressed: () => ref
+                    .read(dashboardProvider.notifier)
+                    .markAllNotificationsRead(),
                 child: Text(
                   strings.markAllRead,
                   style: context.appText.labelSmall?.copyWith(
@@ -648,7 +593,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               child: InkWell(
                 borderRadius: BorderRadius.circular(AppRadius.md),
                 onTap: () {
-                  ref.read(dashboardProvider.notifier).markNotificationRead(n.id);
+                  ref
+                      .read(dashboardProvider.notifier)
+                      .markNotificationRead(n.id);
                   if (n.ticketId != null && n.ticketId!.isNotEmpty) {
                     context.push('/complaint/${n.ticketId}');
                   }
@@ -708,7 +655,7 @@ class _SegmentButton extends StatelessWidget {
           duration: AppMotion.fast,
           padding: const EdgeInsets.symmetric(vertical: AppSpacing.s12),
           decoration: BoxDecoration(
-            color: selected ? colors.primaryStrong : Colors.transparent,
+            color: selected ? colors.emphasis : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadius.full),
           ),
           alignment: Alignment.center,
@@ -716,10 +663,10 @@ class _SegmentButton extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: context.appText.labelSmall?.copyWith(
+            style: context.appText.labelMedium?.copyWith(
               fontSize: 13,
-              color: selected ? colors.onPrimary : colors.textSecondary,
-              fontWeight: FontWeight.w600,
+              color: selected ? HealthOsTokens.onDark : colors.textSecondary,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ),
@@ -813,67 +760,9 @@ class _ActionRowTile extends StatelessWidget {
                 ],
               ),
             ),
-            Icon(LucideIcons.chevronRight, size: 18, color: colors.textSecondary),
+            Icon(LucideIcons.chevronRight,
+                size: 18, color: colors.textSecondary),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ThemeOptionChip extends StatelessWidget {
-  const _ThemeOptionChip({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        child: AnimatedContainer(
-          duration: AppMotion.fast,
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.s8,
-            vertical: AppSpacing.s12,
-          ),
-          decoration: BoxDecoration(
-            color: selected ? colors.primaryLight : colors.surfaceAlt,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(
-              color: selected ? colors.primary : colors.border,
-              width: selected ? 1.5 : 1,
-            ),
-          ),
-          child: Column(
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: selected ? colors.primary : colors.textSecondary,
-              ),
-              const SizedBox(height: AppSpacing.s4),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.appText.labelSmall?.copyWith(
-                  color: selected ? colors.primary : colors.textSecondary,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );
@@ -966,19 +855,17 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
                   setState(() => _validationError = strings.errMobileInvalid);
                   return;
                 }
-                final ok =
-                    await ref.read(authProvider.notifier).updateProfile(
-                          fullName: name,
-                          mobileNumber: mobile,
-                        );
+                final ok = await ref.read(authProvider.notifier).updateProfile(
+                      fullName: name,
+                      mobileNumber: mobile,
+                    );
                 if (!context.mounted) return;
                 if (ok) {
                   Navigator.of(context).pop(true);
                 } else {
                   setState(() {
-                    _validationError =
-                        ref.read(authProvider).errorMessage ??
-                            strings.errUnexpected;
+                    _validationError = ref.read(authProvider).errorMessage ??
+                        strings.errUnexpected;
                   });
                 }
               },
@@ -1147,7 +1034,8 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
               style: context.appText.headlineMedium,
             ),
             const SizedBox(height: AppSpacing.s4),
-            Text(strings.resetPasswordSubtitle, style: context.appText.bodySmall),
+            Text(strings.resetPasswordSubtitle,
+                style: context.appText.bodySmall),
             const SizedBox(height: AppSpacing.s16),
             if (_infoMsg != null) ...[
               FeedbackBanner(

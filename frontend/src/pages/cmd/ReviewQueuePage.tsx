@@ -47,6 +47,7 @@ import {
 import {
   Button,
   Card,
+  DecisionBadge,
   Input,
   Modal,
   SkeletonCard,
@@ -88,11 +89,11 @@ const SummaryCell: React.FC<{
   if (item.restricted && !canAccessRestricted) {
     return (
       <div className="flex flex-col gap-1 min-w-[160px] max-w-[260px]">
-        <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: 'var(--danger)' }}>
+        <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-block">
           <Lock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
           <span>{trMasked}</span>
         </div>
-        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        <span className="text-[11px] text-muted">
           Policy R-01 / R-02 protection active
         </span>
       </div>
@@ -101,11 +102,11 @@ const SummaryCell: React.FC<{
 
   return (
     <div className="flex flex-col gap-1 min-w-[160px] max-w-[260px]">
-      <div className="text-[11px] font-semibold truncate" style={{ color: 'var(--primary-text)' }}>
+      <div className="text-[11px] font-semibold truncate text-muted">
         {trCategory}
         {trSubcategory ? ` · ${trSubcategory}` : ''}
       </div>
-      <div className="text-[13px] leading-5 line-clamp-2" style={{ color: 'var(--text)' }}>
+      <div className="text-[13px] leading-5 line-clamp-2 text-ink">
         {trSummary}
       </div>
       <UnverifiedAiBadge className="self-start" />
@@ -229,9 +230,9 @@ export const ReviewQueuePage: React.FC = () => {
           const item = info.row.original;
           return (
             <div className="flex flex-col gap-1 whitespace-nowrap">
-              <div className="inline-flex items-center gap-1.5 font-mono-code text-[13px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+              <div className="inline-flex items-center gap-1.5 font-mono-code text-[13px] font-semibold text-ink">
                 {item.restricted ? (
-                  <Lock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} style={{ color: 'var(--danger)' }} aria-label="Restricted" />
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-block" strokeWidth={1.75} aria-label="Restricted" />
                 ) : null}
                 <span>{item.ticket_id}</span>
               </div>
@@ -253,7 +254,7 @@ export const ReviewQueuePage: React.FC = () => {
         cell: (info) => {
           const item = info.row.original;
           if (item.restricted && !canAccessRestricted) {
-            return <span className="text-[12px]" style={{ color: 'var(--text-disabled)' }}>Locked</span>;
+            return <span className="text-[12px] text-muted opacity-60">Locked</span>;
           }
           return <SentimentChip sentiment={item.sentiment} />;
         },
@@ -273,12 +274,11 @@ export const ReviewQueuePage: React.FC = () => {
                 setConfidenceModalItem(item);
               }}
               title="Click for AI confidence breakdown"
-              style={{
-                backgroundColor: isLow ? 'var(--warning-bg)' : 'var(--surface-alt)',
-                color: isLow ? 'var(--warning)' : 'var(--text)',
-                border: '1px solid var(--border)',
-              }}
-              className="h-7 px-2.5 rounded-[8px] font-mono-code text-[12px] font-semibold tabular-nums cursor-pointer hover:opacity-85"
+              className={`h-7 px-2.5 rounded-[8px] font-mono-code text-[12px] font-semibold tabular-nums cursor-pointer border transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isLow
+                  ? 'bg-ask-bg text-ask border-ask/25'
+                  : 'bg-raised text-ink border-line'
+              }`}
             >
               {formatConfidence(val)}
             </button>
@@ -305,23 +305,21 @@ export const ReviewQueuePage: React.FC = () => {
         cell: (info) => {
           const item = info.row.original;
           return (
-            <div className="flex flex-col gap-1 min-w-[115px] max-w-[170px]">
-              <div className="inline-flex items-center gap-1.5">
+            <div className="flex flex-col gap-1 min-w-[115px] max-w-[175px]">
+              <div className="inline-flex flex-wrap items-center gap-1.5">
                 <span
-                  className="font-mono-code text-[11px] font-semibold px-1.5 py-0.5 rounded-[6px]"
-                  style={{
-                    backgroundColor: item.restricted ? 'var(--danger-bg)' : 'var(--primary-soft)',
-                    color: item.restricted ? 'var(--danger)' : 'var(--primary-text)',
-                  }}
+                  className={`font-mono-code text-[11px] font-semibold px-1.5 py-0.5 rounded-[6px] border ${
+                    item.restricted
+                      ? 'bg-block-bg text-block border-block/25'
+                      : 'bg-raised text-ink border-line'
+                  }`}
                 >
                   {item.rule_applied}
                 </span>
-                <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  {item.decision}
-                </span>
+                <DecisionBadge decision={item.decision} label={item.decision} />
               </div>
               {item.policy_reasoning && (!item.restricted || canAccessRestricted) ? (
-                <span className="text-[11px] line-clamp-2" style={{ color: 'var(--text-muted)' }}>
+                <span className="text-[11px] line-clamp-2 text-muted">
                   {item.policy_reasoning}
                 </span>
               ) : null}
@@ -336,7 +334,7 @@ export const ReviewQueuePage: React.FC = () => {
           const item = info.row.original;
           if (!item.incident_id && item.duplicate_count <= 1) {
             return (
-              <span className="text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span className="text-[12px] tabular-nums text-muted">
                 —
               </span>
             );
@@ -353,15 +351,10 @@ export const ReviewQueuePage: React.FC = () => {
                     : '/cmd/duplicates',
                 );
               }}
-              style={{
-                backgroundColor: 'var(--info-bg)',
-                color: 'var(--info)',
-                border: '1px solid var(--border)',
-              }}
-              className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] text-[12px] font-semibold tabular-nums cursor-pointer"
+              className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] text-[12px] font-semibold tabular-nums cursor-pointer bg-raised text-ink border border-line hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               title={item.incident_id ? `Open incident ${item.incident_id}` : 'View duplicate clusters'}
             >
-              <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <Link2 className="w-3.5 h-3.5 shrink-0 text-muted" strokeWidth={1.75} aria-hidden="true" />
               <span>×{count}</span>
             </button>
           );
@@ -377,10 +370,7 @@ export const ReviewQueuePage: React.FC = () => {
             <div className="flex flex-col gap-1 items-start">
               <StatusChip label={sla.text} tone={sla.tone} />
               {item.alert_level || item.risk_band === 'HIGH' || item.risk_band === 'CRITICAL' ? (
-                <span
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold"
-                  style={{ color: 'var(--danger)' }}
-                >
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-block">
                   <AlertTriangle className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
                   <span>
                     {[item.alert_level, item.risk_band ? `${item.risk_band} risk` : ''].filter(Boolean).join(' · ')}
@@ -478,12 +468,11 @@ export const ReviewQueuePage: React.FC = () => {
                   type="button"
                   onClick={() => setActiveFilter(chip.key)}
                   aria-pressed={active}
-                  style={{
-                    backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface-alt)',
-                    color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                    border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                  }}
-                  className="h-8 px-3 rounded-[8px] inline-flex items-center gap-1.5 text-[12px] font-semibold transition-colors duration-120 cursor-pointer"
+                  className={`h-8 px-3 rounded-[8px] inline-flex items-center gap-1.5 text-[12px] font-semibold border transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    active
+                      ? 'bg-accent text-on-accent border-accent'
+                      : 'bg-raised text-muted border-line hover:text-ink'
+                  }`}
                 >
                   {chip.icon}
                   <span>{chip.label}</span>
@@ -505,14 +494,7 @@ export const ReviewQueuePage: React.FC = () => {
       </Card>
 
       {activeFilter === 'RESTRICTED' && !canAccessRestricted ? (
-        <div
-          className="rounded-[12px] p-3.5 flex items-center gap-2.5 text-[13px]"
-          style={{
-            backgroundColor: 'var(--warning-bg)',
-            border: '1px solid var(--warning)',
-            color: 'var(--warning)',
-          }}
-        >
+        <div className="rounded-[12px] p-3.5 flex items-center gap-2.5 text-[13px] bg-ask-bg border border-ask/35 text-ask">
           <Lock className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
           <span>
             Restricted cases are masked and locked for your current role ({user?.role}). Sensitive Cell or Admin permissions are required to open them.
@@ -532,26 +514,24 @@ export const ReviewQueuePage: React.FC = () => {
         <Card padding="none" className="overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-raised">
                 {table.getHeaderGroups().map((headerGroup) => (
                   <tr
                     key={headerGroup.id}
-                    style={{ backgroundColor: 'var(--surface-alt)' }}
-                    className="h-11 hairline-b"
+                    className="h-9 bg-raised border-b border-line"
                   >
                     {headerGroup.headers.map((header) => {
                       const canSort = header.column.getCanSort();
                       return (
                         <th
                           key={header.id}
-                          className="px-2.5 text-[12px] font-semibold whitespace-nowrap select-none"
-                          style={{ color: 'var(--text-muted)' }}
+                          className="px-2.5 text-[12px] font-semibold whitespace-nowrap select-none text-muted"
                         >
                           {canSort ? (
                             <button
                               type="button"
                               onClick={header.column.getToggleSortingHandler()}
-                              className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--text)]"
+                              className="inline-flex items-center gap-1 cursor-pointer hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
                             >
                               <table.FlexRender header={header} />
                               <ArrowDownUp className="w-3 h-3 opacity-60" strokeWidth={1.75} aria-hidden="true" />
@@ -565,10 +545,15 @@ export const ReviewQueuePage: React.FC = () => {
                   </tr>
                 ))}
               </thead>
-              <tbody className="divide-y divide-[var(--border)]">
+              <tbody className="divide-y divide-line">
                 {rows.map((row) => {
                   const item = row.original;
                   const locked = item.restricted && !canAccessRestricted;
+                  const rowTint = item.restricted || item.alert_level === 'CRITICAL'
+                    ? 'bg-block-bg/45 hover:bg-block-bg/70'
+                    : item.risk_band === 'HIGH' || item.was_disputed
+                      ? 'bg-ask-bg/45 hover:bg-ask-bg/70'
+                      : 'hover:bg-raised';
                   return (
                     <tr
                       key={row.id}
@@ -580,10 +565,10 @@ export const ReviewQueuePage: React.FC = () => {
                           handleRowClick(item);
                         }
                       }}
-                      className={`transition-colors duration-120 ${
+                      className={`transition-colors duration-120 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                         locked
-                          ? 'opacity-75 cursor-not-allowed'
-                          : 'hover:bg-[var(--surface-alt)] cursor-pointer'
+                          ? 'opacity-75 cursor-not-allowed bg-block-bg/30'
+                          : `${rowTint} cursor-pointer`
                       }`}
                     >
                       {row.getAllCells().map((cell) => (
@@ -599,10 +584,7 @@ export const ReviewQueuePage: React.FC = () => {
           </div>
 
           {/* Pagination Footer (20 items/page) */}
-          <div
-            className="px-4 py-3 hairline-t flex items-center justify-between gap-3 text-[12px]"
-            style={{ color: 'var(--text-muted)' }}
-          >
+          <div className="px-4 py-3 border-t border-line flex items-center justify-between gap-3 text-[12px] text-muted">
             <span className="tabular-nums">
               {trShowing} {rows.length} of {filteredData.length}
             </span>
@@ -644,7 +626,7 @@ export const ReviewQueuePage: React.FC = () => {
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <UnverifiedAiBadge />
-              <span className="font-mono-code text-[14px] font-bold tabular-nums" style={{ color: 'var(--primary-text)' }}>
+              <span className="font-mono-code text-[14px] font-bold tabular-nums text-ink">
                 Final: {formatConfidence(confidenceModalItem.confidence.final)} ({formatPercent(confidenceModalItem.confidence.final)})
               </span>
             </div>
@@ -663,21 +645,15 @@ export const ReviewQueuePage: React.FC = () => {
                 return (
                   <div key={metric.label} className="flex flex-col gap-1">
                     <div className="flex items-center justify-between text-[13px]">
-                      <span style={{ color: 'var(--text)' }}>{metric.label}</span>
-                      <span className="font-mono-code font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                      <span className="text-ink">{metric.label}</span>
+                      <span className="font-mono-code font-semibold tabular-nums text-ink">
                         {formatConfidence(metric.val)}
                       </span>
                     </div>
-                    <div
-                      className="h-2 rounded-full overflow-hidden"
-                      style={{ backgroundColor: 'var(--surface-alt)' }}
-                    >
+                    <div className="h-2 rounded-full overflow-hidden bg-raised border border-line">
                       <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor: pct < 70 ? 'var(--warning)' : 'var(--primary)',
-                        }}
+                        className={`h-full rounded-full ${pct < 70 ? 'bg-ask' : 'bg-allow'}`}
+                        style={{ width: `${pct}%` }}
                       />
                     </div>
                   </div>
@@ -686,11 +662,8 @@ export const ReviewQueuePage: React.FC = () => {
             </div>
 
             {confidenceModalItem.policy_reasoning ? (
-              <div
-                className="rounded-[12px] p-3 text-[13px] leading-5"
-                style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-              >
-                <div className="inline-flex items-center gap-1.5 font-semibold mb-1" style={{ color: 'var(--text)' }}>
+              <div className="rounded-[12px] p-3 text-[13px] leading-5 bg-raised border border-line text-muted">
+                <div className="inline-flex items-center gap-1.5 font-semibold mb-1 text-ink">
                   <ShieldAlert className="w-4 h-4" strokeWidth={1.75} />
                   <span>Policy reasoning</span>
                 </div>

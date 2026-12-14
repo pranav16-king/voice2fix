@@ -37,7 +37,7 @@ from app.db.models import (
     User,
 )
 from app.services.vector import deterministic_hashed_embedding, get_vector_store, reset_vector_store_for_tests
-from seed.run import run_seed
+from seed.run import run_seed, sync_datasets_to_mongo
 
 
 @pytest.fixture()
@@ -89,6 +89,7 @@ def api_client(isolated_env: dict[str, Path]) -> TestClient:
     app = FastAPI()
     app.include_router(auth.router)
     app.include_router(assets.router)
+    app.include_router(translate.public_router)
     app.include_router(translate.router)
     app.include_router(media.router)
     return TestClient(app)
@@ -213,21 +214,36 @@ def test_tracing_offline_graceful(isolated_env: dict[str, Path]) -> None:
         assert span is not None
 
 
-def test_translation_cache_and_glossary_fallback(api_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Simulate TooManyRequests on GoogleTranslator to verify resilient glossary fallback
-    def _raise_rate_limit(*args: Any, **kwargs: Any) -> str:
-        from deep_translator.exceptions import TooManyRequests
+def test_translation_cache_and_chunked_translator(api_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    lang_resp = api_client.get("/get-language")
+    assert lang_resp.status_code == 200
+    assert lang_resp.json()["lang"] == "en"
 
-        raise TooManyRequests()
+    def _mock_google_translate(_self: Any, text: str) -> str:
+        mapping = {
+            "Water Supply": "पाणीपुरवठा",
+            "Submit Grievance": "तक्रार नोंदवा",
+            "Confirm": "पुष्टी करा",
+            "Cancel": "रद्द करा",
+        }
+        lines = []
+        for line in text.splitlines():
+            for idx in range(10):
+                marker = f"__TXT{idx}__"
+                if line.startswith(marker):
+                    orig = line[len(marker):]
+                    lines.append(f"{marker}{mapping.get(orig, orig)}")
+                    break
+        return "\n".join(lines) if lines else mapping.get(text, text)
 
-    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate", _raise_rate_limit)
-    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate_batch", _raise_rate_limit)
+    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate", _mock_google_translate)
 
-    resp = api_client.post("/api/translate", json={"text": "Water Supply", "source": "en", "target": "mr"})
+    resp = api_client.post("/translate", json={"texts": ["Water Supply"], "lang": "mr"})
     assert resp.status_code == 200
     data = resp.json()
+    assert data["translated"] == ["पाणीपुरवठा"]
     assert data["translated_text"] == "पाणीपुरवठा"
-    assert "glossary" in data["provider"]
+    assert "google_translator" in data["provider"]
 
     # Seed SQLite cache directly and confirm cache hit works via /api/translate
     db = get_session_factory()()
@@ -248,13 +264,30 @@ def test_translation_cache_and_glossary_fallback(api_client: TestClient, monkeyp
     finally:
         db.close()
 
-    # Batch request should translate via glossary and cache cleanly
+    # Batch request should translate via MAX_CHARS chunking + __TXT{i}__ markers and cache cleanly
     batch_resp = api_client.post(
         "/api/translate",
         json={"texts": ["Submit Grievance", "Confirm", "Cancel"], "source": "en", "target": "mr"},
     )
     assert batch_resp.status_code == 200
     assert batch_resp.json()["translations"] == ["तक्रार नोंदवा", "पुष्टी करा", "रद्द करा"]
+
+    # On TooManyRequests with uncached text, degrade cleanly to passthrough without hardcoded glossaries
+    _MEM_CACHE.clear()
+
+    def _raise_rate_limit(*_args: Any, **_kwargs: Any) -> str:
+        from deep_translator.exceptions import TooManyRequests
+
+        raise TooManyRequests()
+
+    monkeypatch.setattr("app.core.translate.GoogleTranslator.translate", _raise_rate_limit)
+    monkeypatch.setattr("app.core.translate._call_llm_chunk", lambda *_args, **_kwargs: None)
+    offline_resp = api_client.post(
+        "/translate",
+        json={"texts": ["Uncached Civic Phrase"], "lang": "mr"},
+    )
+    assert offline_resp.status_code == 200
+    assert offline_resp.json()["translated"] == ["Uncached Civic Phrase"]
 
 
 def test_media_exif_strip_and_upload_serve(api_client: TestClient) -> None:
@@ -549,3 +582,79 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     assert hist.status_code == 200
     assert hist.json()["total"] == 5
     assert hist.json()["results"][0]["similarity_score"] > 0
+
+
+def test_sync_datasets_to_mongo_requires_config_and_upserts_master_csvs(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.core.database as db_mod
+    import seed.run as seed_mod
+
+    # 1. Fails cleanly when MONGODB_URI is not configured
+    with pytest.raises(RuntimeError, match="MONGODB_URI"):
+        sync_datasets_to_mongo(raise_on_unavailable=True)
+
+    # 2. When MongoDB DB handle is available, upserts 20 departments + 30 categories
+    class _FakeBulkRes:
+        def __init__(self, upserted: int, modified: int, matched: int) -> None:
+            self.upserted_count = upserted
+            self.modified_count = modified
+            self.matched_count = matched
+
+    class _FakeCollection:
+        def __init__(self) -> None:
+            self.docs: dict[str, dict[str, Any]] = {}
+            self.indexes: list[Any] = []
+
+        def count_documents(self, _filter: dict[str, Any]) -> int:
+            return len(self.docs)
+
+        def bulk_write(self, ops: list[Any], ordered: bool = False) -> _FakeBulkRes:
+            upserted = 0
+            modified = 0
+            matched = 0
+            for op in ops:
+                doc = getattr(op, "_doc", None) or op._doc
+                key = str(doc["_id"])
+                if key in self.docs:
+                    matched += 1
+                    modified += 1
+                else:
+                    upserted += 1
+                self.docs[key] = doc
+            return _FakeBulkRes(upserted=upserted, modified=modified, matched=matched)
+
+        def create_index(self, field: str, unique: bool = False) -> None:
+            self.indexes.append((field, unique))
+
+    fake_collections = {
+        "departments": _FakeCollection(),
+        "category_master": _FakeCollection(),
+    }
+
+    class _FakeMongoDb:
+        def __getitem__(self, name: str) -> _FakeCollection:
+            return fake_collections.setdefault(name, _FakeCollection())
+
+    fake_mdb = _FakeMongoDb()
+    monkeypatch.setattr(db_mod, "get_mongo_db", lambda: fake_mdb)
+    monkeypatch.setattr(seed_mod, "get_mongo_db", lambda: fake_mdb)
+    monkeypatch.setattr(seed_mod, "mongo_status", lambda: {"configured": True, "reachable": True, "database": "voice2fix"})
+
+    res = sync_datasets_to_mongo(raise_on_unavailable=True)
+    assert res["synced"] is True
+    assert res["before_counts"] == {"departments": 0, "category_master": 0, "grievance_history": 0}
+    assert res["departments"]["collection_count"] == 20
+    assert res["category_master"]["collection_count"] == 30
+    assert res["grievance_history"]["collection_count"] == 800
+    assert fake_collections["departments"].docs["D001"]["department_name"] == "Public Works Department"
+    assert fake_collections["category_master"].docs["C017"]["sensitive"] is True
+    assert fake_collections["grievance_history"].docs["GRV-00001"]["category_id"] == "C021"
+
+    # Re-run to verify idempotent upserts
+    res2 = sync_datasets_to_mongo(raise_on_unavailable=True)
+    assert res2["departments"]["upserted"] == 0
+    assert res2["departments"]["matched"] == 20
+    assert res2["category_master"]["collection_count"] == 30
+    assert res2["grievance_history"]["collection_count"] == 800

@@ -421,6 +421,8 @@ def create_department(
     )
 
     mirror_to_mongo("departments", dept.department_id, _serialize_department(dept))
+    if created_cat is not None:
+        mirror_to_mongo("category_master", created_cat.category_id, _serialize_category(created_cat))
 
     return {
         "department": _serialize_department(dept),

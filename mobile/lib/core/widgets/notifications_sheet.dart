@@ -8,172 +8,183 @@ import '../i18n/locale_provider.dart';
 import '../theme/app_tokens.dart';
 import 'common_widgets.dart';
 
-/// Shared bottom sheet displaying citizen grievance notifications and updates.
+/// Opens the HealthOS lavender-tinted Notifications & AI updates modal sheet.
 Future<void> showNotificationsSheet(BuildContext context) async {
-  final colors = context.appColors;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: colors.surface,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
-    ),
-    builder: (ctx) => const _NotificationsSheetBody(),
+    backgroundColor: Colors.transparent,
+    barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.45),
+    builder: (ctx) => const _NotificationsSheet(),
   );
 }
 
-class _NotificationsSheetBody extends ConsumerWidget {
-  const _NotificationsSheetBody();
+class _NotificationsSheet extends ConsumerWidget {
+  const _NotificationsSheet();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final dashState = ref.watch(dashboardProvider);
     final items = dashState.notifications;
+    final hasUnread = items.any((n) => n.unread);
 
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.78,
+      ),
+      child: HealthOsBottomSheetFrame(
+        accent: AppScreenAccent.lavender,
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.s20,
+          AppSpacing.s12,
+          AppSpacing.s20,
+          AppSpacing.s24,
         ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.s20,
-            AppSpacing.s12,
-            AppSpacing.s20,
-            AppSpacing.s20,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colors.border,
-                    borderRadius: BorderRadius.circular(AppRadius.full),
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.s12),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      strings.notificationsTitle,
-                      style: context.appText.titleLarge,
-                    ),
-                  ),
-                  if (dashState.unreadCount > 0)
-                    TextButton(
-                      onPressed: () {
-                        ref
-                            .read(dashboardProvider.notifier)
-                            .markAllNotificationsRead();
-                      },
-                      child: Text(
-                        strings.markAllRead,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        strings.notificationsTitle.toUpperCase(),
                         style: context.appText.labelSmall?.copyWith(
-                          color: colors.primary,
+                          color: HealthOsTokens.amber700,
                         ),
                       ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.s12),
-              if (items.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.s24),
-                  child: EmptyStateCard(
-                    icon: LucideIcons.bell,
-                    title: strings.noNotifications,
-                  ),
-                )
-              else
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: items.length,
-                    separatorBuilder: (_, __) =>
-                        const SizedBox(height: AppSpacing.s8),
-                    itemBuilder: (ctx, idx) {
-                      final item = items[idx];
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(AppRadius.md),
-                        onTap: () {
-                          ref
-                              .read(dashboardProvider.notifier)
-                              .markNotificationRead(item.id);
-                          Navigator.of(ctx).pop();
-                          if (item.ticketId != null &&
-                              item.ticketId!.isNotEmpty) {
-                            context.push('/complaint/${item.ticketId}');
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(AppSpacing.s12),
-                          decoration: BoxDecoration(
-                            color: colors.surfaceAlt,
-                            borderRadius: BorderRadius.circular(AppRadius.md),
-                            border: Border.all(
-                              color:
-                                  item.unread ? colors.primary : colors.border,
-                            ),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: item.unread
-                                        ? colors.danger
-                                        : colors.textDisabled,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: AppSpacing.s12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    TranslatedText(
-                                      item.title,
-                                      style: context.appText.titleMedium,
-                                    ),
-                                    if (item.body.isNotEmpty) ...[
-                                      const SizedBox(height: AppSpacing.s4),
-                                      TranslatedText(
-                                        item.body,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: context.appText.bodySmall,
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                LucideIcons.chevronRight,
-                                size: 16,
-                                color: colors.textSecondary,
-                              ),
-                            ],
-                          ),
+                      const SizedBox(height: 2),
+                      Text(
+                        strings.notificationsTitle,
+                        style: context.appText.headlineMedium?.copyWith(
+                          color: HealthOsTokens.plum900,
                         ),
-                      );
-                    },
+                      ),
+                    ],
                   ),
                 ),
-            ],
-          ),
+                if (hasUnread)
+                  HealthOsChip(
+                    label: strings.markAllRead,
+                    variant: HealthOsChipVariant.statusLavender,
+                    onTap: () {
+                      ref
+                          .read(dashboardProvider.notifier)
+                          .markAllNotificationsRead();
+                    },
+                  ),
+                const SizedBox(width: AppSpacing.s8),
+                HealthOsCircleIconButton(
+                  icon: LucideIcons.x,
+                  tooltip: strings.closeLabel,
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.s16),
+            if (items.isEmpty)
+              EmptyStateCard(
+                icon: LucideIcons.bellOff,
+                title: strings.noNotifications,
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: items.length,
+                  separatorBuilder: (_, __) =>
+                      const SizedBox(height: AppSpacing.s12),
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    return HealthOsCard(
+                      radius: AppRadius.md,
+                      color: item.unread
+                          ? HealthOsTokens.bgSurface
+                          : HealthOsTokens.bgSurfaceMuted,
+                      padding: const EdgeInsets.all(AppSpacing.s16),
+                      onTap: () {
+                        ref
+                            .read(dashboardProvider.notifier)
+                            .markNotificationRead(item.id);
+                        Navigator.of(context).pop();
+                        if (item.ticketId != null &&
+                            item.ticketId!.trim().isNotEmpty) {
+                          context.push('/complaint/${item.ticketId}');
+                        }
+                      },
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: item.unread
+                                  ? HealthOsTokens.lav100
+                                  : HealthOsTokens.bgSurfacePressed,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              item.unread
+                                  ? LucideIcons.sparkles
+                                  : LucideIcons.bell,
+                              size: 16,
+                              color: item.unread
+                                  ? HealthOsTokens.lav700
+                                  : HealthOsTokens.ink500,
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.s12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TranslatedText(
+                                        item.title,
+                                        style: context.appText.titleMedium
+                                            ?.copyWith(
+                                          fontWeight: item.unread
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    if (item.unread)
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        margin: const EdgeInsets.only(left: 8),
+                                        decoration: const BoxDecoration(
+                                          color: HealthOsTokens.orangeNotify,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                if (item.body.isNotEmpty) ...[
+                                  const SizedBox(height: AppSpacing.s4),
+                                  TranslatedText(
+                                    item.body,
+                                    style: context.appText.bodyMedium,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
         ),
       ),
     );

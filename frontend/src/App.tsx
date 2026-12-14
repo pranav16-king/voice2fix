@@ -61,7 +61,7 @@ const ProtectedShell: React.FC<{ allowedRoles: UserRole[] }> = ({ allowedRoles }
     }
   }, [token, isAuthenticated, refreshMe]);
 
-  if (!isAuthenticated || !user) {
+  if (!isAuthenticated || !user || user.role === 'citizen') {
     return <Navigate to="/login" replace />;
   }
 
@@ -81,7 +81,7 @@ const ProtectedShell: React.FC<{ allowedRoles: UserRole[] }> = ({ allowedRoles }
 
 const RootRedirect: React.FC = () => {
   const { isAuthenticated, user } = useAuthStore();
-  if (!isAuthenticated || !user) {
+  if (!isAuthenticated || !user || user.role === 'citizen') {
     return <Navigate to="/login" replace />;
   }
   return <Navigate to={user.role === 'department' ? '/dept' : '/cmd/overview'} replace />;
@@ -93,6 +93,8 @@ export const App: React.FC = () => {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/reset-password" element={<LoginPage />} />
+        <Route path="/citizen" element={<Navigate to="/login" replace />} />
+        <Route path="/citizen/*" element={<Navigate to="/login" replace />} />
 
         {/* Department Officer Portal Routes */}
         <Route element={<ProtectedShell allowedRoles={['department']} />}>

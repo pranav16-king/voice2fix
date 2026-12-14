@@ -150,12 +150,12 @@ export const PredictiveSlaPage: React.FC = () => {
         <Card className="xl:col-span-7">
           <div className="flex items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--danger)' }} />
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <AlertTriangle className="w-4 h-4 text-block" strokeWidth={1.75} />
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trAlertsTitle}
               </h2>
             </div>
-            <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <span className="font-mono-code text-[12px] tabular-nums text-muted">
               {alerts.length} alerts
             </span>
           </div>
@@ -163,7 +163,7 @@ export const PredictiveSlaPage: React.FC = () => {
           {alertsQuery.isLoading ? (
             <SkeletonCard lines={4} />
           ) : alerts.length === 0 ? (
-            <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+            <p className="text-[13px] text-muted">
               No pre-breach escalation alerts currently open.
             </p>
           ) : (
@@ -171,8 +171,7 @@ export const PredictiveSlaPage: React.FC = () => {
               {alerts.map((al) => (
                 <li
                   key={al.alert_id}
-                  className="rounded-[12px] p-3.5 flex flex-col gap-2.5"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  className="rounded-[12px] p-3.5 flex flex-col gap-2.5 bg-raised border border-line"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -184,23 +183,22 @@ export const PredictiveSlaPage: React.FC = () => {
                       {al.ticket_id ? (
                         <Link
                           to={`/cmd/cases/${encodeURIComponent(al.ticket_id)}`}
-                          className="font-mono-code text-[12px] font-semibold underline"
-                          style={{ color: 'var(--primary-text)' }}
+                          className="font-mono-code text-[12px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                         >
                           {al.ticket_id}
                         </Link>
                       ) : null}
                     </div>
-                    <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span className="font-mono-code text-[11px] tabular-nums text-muted">
                       {formatIstShort(al.created_at)}
                     </span>
                   </div>
 
                   <div>
-                    <div className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <div className="text-[14px] font-semibold text-ink">
                       {al.title}
                     </div>
-                    <p className="text-[13px] mt-0.5 leading-5" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[13px] mt-0.5 leading-5 text-muted">
                       {al.message}
                     </p>
                   </div>
@@ -258,8 +256,8 @@ export const PredictiveSlaPage: React.FC = () => {
         <Card className="xl:col-span-5">
           <div className="flex items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-              <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+              <TrendingUp className="w-4 h-4 text-ink" strokeWidth={1.75} />
+              <h2 className="text-[15px] font-semibold text-ink">
                 {trInsightsTitle}
               </h2>
             </div>
@@ -269,7 +267,7 @@ export const PredictiveSlaPage: React.FC = () => {
           {insightsQuery.isLoading ? (
             <SkeletonCard lines={4} />
           ) : insights.length === 0 ? (
-            <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+            <p className="text-[13px] text-muted">
               Run a predictive scan to generate empirical bottleneck summaries.
             </p>
           ) : (
@@ -277,24 +275,23 @@ export const PredictiveSlaPage: React.FC = () => {
               {insights.map((ins, idx) => (
                 <div
                   key={ins.insight_id ?? idx}
-                  className="rounded-[12px] p-3.5 flex flex-col gap-1.5"
-                  style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                  className="rounded-[12px] p-3.5 flex flex-col gap-1.5 bg-raised border border-line"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <span className="text-[14px] font-semibold text-ink">
                       {ins.title}
                     </span>
                     {ins.breach_rate !== undefined ? (
-                      <span className="font-mono-code text-[12px] font-semibold tabular-nums" style={{ color: 'var(--warning)' }}>
+                      <span className="font-mono-code text-[12px] font-semibold tabular-nums text-ask">
                         {formatPercent(ins.breach_rate)} breach
                       </span>
                     ) : null}
                   </div>
-                  <p className="text-[13px] leading-5" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[13px] leading-5 text-muted">
                     {ins.summary}
                   </p>
                   {ins.recommendation ? (
-                    <div className="text-[12px] font-semibold mt-1" style={{ color: 'var(--primary-text)' }}>
+                    <div className="text-[12px] font-semibold mt-1 text-ink">
                       Suggested action: {ins.recommendation}
                     </div>
                   ) : null}
@@ -307,10 +304,10 @@ export const PredictiveSlaPage: React.FC = () => {
 
       {/* Active Breach Risk Queue */}
       <Card padding="none" className="overflow-hidden">
-        <div className="px-4 py-3 hairline-b flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-            <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+            <Activity className="w-4 h-4 text-ink" strokeWidth={1.75} />
+            <h2 className="text-[15px] font-semibold text-ink">
               {trRiskTitle}
             </h2>
             <UnverifiedAiBadge label="Statistical + AI forecast (unverified)" />
@@ -324,12 +321,11 @@ export const PredictiveSlaPage: React.FC = () => {
                   key={band}
                   type="button"
                   onClick={() => setRiskBandFilter(band)}
-                  style={{
-                    backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface-alt)',
-                    color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                    border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                  }}
-                  className="h-7 px-2.5 rounded-[6px] text-[12px] font-semibold cursor-pointer"
+                  className={`h-7 px-2.5 rounded-[6px] text-[12px] font-semibold cursor-pointer border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    active
+                      ? 'bg-accent text-on-accent border-accent'
+                      : 'bg-raised text-muted border-line hover:text-ink'
+                  }`}
                 >
                   {band}
                 </button>
@@ -353,11 +349,8 @@ export const PredictiveSlaPage: React.FC = () => {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
-              <thead>
-                <tr
-                  style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                  className="h-11 hairline-b text-[12px] font-semibold"
-                >
+              <thead className="sticky top-0 z-10 bg-raised">
+                <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                   <th className="px-4"><Tr text="Ticket" /></th>
                   <th className="px-4"><Tr text="Risk Band" /></th>
                   <th className="px-4"><Tr text="P(Breach)" /></th>
@@ -365,19 +358,18 @@ export const PredictiveSlaPage: React.FC = () => {
                   <th className="px-4"><Tr text="Explanation" /></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border)]">
+              <tbody className="divide-y divide-line">
                 {filteredRisks.map((r) => (
-                  <tr key={r.assessment_id} className="hover:bg-[var(--surface-alt)]">
+                  <tr key={r.assessment_id} className="hover:bg-raised transition-colors">
                     <td className="px-4 py-3 whitespace-nowrap">
                       <Link
                         to={`/cmd/cases/${encodeURIComponent(r.ticket_id)}`}
-                        className="font-mono-code text-[13px] font-semibold underline"
-                        style={{ color: 'var(--primary-text)' }}
+                        className="font-mono-code text-[13px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
                       >
                         {r.ticket_id}
                       </Link>
                       {r.department ? (
-                        <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-[11px] mt-0.5 text-muted">
                           {r.department}
                         </div>
                       ) : null}
@@ -394,20 +386,20 @@ export const PredictiveSlaPage: React.FC = () => {
                         }
                       />
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[13px] font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                    <td className="px-4 py-3 whitespace-nowrap font-mono-code text-[13px] font-semibold tabular-nums text-ink">
                       {formatPercent(r.risk)}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text)' }}>
+                      <div className="font-mono-code text-[12px] tabular-nums text-ink">
                         Conf: {formatConfidence(r.data_confidence)} · n={r.sample_size_n}
                         {r.low_data ? ' (thin data)' : ''}
                       </div>
-                      <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[12px] mt-0.5 text-muted">
                         {r.basis_text || 'Historical category SLA baseline'}
                       </div>
                     </td>
                     <td className="px-4 py-3 max-w-[360px]">
-                      <div className="text-[13px] leading-5" style={{ color: 'var(--text)' }}>
+                      <div className="text-[13px] leading-5 text-ink">
                         {r.explanation || 'No explanation attached'}
                       </div>
                     </td>
@@ -421,27 +413,24 @@ export const PredictiveSlaPage: React.FC = () => {
 
       {/* Empirical P50 / P75 / P90 Baseline Table */}
       <Card padding="none" className="overflow-hidden">
-        <div className="px-4 py-3 hairline-b flex items-center justify-between gap-2">
-          <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
+        <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+          <h2 className="text-[15px] font-semibold text-ink">
             {trBaselinesTitle} (P50 / P75 / P90)
           </h2>
-          <span className="font-mono-code text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+          <span className="font-mono-code text-[12px] tabular-nums text-muted">
             {baselines.length} category cohorts
           </span>
         </div>
 
         {baselines.length === 0 ? (
-          <div className="p-4 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+          <div className="p-4 text-[13px] text-muted">
             No empirical baseline cohorts returned yet.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
-              <thead>
-                <tr
-                  style={{ backgroundColor: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                  className="h-11 hairline-b text-[12px] font-semibold"
-                >
+              <thead className="sticky top-0 z-10 bg-raised">
+                <tr className="h-9 bg-raised text-muted border-b border-line text-[12px] font-semibold">
                   <th className="px-4"><Tr text="Category" /></th>
                   <th className="px-4"><Tr text="Sample n" /></th>
                   <th className="px-4"><Tr text="SLA Target" /></th>
@@ -451,23 +440,23 @@ export const PredictiveSlaPage: React.FC = () => {
                   <th className="px-4"><Tr text="Hist. Breach Rate" /></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border)]">
+              <tbody className="divide-y divide-line">
                 {baselines.map((b, idx) => (
-                  <tr key={`${b.category_id}-${b.taluka ?? idx}`}>
+                  <tr key={`${b.category_id}-${b.taluka ?? idx}`} className="hover:bg-raised/60 transition-colors">
                     <td className="px-4 py-2.5">
-                      <div className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                      <div className="text-[13px] font-semibold text-ink">
                         {b.category}
                         {b.subcategory ? ` · ${b.subcategory}` : ''}
                       </div>
-                      <div className="font-mono-code text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="font-mono-code text-[11px] text-muted">
                         {b.category_id} {b.taluka ? `· ${b.taluka}` : ''}
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums">{b.sample_size_n}</td>
-                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums">{b.sla_days}d</td>
-                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums">{b.p50_days.toFixed(1)}d</td>
-                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums">{b.p75_days.toFixed(1)}d</td>
-                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums">{b.p90_days.toFixed(1)}d</td>
+                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums text-ink">{b.sample_size_n}</td>
+                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums text-ink">{b.sla_days}d</td>
+                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums text-ink">{b.p50_days.toFixed(1)}d</td>
+                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums text-ink">{b.p75_days.toFixed(1)}d</td>
+                    <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums text-ink">{b.p90_days.toFixed(1)}d</td>
                     <td className="px-4 py-2.5 font-mono-code text-[12px] tabular-nums">
                       <StatusChip
                         label={formatPercent(b.breach_rate)}

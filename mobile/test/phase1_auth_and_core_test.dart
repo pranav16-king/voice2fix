@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:swag_citizen_mobile/app_router.dart';
@@ -20,9 +21,38 @@ import 'package:swag_citizen_mobile/features/auth/login_screen.dart';
 
 class MockApiClient extends Mock implements ApiClient {}
 
+void _stubEmptyDashboard(MockApiClient mockApi) {
+  for (final path in const <String>['/api/citizen/dashboard', '/api/grievances']) {
+    when(
+      () => mockApi.get<dynamic>(
+        path,
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((_) async {
+      return Response<dynamic>(
+        requestOptions: RequestOptions(path: path),
+        statusCode: 200,
+        data: const <String, dynamic>{
+          'counts': <String, dynamic>{
+            'total': 0,
+            'pending': 0,
+            'in_progress': 0,
+            'resolved': 0,
+          },
+          'tickets': <Map<String, dynamic>>[],
+          'grievances': <Map<String, dynamic>>[],
+        },
+      );
+    });
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
+  AppMotion.enableContinuousAnimations = false;
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -31,57 +61,61 @@ void main() {
 
   group('Theme tokens & typography', () {
     test('light and dark color palettes match SKILL.md hex specs', () {
-      expect(AppColors.light.background, const Color(0xFFF5F7FC));
+      expect(AppColors.light.background, const Color(0xFFF7F5EF));
       expect(AppColors.light.surface, const Color(0xFFFFFFFF));
-      expect(AppColors.light.surfaceAlt, const Color(0xFFEDF2FA));
-      expect(AppColors.light.border, const Color(0xFFE2E8F4));
-      expect(AppColors.light.primary, const Color(0xFF2166E8));
-      expect(AppColors.light.primaryDark, const Color(0xFF1A54C7));
-      expect(AppColors.light.primaryLight, const Color(0xFFEAF2FF));
-      expect(AppColors.light.secondary, const Color(0xFFFF861F));
-      expect(AppColors.light.textPrimary, const Color(0xFF0F1B3D));
-      expect(AppColors.light.textSecondary, const Color(0xFF5B6B8C));
+      expect(AppColors.light.surfaceAlt, const Color(0xFFF1EEE7));
+      expect(AppColors.light.border, const Color(0xFFE4E0D6));
+      expect(AppColors.light.primary, const Color(0xFF3F63C8));
+      expect(AppColors.light.primaryDark, const Color(0xFF2F4BA0));
+      expect(AppColors.light.primaryLight, const Color(0xFFDCE6FB));
+      expect(AppColors.light.secondary, const Color(0xFFF28A2E));
+      expect(AppColors.light.textPrimary, const Color(0xFF1B1A1F));
+      expect(AppColors.light.textSecondary, const Color(0xFF55535B));
 
-      expect(AppColors.dark.background, const Color(0xFF0B1220));
-      expect(AppColors.dark.surface, const Color(0xFF131C2E));
-      expect(AppColors.dark.surfaceAlt, const Color(0xFF1B2640));
-      expect(AppColors.dark.border, const Color(0xFF22304A));
-      expect(AppColors.dark.primary, const Color(0xFF60A5FA));
-      expect(AppColors.dark.primaryStrong, const Color(0xFF3B6EF0));
-      expect(AppColors.dark.secondary, const Color(0xFFFF9F47));
-      expect(AppColors.dark.textPrimary, const Color(0xFFEAF0FF));
-      expect(AppColors.dark.textSecondary, const Color(0xFF9FB0D1));
+      expect(AppColors.green.panelTint, const Color(0xFFEEF4EE));
+      expect(AppColors.green.accent, const Color(0xFF2F9E6B));
+      expect(AppColors.green.accentInk, const Color(0xFF1F6F4A));
+
+      expect(AppColors.lavender.panelTint, const Color(0xFFF0EAF6));
+      expect(AppColors.lavender.accent, const Color(0xFFB79CF2));
+      expect(AppColors.lavender.accentInk, const Color(0xFF5A3E8E));
+      expect(AppColors.lavender.onPrimary, const Color(0xFF1B1A1F));
     });
 
     test('Devanagari text theme applies +10% line-height over English', () {
       final enTheme = AppTheme.buildTextTheme(AppColors.light, AppLanguage.en);
       final mrTheme = AppTheme.buildTextTheme(AppColors.light, AppLanguage.mr);
 
-      expect(enTheme.bodyLarge!.height, closeTo(1.60, 0.01));
-      expect(mrTheme.bodyLarge!.height, closeTo(1.76, 0.01));
+      expect(enTheme.bodyLarge!.height, closeTo(22 / 15, 0.01));
+      expect(mrTheme.bodyLarge!.height, closeTo((22 / 15) * 1.10, 0.01));
     });
   });
 
   group('TranslationService LRU cache', () {
-    test('caches translations and evicts least recently used entries', () async {
+    test('caches translations and evicts least recently used entries',
+        () async {
       final mockApi = MockApiClient();
       var callCount = 0;
 
       when(
         () => mockApi.post<dynamic>(
-          '/api/translate',
+          '/translate',
           data: any(named: 'data'),
           options: any(named: 'options'),
         ),
       ).thenAnswer((invocation) async {
         callCount++;
         final body = invocation.namedArguments[#data] as Map<String, dynamic>;
-        final text = body['text'] as String;
-        expect(body['target'], 'mr');
+        final texts = (body['texts'] as List<dynamic>).cast<String>();
+        final text = texts.first;
+        expect(body['lang'], 'mr');
         return Response<dynamic>(
-          requestOptions: RequestOptions(path: '/api/translate'),
+          requestOptions: RequestOptions(path: '/translate'),
           statusCode: 200,
-          data: <String, dynamic>{'translated_text': 'MR:$text'},
+          data: <String, dynamic>{
+            'translated': <String>['MR:$text'],
+            'translated_text': 'MR:$text',
+          },
         );
       });
 
@@ -90,8 +124,10 @@ void main() {
         maxCacheEntries: 2,
       );
 
-      expect(await service.translate('pothole', targetLang: 'mr'), 'MR:pothole');
-      expect(await service.translate('pothole', targetLang: 'mr'), 'MR:pothole');
+      expect(
+          await service.translate('pothole', targetLang: 'mr'), 'MR:pothole');
+      expect(
+          await service.translate('pothole', targetLang: 'mr'), 'MR:pothole');
       expect(callCount, 1);
 
       expect(await service.translate('water', targetLang: 'mr'), 'MR:water');
@@ -118,6 +154,41 @@ void main() {
 
       final prefs = await SharedPreferences.getInstance();
       final mockApi = MockApiClient();
+      when(
+        () => mockApi.post<dynamic>(
+          '/translate',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((invocation) async {
+        final body = invocation.namedArguments[#data] as Map<String, dynamic>;
+        final texts = (body['texts'] as List<dynamic>).cast<String>();
+        final target = body['lang']?.toString() ?? 'en';
+        final translated = texts.map((s) {
+          if (s == 'Sign in to continue') {
+            return target == 'mr'
+                ? 'पुढे जाण्यासाठी साइन इन करा'
+                : 'आगे बढ़ने के लिए साइन इन करें';
+          }
+          return s;
+        }).toList();
+        return Response<dynamic>(
+          requestOptions: RequestOptions(path: '/translate'),
+          statusCode: 200,
+          data: <String, dynamic>{'translated': translated},
+        );
+      });
+      when(
+        () => mockApi.post<dynamic>(
+          '/set-language',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) async => Response<dynamic>(
+            requestOptions: RequestOptions(path: '/set-language'),
+            statusCode: 200,
+            data: <String, dynamic>{'lang': 'mr'},
+          ));
 
       await tester.pumpWidget(
         ProviderScope(
@@ -148,7 +219,8 @@ void main() {
       expect(find.text('Sign in to continue'), findsOneWidget);
     });
 
-    testWidgets('SplashScreen validates JWT via /api/auth/me and routes to /app',
+    testWidgets(
+        'SplashScreen validates JWT via /api/auth/me and routes to /app',
         (tester) async {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1.0;
@@ -160,6 +232,42 @@ void main() {
       });
       final prefs = await SharedPreferences.getInstance();
       final mockApi = MockApiClient();
+      when(
+        () => mockApi.post<dynamic>(
+          '/translate',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((invocation) async {
+        final body = invocation.namedArguments[#data] as Map<String, dynamic>;
+        final texts = (body['texts'] as List<dynamic>).cast<String>();
+        final target = body['lang']?.toString() ?? 'en';
+        final translated = texts.map((s) {
+          if (s == 'Sign in to continue') {
+            return target == 'mr'
+                ? 'पुढे जाण्यासाठी साइन इन करा'
+                : 'आगे बढ़ने के लिए साइन इन करें';
+          }
+          return s;
+        }).toList();
+        return Response<dynamic>(
+          requestOptions: RequestOptions(path: '/translate'),
+          statusCode: 200,
+          data: <String, dynamic>{'translated': translated},
+        );
+      });
+      when(
+        () => mockApi.post<dynamic>(
+          '/set-language',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) async => Response<dynamic>(
+            requestOptions: RequestOptions(path: '/set-language'),
+            statusCode: 200,
+            data: <String, dynamic>{'lang': 'mr'},
+          ));
+      _stubEmptyDashboard(mockApi);
 
       when(
         () => mockApi.get<dynamic>(
@@ -205,15 +313,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1600));
       await tester.pumpAndSettle();
 
-      expect(find.text('Dashboard'), findsOneWidget);
-      expect(find.text('Speak'), findsOneWidget);
-      expect(find.text('Profile'), findsOneWidget);
-      await tester.tap(find.text('Profile'));
+      expect(find.byIcon(LucideIcons.activity), findsOneWidget);
+      expect(find.byIcon(LucideIcons.clipboardList), findsOneWidget);
+      expect(find.byIcon(LucideIcons.messageCircle), findsOneWidget);
+      expect(find.byIcon(LucideIcons.user), findsOneWidget);
+      await tester.tap(find.byIcon(LucideIcons.user));
       await tester.pumpAndSettle();
       expect(find.text('Aarav Deshmukh'), findsOneWidget);
     });
 
-    testWidgets('LoginScreen switches language immediately between MR / EN / HI',
+    testWidgets(
+        'LoginScreen switches language immediately between MR / EN / HI',
         (tester) async {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1.0;
@@ -222,6 +332,41 @@ void main() {
 
       final prefs = await SharedPreferences.getInstance();
       final mockApi = MockApiClient();
+      when(
+        () => mockApi.post<dynamic>(
+          '/translate',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((invocation) async {
+        final body = invocation.namedArguments[#data] as Map<String, dynamic>;
+        final texts = (body['texts'] as List<dynamic>).cast<String>();
+        final target = body['lang']?.toString() ?? 'en';
+        final translated = texts.map((s) {
+          if (s == 'Sign in to continue') {
+            return target == 'mr'
+                ? 'पुढे जाण्यासाठी साइन इन करा'
+                : 'आगे बढ़ने के लिए साइन इन करें';
+          }
+          return s;
+        }).toList();
+        return Response<dynamic>(
+          requestOptions: RequestOptions(path: '/translate'),
+          statusCode: 200,
+          data: <String, dynamic>{'translated': translated},
+        );
+      });
+      when(
+        () => mockApi.post<dynamic>(
+          '/set-language',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) async => Response<dynamic>(
+            requestOptions: RequestOptions(path: '/set-language'),
+            statusCode: 200,
+            data: <String, dynamic>{'lang': 'mr'},
+          ));
 
       await tester.pumpWidget(
         ProviderScope(
@@ -254,12 +399,14 @@ void main() {
       final marathiBtn = find.text('मराठी');
       await tester.ensureVisible(marathiBtn);
       await tester.tap(marathiBtn);
+      await tester.pump();
       await tester.pumpAndSettle();
       expect(find.text('पुढे जाण्यासाठी साइन इन करा'), findsOneWidget);
 
       final hindiBtn = find.text('हिंदी');
       await tester.ensureVisible(hindiBtn);
       await tester.tap(hindiBtn);
+      await tester.pump();
       await tester.pumpAndSettle();
       expect(find.text('आगे बढ़ने के लिए साइन इन करें'), findsOneWidget);
     });
@@ -274,6 +421,42 @@ void main() {
 
       final prefs = await SharedPreferences.getInstance();
       final mockApi = MockApiClient();
+      when(
+        () => mockApi.post<dynamic>(
+          '/translate',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((invocation) async {
+        final body = invocation.namedArguments[#data] as Map<String, dynamic>;
+        final texts = (body['texts'] as List<dynamic>).cast<String>();
+        final target = body['lang']?.toString() ?? 'en';
+        final translated = texts.map((s) {
+          if (s == 'Sign in to continue') {
+            return target == 'mr'
+                ? 'पुढे जाण्यासाठी साइन इन करा'
+                : 'आगे बढ़ने के लिए साइन इन करें';
+          }
+          return s;
+        }).toList();
+        return Response<dynamic>(
+          requestOptions: RequestOptions(path: '/translate'),
+          statusCode: 200,
+          data: <String, dynamic>{'translated': translated},
+        );
+      });
+      when(
+        () => mockApi.post<dynamic>(
+          '/set-language',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) async => Response<dynamic>(
+            requestOptions: RequestOptions(path: '/set-language'),
+            statusCode: 200,
+            data: <String, dynamic>{'lang': 'mr'},
+          ));
+      _stubEmptyDashboard(mockApi);
 
       when(
         () => mockApi.post<dynamic>(
@@ -339,7 +522,8 @@ void main() {
       expect(find.text('Email address is required'), findsOneWidget);
       expect(find.text('Password is required'), findsOneWidget);
       expect(
-        find.text('Accept the Terms & Conditions and Privacy Policy to continue'),
+        find.text(
+            'Accept the Terms & Conditions and Privacy Policy to continue'),
         findsOneWidget,
       );
 
@@ -359,10 +543,11 @@ void main() {
       await tester.tap(submitButton);
       await tester.pumpAndSettle();
 
-      expect(find.text('Dashboard'), findsOneWidget);
-      expect(find.text('Speak'), findsOneWidget);
-      expect(find.text('Profile'), findsOneWidget);
-      await tester.tap(find.text('Profile'));
+      expect(find.byIcon(LucideIcons.activity), findsOneWidget);
+      expect(find.byIcon(LucideIcons.clipboardList), findsOneWidget);
+      expect(find.byIcon(LucideIcons.messageCircle), findsOneWidget);
+      expect(find.byIcon(LucideIcons.user), findsOneWidget);
+      await tester.tap(find.byIcon(LucideIcons.user));
       await tester.pumpAndSettle();
       expect(find.text('Priya Kulkarni'), findsOneWidget);
     });
@@ -376,6 +561,41 @@ void main() {
 
       final prefs = await SharedPreferences.getInstance();
       final mockApi = MockApiClient();
+      when(
+        () => mockApi.post<dynamic>(
+          '/translate',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((invocation) async {
+        final body = invocation.namedArguments[#data] as Map<String, dynamic>;
+        final texts = (body['texts'] as List<dynamic>).cast<String>();
+        final target = body['lang']?.toString() ?? 'en';
+        final translated = texts.map((s) {
+          if (s == 'Sign in to continue') {
+            return target == 'mr'
+                ? 'पुढे जाण्यासाठी साइन इन करा'
+                : 'आगे बढ़ने के लिए साइन इन करें';
+          }
+          return s;
+        }).toList();
+        return Response<dynamic>(
+          requestOptions: RequestOptions(path: '/translate'),
+          statusCode: 200,
+          data: <String, dynamic>{'translated': translated},
+        );
+      });
+      when(
+        () => mockApi.post<dynamic>(
+          '/set-language',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) async => Response<dynamic>(
+            requestOptions: RequestOptions(path: '/set-language'),
+            statusCode: 200,
+            data: <String, dynamic>{'lang': 'mr'},
+          ));
 
       when(
         () => mockApi.post<dynamic>(

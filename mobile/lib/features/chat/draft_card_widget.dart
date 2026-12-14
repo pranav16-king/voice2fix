@@ -21,8 +21,10 @@ class DraftCardWidget extends ConsumerStatefulWidget {
     this.onModify,
     this.onCancel,
     this.onAddPhoto,
+    this.onContinueWithoutPhoto,
     this.onRemovePhoto,
     this.onTapMissingDetail,
+    this.onUseCurrentLocation,
   });
 
   final GrievanceDraft draft;
@@ -33,8 +35,10 @@ class DraftCardWidget extends ConsumerStatefulWidget {
   final VoidCallback? onModify;
   final VoidCallback? onCancel;
   final VoidCallback? onAddPhoto;
+  final VoidCallback? onContinueWithoutPhoto;
   final ValueChanged<String>? onRemovePhoto;
   final ValueChanged<String>? onTapMissingDetail;
+  final VoidCallback? onUseCurrentLocation;
 
   @override
   ConsumerState<DraftCardWidget> createState() => _DraftCardWidgetState();
@@ -43,6 +47,7 @@ class DraftCardWidget extends ConsumerStatefulWidget {
 class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
   bool _showEnglish = false;
   bool _expandedDescription = false;
+  bool _showVersionHistory = false;
 
   StatusChipVariant _urgencyVariant(DraftUrgency u) {
     switch (u) {
@@ -93,13 +98,7 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
       decoration: BoxDecoration(
         color: colors.surface,
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: draft.changedFields.isNotEmpty
-              ? colors.primary.withValues(alpha: 0.45)
-              : colors.border,
-          width: draft.changedFields.isNotEmpty ? 1.5 : 1,
-        ),
-        boxShadow: AppShadows.card(colors),
+        boxShadow: AppShadows.shadow1,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -212,9 +211,9 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
             ),
           ],
 
-          const SizedBox(height: AppSpacing.s12),
+          const SizedBox(height: AppSpacing.s8),
           Divider(height: 1, color: colors.border),
-          const SizedBox(height: AppSpacing.s12),
+          const SizedBox(height: AppSpacing.s8),
 
           // Category & Urgency row
           Container(
@@ -266,7 +265,7 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
 
           const SizedBox(height: AppSpacing.s12),
 
-          // Location
+          // Location (Taluka & Locality two-column compact view when available)
           Container(
             padding: locationChanged
                 ? const EdgeInsets.symmetric(
@@ -280,38 +279,94 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                     borderRadius: BorderRadius.circular(AppRadius.sm),
                   )
                 : null,
-            child: Row(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Icon(
-                    LucideIcons.mapPin,
-                    size: 16,
-                    color: locationChanged ? colors.warning : colors.primary,
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.s8),
-                Expanded(
-                  child: Column(
+                if (draft.broadLocationTaluka.isNotEmpty ||
+                    draft.broadLocationLocality.isNotEmpty)
+                  Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        draft.location.isNotEmpty
-                            ? draft.location
-                            : strings.locationField,
-                        style: context.appText.bodyLarge?.copyWith(
-                          fontWeight: FontWeight.w500,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              strings.talukaField,
+                              style: context.appText.bodySmall,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              draft.broadLocationTaluka.isNotEmpty
+                                  ? draft.broadLocationTaluka
+                                  : '—',
+                              style: context.appText.bodyLarge?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (draft.ward.isNotEmpty)
-                        Text(
-                          draft.ward,
-                          style: context.appText.bodySmall,
+                      const SizedBox(width: AppSpacing.s12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              strings.localityField,
+                              style: context.appText.bodySmall,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              draft.broadLocationLocality.isNotEmpty
+                                  ? draft.broadLocationLocality
+                                  : (draft.location.isNotEmpty
+                                      ? draft.location
+                                      : '—'),
+                              style: context.appText.bodyLarge?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
                         ),
+                      ),
+                    ],
+                  )
+                else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          LucideIcons.mapPin,
+                          size: 16,
+                          color: locationChanged ? colors.warning : colors.primary,
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              draft.location.isNotEmpty
+                                  ? draft.location
+                                  : strings.locationField,
+                              style: context.appText.bodyLarge?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            if (draft.ward.isNotEmpty)
+                              Text(
+                                draft.ward,
+                                style: context.appText.bodySmall,
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
-                ),
               ],
             ),
           ),
@@ -407,112 +462,174 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                 );
               }).toList(growable: false),
             ),
-          ],
-
-          // Photos strip
-          const SizedBox(height: AppSpacing.s12),
-          Row(
-            children: [
-              Text(
-                '${strings.photosField} (${draft.attachments.length})',
-                style: context.appText.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w600,
+            if (draft.missingDetails.contains('location') &&
+                widget.onUseCurrentLocation != null) ...[
+              const SizedBox(height: AppSpacing.s8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: widget.onUseCurrentLocation,
+                  icon: const Icon(LucideIcons.mapPin, size: 16),
+                  label: Text(strings.useGpsTooltip),
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: AppSpacing.s8),
-          SizedBox(
-            height: 76,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
+          ],
+
+          // Photos strip: only show thumbnails when images exist, plus compact optional prompt when open & undecided.
+          if (draft.attachments.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s12),
+            Row(
               children: [
-                ...draft.attachments.map((att) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: AppSpacing.s8),
-                    child: Stack(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(AppRadius.md),
-                          child: Container(
-                            width: 72,
-                            height: 72,
-                            color: colors.surfaceAlt,
-                            child: _AttachmentThumbImage(
-                              attachment: att,
-                              baseUrl: baseUrl,
-                            ),
-                          ),
-                        ),
-                        if (widget.onRemovePhoto != null && !draft.isConfirmed)
-                          Positioned(
-                            top: 2,
-                            right: 2,
-                            child: InkWell(
-                              onTap: () => widget.onRemovePhoto!(att.attId),
-                              child: Container(
-                                width: 22,
-                                height: 22,
-                                decoration: BoxDecoration(
-                                  color: colors.textPrimary
-                                      .withValues(alpha: 0.78),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  LucideIcons.x,
-                                  size: 12,
-                                  color: colors.surface,
-                                ),
+                Text(
+                  '${strings.photosField} (${draft.attachments.length})',
+                  style: context.appText.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.s8),
+            SizedBox(
+              height: 76,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  ...draft.attachments.map((att) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: AppSpacing.s8),
+                      child: Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            child: Container(
+                              width: 72,
+                              height: 72,
+                              color: colors.surfaceAlt,
+                              child: _AttachmentThumbImage(
+                                attachment: att,
+                                baseUrl: baseUrl,
                               ),
                             ),
                           ),
-                      ],
-                    ),
-                  );
-                }),
-                if (widget.onAddPhoto != null &&
-                    !draft.isConfirmed &&
-                    !draft.isCancelled)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    onTap: widget.onAddPhoto,
-                    child: Container(
-                      width: 76,
-                      height: 72,
-                      padding: const EdgeInsets.all(AppSpacing.s4),
-                      decoration: BoxDecoration(
-                        color: colors.surfaceAlt,
-                        borderRadius: BorderRadius.circular(AppRadius.md),
-                        border: Border.all(
-                          color: colors.primary.withValues(alpha: 0.45),
+                          if (widget.onRemovePhoto != null && !draft.isConfirmed)
+                            Positioned(
+                              top: 2,
+                              right: 2,
+                              child: InkWell(
+                                onTap: () => widget.onRemovePhoto!(att.attId),
+                                child: Container(
+                                  width: 22,
+                                  height: 22,
+                                  decoration: BoxDecoration(
+                                    color: colors.textPrimary
+                                        .withValues(alpha: 0.78),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    LucideIcons.x,
+                                    size: 12,
+                                    color: colors.surface,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
+                  if (widget.onAddPhoto != null &&
+                      !draft.isConfirmed &&
+                      !draft.isCancelled)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      onTap: widget.onAddPhoto,
+                      child: Container(
+                        width: 76,
+                        height: 72,
+                        padding: const EdgeInsets.all(AppSpacing.s4),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceAlt,
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          border: Border.all(
+                            color: colors.primary.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              LucideIcons.plus,
+                              size: 18,
+                              color: colors.primary,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              strings.addPhotoLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: context.appText.labelSmall?.copyWith(
+                                color: colors.primary,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            LucideIcons.plus,
-                            size: 18,
-                            color: colors.primary,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            strings.addPhotoLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: context.appText.labelSmall?.copyWith(
-                              color: colors.primary,
-                              fontSize: 10,
-                            ),
-                          ),
-                        ],
+                    ),
+                ],
+              ),
+            ),
+          ] else if (widget.showActions &&
+              !draft.isConfirmed &&
+              !draft.isCancelled &&
+              !draft.photoDeclined &&
+              widget.onAddPhoto != null) ...[
+            const SizedBox(height: AppSpacing.s8),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s12,
+                vertical: AppSpacing.s8,
+              ),
+              decoration: BoxDecoration(
+                color: HealthOsTokens.bgScreen,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: colors.border),
+              ),
+              child: Row(
+                children: [
+                  Icon(LucideIcons.camera, size: 15, color: colors.textSecondary),
+                  const SizedBox(width: AppSpacing.s8),
+                  Expanded(
+                    child: Text(
+                      strings.optionalPhotoPrompt,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.appText.bodySmall?.copyWith(
+                        color: colors.textPrimary,
+                        fontSize: 12,
                       ),
                     ),
                   ),
-              ],
+                  const SizedBox(width: AppSpacing.s8),
+                  HealthOsChip(
+                    label: strings.addPhotoLabel,
+                    variant: HealthOsChipVariant.softAccent,
+                    onTap: widget.onAddPhoto,
+                  ),
+                  if (widget.onContinueWithoutPhoto != null) ...[
+                    const SizedBox(width: 4),
+                    HealthOsChip(
+                      label: strings.continueWithoutPhotoLabel,
+                      variant: HealthOsChipVariant.outline,
+                      onTap: widget.onContinueWithoutPhoto,
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
+          ],
 
           const SizedBox(height: AppSpacing.s12),
           AiDraftDisclaimerPill(
@@ -521,39 +638,171 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
             confidenceLabel: strings.aiConfidenceLabel,
           ),
 
+          if (draft.versions.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s8),
+            TextButton.icon(
+              onPressed: () =>
+                  setState(() => _showVersionHistory = !_showVersionHistory),
+              icon: Icon(
+                _showVersionHistory
+                    ? LucideIcons.chevronUp
+                    : LucideIcons.history,
+                size: 16,
+              ),
+              label: Text(strings.draftHistoryLabel(draft.versions.length)),
+              style: TextButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s4),
+              ),
+            ),
+            if (_showVersionHistory)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(AppSpacing.s12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceAlt.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: colors.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: draft.versions.map((version) {
+                    final timestamp = version.timestamp?.toLocal();
+                    final stamp = timestamp == null
+                        ? null
+                        : '${timestamp.year.toString().padLeft(4, '0')}-${timestamp.month.toString().padLeft(2, '0')}-${timestamp.day.toString().padLeft(2, '0')} ${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')}';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.s8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Icon(LucideIcons.gitCommitHorizontal,
+                                size: 15, color: colors.primary),
+                          ),
+                          const SizedBox(width: AppSpacing.s8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                    'v${version.version} · ${version.changeSource}',
+                                    style: context.appText.labelMedium
+                                        ?.copyWith(
+                                            fontWeight: FontWeight.w700)),
+                                const SizedBox(height: 2),
+                                Text(version.summary,
+                                    style: context.appText.bodySmall),
+                                if (version.changedFields.isNotEmpty)
+                                  Text(version.changedFields.join(', '),
+                                      style: context.appText.labelSmall
+                                          ?.copyWith(
+                                              color: colors.textSecondary)),
+                                if (stamp != null)
+                                  Text(stamp,
+                                      style: context.appText.labelSmall
+                                          ?.copyWith(
+                                              color: colors.textSecondary)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(growable: false),
+                ),
+              ),
+          ],
+
           if (widget.showActions &&
               !draft.isConfirmed &&
               !draft.isCancelled) ...[
-            const SizedBox(height: AppSpacing.s16),
-            PrimaryButton(
-              label: strings.confirmSubmitDraft,
-              leadingIcon: LucideIcons.circleCheck,
-              isLoading: widget.isConfirming,
-              onPressed: widget.onConfirm,
-            ),
-            const SizedBox(height: AppSpacing.s8),
+            const SizedBox(height: AppSpacing.s12),
             Row(
               children: [
-                Expanded(
-                  child: SecondaryButton(
-                    label: strings.editModifyDraft,
-                    leadingIcon: LucideIcons.pencil,
-                    onPressed: widget.onModify,
+                if (widget.onModify != null) ...[
+                  Expanded(
+                    flex: 2,
+                    child: SizedBox(
+                      height: 40,
+                      child: OutlinedButton.icon(
+                        onPressed: widget.onModify,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: colors.textPrimary,
+                          side: BorderSide(color: colors.border),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppRadius.full),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        icon: const Icon(LucideIcons.pencil, size: 14),
+                        label: Text(
+                          strings.editModifyDraft,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.appText.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: AppSpacing.s8),
-                SizedBox(
-                  height: AppSpacing.s48,
-                  child: TextButton(
-                    onPressed: widget.onCancel,
-                    child: Text(
-                      strings.cancelDraft,
-                      style: context.appText.labelLarge?.copyWith(
-                        color: colors.danger,
+                  const SizedBox(width: AppSpacing.s8),
+                ],
+                Expanded(
+                  flex: 3,
+                  child: SizedBox(
+                    height: 40,
+                    child: FilledButton.icon(
+                      onPressed: widget.isConfirming ? null : widget.onConfirm,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: HealthOsTokens.ink800,
+                        foregroundColor: HealthOsTokens.onDark,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.full),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      icon: widget.isConfirming
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: HealthOsTokens.onDark,
+                              ),
+                            )
+                          : const Icon(LucideIcons.circleCheck, size: 15),
+                      label: Text(
+                        strings.confirmSubmitDraft,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.appText.labelMedium?.copyWith(
+                          color: HealthOsTokens.onDark,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
                 ),
+                if (widget.onCancel != null) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: strings.cancelDraft,
+                    onPressed: widget.onCancel,
+                    icon: Icon(
+                      LucideIcons.x,
+                      size: 16,
+                      color: colors.textMuted,
+                    ),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 34,
+                      height: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                  ),
+                ],
               ],
             ),
           ],

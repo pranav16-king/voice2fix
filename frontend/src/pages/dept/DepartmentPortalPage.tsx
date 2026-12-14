@@ -92,11 +92,11 @@ const WorkOrderSummaryText: React.FC<{ wo: WorkOrder }> = ({ wo }) => {
 
   return (
     <div className="flex flex-col gap-1 min-w-0">
-      <div className="text-[12px] font-semibold" style={{ color: 'var(--primary-text)' }}>
+      <div className="text-[12px] font-semibold text-muted">
         {translatedCat}
         {translatedSubcat ? ` · ${translatedSubcat}` : ''}
       </div>
-      <p className="text-[13px] leading-5 line-clamp-2" style={{ color: 'var(--text)' }}>
+      <p className="text-[13px] leading-5 line-clamp-2 text-ink">
         {translatedSummary}
       </p>
       {wo.ai_summary_unverified !== false ? <UnverifiedAiBadge className="self-start" /> : null}
@@ -365,14 +365,14 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[56px]">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-[22px] lg:text-[24px] font-bold leading-8" style={{ color: 'var(--text)' }}>
+            <h1 className="text-[22px] lg:text-[24px] font-bold leading-8 text-ink">
               {trTitle}
             </h1>
             {effectiveDeptId ? (
-              <StatusChip label={effectiveDeptId} tone="primary" />
+              <StatusChip label={effectiveDeptId} tone="neutral" />
             ) : null}
           </div>
-          <p className="text-[14px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          <p className="text-[14px] mt-0.5 text-muted">
             <Tr text={effectiveDeptName} />
           </p>
         </div>
@@ -405,62 +405,58 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
         <>
           {/* 4 Compact Equal-Height KPI Cards (tabular-nums, no sparklines) */}
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-6">
-            <Card>
-              <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+            <Card className="min-h-[88px]">
+              <div className="text-[13px] font-semibold text-muted">
                 {trAssignedKpi}
               </div>
-              <div
-                className="text-[28px] font-semibold leading-none mt-2 tabular-nums"
-                style={{ color: 'var(--text)' }}
-              >
+              <div className="text-[28px] font-semibold leading-none mt-2 tabular-nums text-ink">
                 {kpis.activeCount}
               </div>
-              <div className="text-[12px] mt-2 tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[12px] mt-2 tabular-nums text-muted">
                 {workOrders.length} <Tr text="total assigned" />
               </div>
             </Card>
 
-            <Card>
-              <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+            <Card className="min-h-[88px]">
+              <div className="text-[13px] font-semibold text-muted">
                 {trInProgressKpi}
               </div>
-              <div
-                className="text-[28px] font-semibold leading-none mt-2 tabular-nums"
-                style={{ color: 'var(--primary-text)' }}
-              >
+              <div className="text-[28px] font-semibold leading-none mt-2 tabular-nums text-ink">
                 {kpis.inProgressCount}
               </div>
-              <div className="text-[12px] mt-2" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[12px] mt-2 text-muted">
                 <Tr text="Field execution active" />
               </div>
             </Card>
 
-            <Card>
-              <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+            <Card className="min-h-[88px]">
+              <div className="text-[13px] font-semibold text-muted">
                 {trSlaRiskKpi}
               </div>
               <div
-                className="text-[28px] font-semibold leading-none mt-2 tabular-nums"
-                style={{ color: kpis.atRiskCount > 0 ? 'var(--warning)' : 'var(--text)' }}
+                className={`text-[28px] font-semibold leading-none mt-2 tabular-nums ${
+                  kpis.atRiskCount > 0 ? 'text-ask' : 'text-ink'
+                }`}
               >
                 {kpis.atRiskCount}
               </div>
-              <div className="text-[12px] mt-2" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[12px] mt-2 text-muted">
                 <Tr text="Due within 24h or overdue" />
               </div>
             </Card>
 
-            <Card>
-              <div className="text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+            <Card className="min-h-[88px]">
+              <div className="text-[13px] font-semibold text-muted">
                 {trDisputedKpi}
               </div>
               <div
-                className="text-[28px] font-semibold leading-none mt-2 tabular-nums"
-                style={{ color: kpis.disputedCount > 0 ? 'var(--danger)' : 'var(--text)' }}
+                className={`text-[28px] font-semibold leading-none mt-2 tabular-nums ${
+                  kpis.disputedCount > 0 ? 'text-block' : 'text-ink'
+                }`}
               >
                 {kpis.disputedCount}
               </div>
-              <div className="text-[12px] mt-2" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[12px] mt-2 text-muted">
                 <Tr text="Citizen disputes requiring review" />
               </div>
             </Card>
@@ -487,12 +483,11 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                       type="button"
                       onClick={() => setFilter(item.id)}
                       aria-pressed={active}
-                      style={{
-                        backgroundColor: active ? 'var(--primary-soft)' : 'var(--surface-alt)',
-                        color: active ? 'var(--primary-text)' : 'var(--text-muted)',
-                        border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-                      }}
-                      className="h-8 px-3 rounded-[8px] text-[12px] font-semibold transition-colors duration-120 cursor-pointer"
+                      className={`h-8 px-3 rounded-[8px] text-[12px] font-semibold border transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        active
+                          ? 'bg-accent text-on-accent border-accent'
+                          : 'bg-raised text-muted border-line hover:text-ink'
+                      }`}
                     >
                       <Tr text={item.label} />
                     </button>
@@ -522,16 +517,12 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             <Card>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-2.5">
-                  <AlertTriangle
-                    className="w-5 h-5 shrink-0 mt-0.5"
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--danger)' }}
-                  />
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-block" strokeWidth={1.75} />
                   <div>
-                    <div className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                    <div className="text-[14px] font-semibold text-ink">
                       <Tr text="Unable to load department work orders" />
                     </div>
-                    <p className="text-[13px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[13px] mt-0.5 text-muted">
                       {getApiErrorMessage(workOrdersQuery.error)}
                     </p>
                   </div>
@@ -549,15 +540,11 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
           ) : filteredOrders.length === 0 ? (
             <Card>
               <div className="py-8 text-center flex flex-col items-center gap-2">
-                <ClipboardCheck
-                  className="w-8 h-8"
-                  strokeWidth={1.75}
-                  style={{ color: 'var(--text-muted)' }}
-                />
-                <p className="text-[14px] font-semibold" style={{ color: 'var(--text)' }}>
+                <ClipboardCheck className="w-8 h-8 text-muted" strokeWidth={1.75} />
+                <p className="text-[14px] font-semibold text-ink">
                   <Tr text="No work orders match the current filter" />
                 </p>
-                <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] text-muted">
                   <Tr text="Switch filters or refresh to check for newly assigned civic work orders" />
                 </p>
               </div>
@@ -568,14 +555,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               <Card padding="none" className="hidden md:block overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr
-                        className="h-11 hairline-b text-[12px] font-semibold"
-                        style={{
-                          backgroundColor: 'var(--surface-alt)',
-                          color: 'var(--text-muted)',
-                        }}
-                      >
+                    <thead className="sticky top-0 z-10 bg-raised">
+                      <tr className="h-9 bg-raised border-b border-line text-[12px] font-semibold text-muted">
                         <th className="px-3 whitespace-nowrap"><Tr text="Work Order / Ticket" /></th>
                         <th className="px-3"><Tr text="Category & Summary" /></th>
                         <th className="px-3 whitespace-nowrap"><Tr text="Priority" /></th>
@@ -584,7 +565,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                         <th className="px-3 text-right whitespace-nowrap"><Tr text="Actions" /></th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-line">
                       {filteredOrders.map((wo) => {
                         const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
                         const pendingAccept = isPendingAccept(wo);
@@ -593,33 +574,29 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                           wo.status.toUpperCase() === 'ACCEPTED' ||
                           wo.status.toUpperCase() === 'DISPUTED' ||
                           wo.status.toUpperCase() === 'REOPENED';
+                        const rowTint = wo.is_disputed
+                          ? 'bg-block-bg/40 hover:bg-block-bg/65'
+                          : sla.atRisk && !resolved
+                            ? 'bg-ask-bg/40 hover:bg-ask-bg/65'
+                            : 'hover:bg-raised/70';
 
                         return (
                           <tr
                             key={wo.workorder_id}
-                            className="hairline-b last:border-b-0 transition-colors duration-120 hover:bg-[var(--surface-alt)]/50"
+                            className={`transition-colors duration-120 ${rowTint}`}
                           >
                             <td className="px-3 py-3 align-top whitespace-nowrap">
-                              <div
-                                className="font-mono-code text-[13px] font-semibold"
-                                style={{ color: 'var(--text)' }}
-                              >
+                              <div className="font-mono-code text-[13px] font-semibold text-ink">
                                 {wo.workorder_id}
                               </div>
-                              <div
-                                className="font-mono-code text-[12px] mt-0.5"
-                                style={{ color: 'var(--text-muted)' }}
-                              >
+                              <div className="font-mono-code text-[12px] mt-0.5 text-muted">
                                 {wo.ticket_id}
                               </div>
                             </td>
 
                             <td className="px-3 py-3 align-top max-w-[300px]">
                               <WorkOrderSummaryText wo={wo} />
-                              <div
-                                className="inline-flex items-center gap-1 text-[12px] mt-1.5"
-                                style={{ color: 'var(--text-muted)' }}
-                              >
+                              <div className="inline-flex items-center gap-1 text-[12px] mt-1.5 text-muted">
                                 <MapPin
                                   className="w-3.5 h-3.5 shrink-0"
                                   strokeWidth={1.75}
@@ -753,13 +730,10 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                       <div className="flex flex-col gap-3">
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <div className="font-mono-code text-[13px] font-semibold">
+                            <div className="font-mono-code text-[13px] font-semibold text-ink">
                               {wo.workorder_id}
                             </div>
-                            <div
-                              className="font-mono-code text-[12px]"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
+                            <div className="font-mono-code text-[12px] text-muted">
                               {wo.ticket_id}
                             </div>
                           </div>
@@ -777,7 +751,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                           {wo.is_disputed ? <StatusChip label="Disputed" tone="danger" /> : null}
                         </div>
 
-                        <div className="flex flex-col gap-2 pt-2 hairline-t">
+                        <div className="flex flex-col gap-2 pt-2 border-t border-line">
                           {pendingAccept ? (
                             <Button
                               variant="primary"
@@ -839,49 +813,39 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             <div className="flex flex-col gap-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-[18px] font-semibold" style={{ color: 'var(--text)' }}>
+                  <h2 className="text-[15px] font-semibold text-ink">
                     <Tr text="Department directory & contact email" />
                   </h2>
-                  <p className="text-[13px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[13px] mt-0.5 text-muted">
                     <Tr text="Update the operational email address used for work-order dispatches and Brevo verification" />
                   </p>
                 </div>
-                <Building2
-                  className="w-5 h-5 shrink-0"
-                  strokeWidth={1.75}
-                  style={{ color: 'var(--primary-text)' }}
-                />
+                <Building2 className="w-5 h-5 shrink-0 text-ink" strokeWidth={1.75} />
               </div>
 
               {currentDepartment ? (
-                <div
-                  className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-[12px] p-3.5 text-[13px]"
-                  style={{
-                    backgroundColor: 'var(--surface-alt)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-[12px] p-3.5 text-[13px] bg-raised border border-line">
                   <div>
-                    <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[12px] text-muted">
                       <Tr text="Department" />
                     </div>
-                    <div className="font-semibold mt-0.5">
+                    <div className="font-semibold mt-0.5 text-ink">
                       {currentDepartment.department_id} · {currentDepartment.department_name}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[12px] text-muted">
                       <Tr text="Webhook target" />
                     </div>
-                    <div className="font-mono-code text-[12px] mt-0.5">
+                    <div className="font-mono-code text-[12px] mt-0.5 text-ink">
                       {currentDepartment.mock_webhook_id || <Tr text="Configured" />}
                     </div>
                   </div>
                   <div className="sm:col-span-2">
-                    <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[12px] text-muted">
                       <Tr text="Jurisdiction" />
                     </div>
-                    <div className="mt-0.5">
+                    <div className="mt-0.5 text-ink">
                       {currentDepartment.jurisdiction_mapping || currentDepartment.jurisdiction_type}
                     </div>
                   </div>
@@ -923,16 +887,12 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             <div className="flex flex-col justify-between h-full gap-4">
               <div>
                 <div className="flex items-start justify-between gap-3">
-                  <h2 className="text-[18px] font-semibold" style={{ color: 'var(--text)' }}>
+                  <h2 className="text-[15px] font-semibold text-ink">
                     <Tr text="Password & Brevo verification" />
                   </h2>
-                  <KeyRound
-                    className="w-5 h-5 shrink-0"
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--primary-text)' }}
-                  />
+                  <KeyRound className="w-5 h-5 shrink-0 text-ink" strokeWidth={1.75} />
                 </div>
-                <p className="text-[13px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] mt-1 text-muted">
                   <Tr text="Trigger a password reset email via Brevo or update your personal sign-in email and security credentials." />
                 </p>
               </div>
@@ -984,29 +944,23 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             <div className={resolveOrder.before_photo_url ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4'}>
               {resolveOrder.before_photo_url ? (
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  <span className="text-[12px] font-semibold text-muted">
                     <Tr text="Before photo" />
                   </span>
                   <img
                     src={resolveOrder.before_photo_url}
                     alt="Before repair"
                     loading="lazy"
-                    className="w-full aspect-[4/3] object-cover rounded-[12px] hairline"
+                    className="w-full aspect-[4/3] object-cover rounded-[12px] border border-line"
                   />
                 </div>
               ) : null}
 
               <div className="flex flex-col gap-1.5">
-                <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                <span className="text-[12px] font-semibold text-muted">
                   <Tr text="After photo (visual verification)" />
                 </span>
-                <label
-                  className="w-full min-h-[180px] rounded-[12px] flex flex-col items-center justify-center gap-2 p-5 text-center cursor-pointer transition-colors duration-120 hover:bg-[var(--surface-alt)]"
-                  style={{
-                    border: '1px dashed var(--border)',
-                    backgroundColor: 'var(--surface-alt)',
-                  }}
-                >
+                <label className="w-full min-h-[180px] rounded-[12px] flex flex-col items-center justify-center gap-2 p-5 text-center cursor-pointer border border-dashed border-line bg-raised hover:bg-surface transition-colors duration-120">
                   {afterPhotoPreview ? (
                     <img
                       src={afterPhotoPreview}
@@ -1015,11 +969,11 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                     />
                   ) : (
                     <>
-                      <Upload className="w-6 h-6" strokeWidth={1.75} style={{ color: 'var(--primary-text)' }} />
-                      <span className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                      <Upload className="w-6 h-6 text-ink" strokeWidth={1.75} />
+                      <span className="text-[13px] font-semibold text-ink">
                         <Tr text="Select after photo (JPEG / PNG / WebP)" />
                       </span>
-                      <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="text-[12px] text-muted">
                         <Tr text="Optional if field photo unavailable" />
                       </span>
                     </>
@@ -1079,30 +1033,24 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               {inspectOrder.is_disputed ? <StatusChip label="Disputed" tone="danger" /> : null}
             </div>
 
-            <div
-              className="rounded-[12px] p-4 flex flex-col gap-2"
-              style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-            >
+            <div className="rounded-[12px] p-4 flex flex-col gap-2 bg-raised border border-line">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                <span className="text-[12px] font-semibold text-muted">
                   {inspectOrder.category}
                   {inspectOrder.subcategory ? ` · ${inspectOrder.subcategory}` : ''}
                 </span>
                 <UnverifiedAiBadge />
               </div>
-              <p className="text-[14px] leading-6">{inspectOrder.summary_en}</p>
+              <p className="text-[14px] leading-6 text-ink">{inspectOrder.summary_en}</p>
               {inspectOrder.summary_original ? (
-                <p className="text-[13px] pt-2 hairline-t" style={{ color: 'var(--text-muted)' }}>
+                <p className="text-[13px] pt-2 border-t border-line text-muted">
                   Original ({inspectOrder.original_lang ?? 'source'}): {inspectOrder.summary_original}
                 </p>
               ) : null}
             </div>
 
             {inspectOrder.is_disputed && inspectOrder.dispute_reason ? (
-              <div
-                className="rounded-[12px] p-3.5 text-[13px]"
-                style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}
-              >
+              <div className="rounded-[12px] p-3.5 text-[13px] bg-block-bg text-block border border-block/25">
                 <div className="font-semibold">Citizen dispute reason</div>
                 <p className="mt-1">{inspectOrder.dispute_reason}</p>
               </div>
@@ -1112,27 +1060,27 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {inspectOrder.before_photo_url ? (
                   <div>
-                    <div className="text-[12px] font-semibold mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[12px] font-semibold mb-1.5 text-muted">
                       Before photo
                     </div>
                     <img
                       src={inspectOrder.before_photo_url}
                       alt="Before"
                       loading="lazy"
-                      className="w-full aspect-[4/3] object-cover rounded-[12px] hairline"
+                      className="w-full aspect-[4/3] object-cover rounded-[12px] border border-line"
                     />
                   </div>
                 ) : null}
                 {inspectOrder.after_photo_url ? (
                   <div>
-                    <div className="text-[12px] font-semibold mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[12px] font-semibold mb-1.5 text-muted">
                       After photo
                     </div>
                     <img
                       src={inspectOrder.after_photo_url}
                       alt="After"
                       loading="lazy"
-                      className="w-full aspect-[4/3] object-cover rounded-[12px] hairline"
+                      className="w-full aspect-[4/3] object-cover rounded-[12px] border border-line"
                     />
                   </div>
                 ) : null}
@@ -1140,12 +1088,9 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             ) : null}
 
             {inspectOrder.ai_photo_check ? (
-              <div
-                className="rounded-[12px] p-3.5 flex flex-col gap-2"
-                style={{ backgroundColor: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-              >
+              <div className="rounded-[12px] p-3.5 flex flex-col gap-2 bg-raised border border-line">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[13px] font-semibold"><Tr text="AI check (unverified)" /></span>
+                  <span className="text-[13px] font-semibold text-ink"><Tr text="AI check (unverified)" /></span>
                   <div className="flex items-center gap-2">
                     <StatusChip
                       label={`Appears resolved: ${inspectOrder.ai_photo_check.appears_resolved}`}
@@ -1160,10 +1105,10 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                     <UnverifiedAiBadge />
                   </div>
                 </div>
-                <p className="text-[13px]" style={{ color: 'var(--text)' }}>
+                <p className="text-[13px] text-ink">
                   {inspectOrder.ai_photo_check.observations}
                 </p>
-                <div className="font-mono-code text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="font-mono-code text-[12px] text-muted">
                   <Tr text="Confidence" />: {inspectOrder.ai_photo_check.confidence.toFixed(2)}
                 </div>
               </div>

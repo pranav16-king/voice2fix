@@ -69,6 +69,13 @@ interface AuthState {
   lastSseEventAt: string | null;
 
   login: (payload: LoginRequest) => Promise<AuthUser>;
+  registerCitizen: (payload: {
+    full_name: string;
+    email: string;
+    password: string;
+    mobile_number: string;
+    preferred_language?: string;
+  }) => Promise<AuthUser>;
   bootstrapAdmin: (payload: {
     full_name: string;
     email: string;
@@ -134,6 +141,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return user;
     } catch (err) {
       const message = getApiErrorMessage(err, 'Invalid credentials');
+      set({ isLoading: false, error: message });
+      throw new Error(message);
+    }
+  },
+
+  registerCitizen: async (payload) => {
+    set({ isLoading: true, error: null });
+    try {
+      const { data } = await apiClient.post<LoginResponse & Record<string, unknown>>(
+        '/auth/register',
+        payload,
+      );
+      const token = data.access_token ?? data.token;
+      if (!token || !data.user) {
+        throw new Error('Registration did not return an authenticated citizen account');
+      }
+      const user = normalizeUser(data.user as Partial<AuthUser> & Record<string, unknown>);
+      if (user.role !== 'citizen') {
+        throw new Error('Registration returned an unexpected account role');
+      }
+      window.localStorage.setItem(TOKEN_KEY, token);
+      window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+      set({ token, user, isAuthenticated: true, isLoading: false, error: null });
+      return user;
+    } catch (err) {
+      const message = getApiErrorMessage(err, 'Unable to create your account');
       set({ isLoading: false, error: message });
       throw new Error(message);
     }

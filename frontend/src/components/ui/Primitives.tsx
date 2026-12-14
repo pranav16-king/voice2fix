@@ -3,21 +3,21 @@ import {
   AlertTriangle,
   Bot,
   Building2,
-  CheckCircle2,
+  Check,
   Clock,
+  HelpCircle,
   Info,
   Loader2,
   ShieldAlert,
   User,
   UserCheck,
   X,
-  XCircle,
 } from 'lucide-react';
 import type { ActorType } from '../../api/types';
 import { useTr } from '../../i18n/TranslatorProvider';
 
 /* =========================================================
-   Button
+   Button (36px min touch target, strict accent/neutral tokens)
    ========================================================= */
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -41,40 +41,24 @@ export const Button: React.FC<ButtonProps> = ({
 
   const sizeClass =
     size === 'sm'
-      ? 'h-9 md:h-8 px-3 text-[13px] rounded-[10px]'
-      : 'h-11 md:h-10 px-5 text-[14px] rounded-[12px] min-w-[96px]';
+      ? 'h-9 px-3 text-[13px] rounded-[8px]'
+      : 'h-10 px-4 text-[14px] rounded-[8px] min-w-[96px]';
 
-  const variantStyle: React.CSSProperties =
-    variant === 'primary'
-      ? {
-          backgroundColor: isDisabled ? 'var(--surface-alt)' : 'var(--primary)',
-          color: isDisabled ? 'var(--text-disabled)' : 'var(--on-primary)',
-          border: '1px solid transparent',
-        }
+  const variantClass = isDisabled
+    ? 'bg-raised text-muted border border-line opacity-60'
+    : variant === 'primary'
+      ? 'bg-accent text-on-accent border border-transparent hover:opacity-90'
       : variant === 'danger'
-        ? {
-            backgroundColor: isDisabled ? 'var(--surface-alt)' : 'var(--danger-bg)',
-            color: isDisabled ? 'var(--text-disabled)' : 'var(--danger)',
-            border: '1px solid var(--danger)',
-          }
+        ? 'bg-block-bg text-block border border-block hover:opacity-90'
         : variant === 'secondary'
-          ? {
-              backgroundColor: 'var(--surface)',
-              color: isDisabled ? 'var(--text-disabled)' : 'var(--text)',
-              border: '1px solid var(--border)',
-            }
-          : {
-              backgroundColor: 'transparent',
-              color: isDisabled ? 'var(--text-disabled)' : 'var(--primary-text)',
-              border: '1px solid transparent',
-            };
+          ? 'bg-surface text-ink border border-line hover:bg-raised'
+          : 'bg-transparent text-ink border border-transparent hover:bg-raised';
 
   return (
     <button
       type={type}
       disabled={isDisabled}
-      style={variantStyle}
-      className={`inline-flex items-center justify-center gap-2 font-semibold whitespace-nowrap select-none transition-[background-color,color,transform,opacity] duration-120 ease-out active:scale-[0.97] disabled:pointer-events-none cursor-pointer ${sizeClass} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 font-semibold whitespace-nowrap select-none transition-[background-color,color,transform,opacity] duration-120 ease-out active:scale-[0.98] disabled:pointer-events-none cursor-pointer ${sizeClass} ${variantClass} ${className}`}
       {...rest}
     >
       {loading ? (
@@ -90,7 +74,7 @@ export const Button: React.FC<ButtonProps> = ({
 };
 
 /* =========================================================
-   Card
+   Card (12px radius, 1px hairline border, no heavy shadows)
    ========================================================= */
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   padding?: 'none' | 'sm' | 'md';
@@ -103,16 +87,11 @@ export const Card: React.FC<CardProps> = ({
   style,
   ...rest
 }) => {
-  const padClass = padding === 'none' ? '' : padding === 'sm' ? 'p-4' : 'p-4 lg:p-5';
+  const padClass = padding === 'none' ? '' : 'p-4';
   return (
     <div
-      style={{
-        backgroundColor: 'var(--surface)',
-        border: '1px solid var(--border)',
-        boxShadow: 'var(--shadow-e1)',
-        ...style,
-      }}
-      className={`rounded-[16px] ${padClass} ${className}`}
+      style={style}
+      className={`bg-surface border border-line rounded-[12px] ${padClass} ${className}`}
       {...rest}
     >
       {children}
@@ -140,32 +119,23 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         {label ? (
           <label
             htmlFor={inputId}
-            className="text-[13px] font-semibold leading-5"
-            style={{ color: 'var(--text)' }}
+            className="text-[13px] font-semibold leading-5 text-ink"
           >
             {label}
           </label>
         ) : null}
         <div className="relative flex items-center">
           {leftIcon ? (
-            <span
-              className="absolute left-3.5 inline-flex items-center pointer-events-none"
-              style={{ color: 'var(--text-muted)' }}
-            >
+            <span className="absolute left-3 inline-flex items-center pointer-events-none text-muted">
               {leftIcon}
             </span>
           ) : null}
           <input
             ref={ref}
             id={inputId}
-            style={{
-              backgroundColor: 'var(--surface)',
-              color: 'var(--text)',
-              border: `1px solid ${error ? 'var(--danger)' : 'var(--border)'}`,
-            }}
-            className={`w-full h-11 md:h-10 rounded-[12px] text-[14px] transition-colors duration-120 placeholder:text-[var(--text-muted)] ${
-              leftIcon ? 'pl-10' : 'pl-3.5'
-            } ${rightElement ? 'pr-10' : 'pr-3.5'} ${className}`}
+            className={`w-full h-10 rounded-[8px] text-[14px] bg-surface text-ink border transition-colors duration-120 placeholder:text-muted ${
+              error ? 'border-block' : 'border-line'
+            } ${leftIcon ? 'pl-9' : 'pl-3'} ${rightElement ? 'pr-9' : 'pr-3'} ${className}`}
             {...rest}
           />
           {rightElement ? (
@@ -175,14 +145,12 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           ) : null}
         </div>
         {error ? (
-          <p className="inline-flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>
+          <p className="inline-flex items-center gap-1.5 text-[12px] text-block">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span>{error}</span>
           </p>
         ) : hint ? (
-          <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            {hint}
-          </p>
+          <p className="text-[12px] text-muted">{hint}</p>
         ) : null}
       </div>
     );
@@ -205,8 +173,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
         {label ? (
           <label
             htmlFor={selectId}
-            className="text-[13px] font-semibold leading-5"
-            style={{ color: 'var(--text)' }}
+            className="text-[13px] font-semibold leading-5 text-ink"
           >
             {label}
           </label>
@@ -214,25 +181,20 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
         <select
           ref={ref}
           id={selectId}
-          style={{
-            backgroundColor: 'var(--surface)',
-            color: 'var(--text)',
-            border: `1px solid ${error ? 'var(--danger)' : 'var(--border)'}`,
-          }}
-          className={`w-full h-11 md:h-10 px-3.5 rounded-[12px] text-[14px] transition-colors duration-120 ${className}`}
+          className={`w-full h-10 px-3 rounded-[8px] text-[14px] bg-surface text-ink border transition-colors duration-120 ${
+            error ? 'border-block' : 'border-line'
+          } ${className}`}
           {...rest}
         >
           {children}
         </select>
         {error ? (
-          <p className="inline-flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>
+          <p className="inline-flex items-center gap-1.5 text-[12px] text-block">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span>{error}</span>
           </p>
         ) : hint ? (
-          <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            {hint}
-          </p>
+          <p className="text-[12px] text-muted">{hint}</p>
         ) : null}
       </div>
     );
@@ -254,8 +216,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         {label ? (
           <label
             htmlFor={areaId}
-            className="text-[13px] font-semibold leading-5"
-            style={{ color: 'var(--text)' }}
+            className="text-[13px] font-semibold leading-5 text-ink"
           >
             {label}
           </label>
@@ -263,16 +224,13 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         <textarea
           ref={ref}
           id={areaId}
-          style={{
-            backgroundColor: 'var(--surface)',
-            color: 'var(--text)',
-            border: `1px solid ${error ? 'var(--danger)' : 'var(--border)'}`,
-          }}
-          className={`w-full min-h-[96px] p-3.5 rounded-[12px] text-[14px] leading-[22px] transition-colors duration-120 placeholder:text-[var(--text-muted)] ${className}`}
+          className={`w-full min-h-[96px] p-3 rounded-[8px] text-[14px] leading-[22px] bg-surface text-ink border transition-colors duration-120 placeholder:text-muted ${
+            error ? 'border-block' : 'border-line'
+          } ${className}`}
           {...rest}
         />
         {error ? (
-          <p className="inline-flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>
+          <p className="inline-flex items-center gap-1.5 text-[12px] text-block">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span>{error}</span>
           </p>
@@ -284,20 +242,21 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
 Textarea.displayName = 'Textarea';
 
 /* =========================================================
-   StatusChip (icon + text + semantic status color)
+   DecisionBadge & StatusChip (icon + label + allow/block/ask tokens)
    ========================================================= */
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'primary' | 'neutral';
 
 export function inferStatusTone(status: string): StatusTone {
   const s = status.toUpperCase();
-  if (s === 'RESOLVED' || s === 'COMPLETED' || s === 'CLOSED' || s === 'YES') return 'success';
-  if (s === 'DISPUTED' || s === 'REOPENED' || s === 'CRITICAL' || s === 'BREACHED' || s === 'ESCALATED' || s === 'NO') {
+  if (s === 'ALLOW' || s === 'RESOLVED' || s === 'COMPLETED' || s === 'CLOSED' || s === 'VERIFIED' || s === 'INTACT' || s === 'LIVE' || s === 'YES') {
+    return 'success';
+  }
+  if (s === 'BLOCK' || s === 'DISPUTED' || s === 'REOPENED' || s === 'CRITICAL' || s === 'BREACHED' || s === 'ESCALATED' || s === 'REJECTED' || s === 'SEVERE' || s === 'BROKEN' || s === 'NO') {
     return 'danger';
   }
-  if (s === 'HIGH' || s === 'AT_RISK' || s === 'PENDING' || s === 'PENDING_CITIZEN' || s === 'UNCLEAR') {
+  if (s === 'ASK' || s === 'HIGH' || s === 'AT_RISK' || s === 'PENDING' || s === 'PENDING_CITIZEN' || s === 'UNCLEAR' || s === 'IN_REVIEW' || s === 'HUMAN_REVIEW' || s === 'RECEIVED' || s === 'IN_PROGRESS' || s === 'ACCEPTED' || s === 'ASSIGNED' || s === 'OPEN') {
     return 'warning';
   }
-  if (s === 'IN_PROGRESS' || s === 'ACCEPTED' || s === 'ASSIGNED' || s === 'IN_REVIEW') return 'info';
   return 'neutral';
 }
 
@@ -319,45 +278,55 @@ export const StatusChip: React.FC<StatusChipProps> = ({
   const translatedLabel = useTr(label);
   const resolvedTone = tone ?? inferStatusTone(label);
 
-  const toneStyles: Record<StatusTone, { bg: string; fg: string; border: string }> = {
-    success: { bg: 'var(--success-bg)', fg: 'var(--success)', border: 'transparent' },
-    warning: { bg: 'var(--warning-bg)', fg: 'var(--warning)', border: 'transparent' },
-    danger: { bg: 'var(--danger-bg)', fg: 'var(--danger)', border: 'transparent' },
-    info: { bg: 'var(--info-bg)', fg: 'var(--info)', border: 'transparent' },
-    primary: { bg: 'var(--primary-soft)', fg: 'var(--primary-text)', border: 'transparent' },
-    neutral: { bg: 'var(--surface-alt)', fg: 'var(--text-muted)', border: 'var(--border)' },
-  };
+  const toneClass =
+    resolvedTone === 'success'
+      ? 'bg-allow-bg text-allow border-allow/25'
+      : resolvedTone === 'danger'
+        ? 'bg-block-bg text-block border-block/25'
+        : resolvedTone === 'warning' || resolvedTone === 'info'
+          ? 'bg-ask-bg text-ask border-ask/25'
+          : resolvedTone === 'primary'
+            ? 'bg-accent text-on-accent border-transparent'
+            : 'bg-raised text-muted border-line';
 
   const defaultIcon =
     resolvedTone === 'success' ? (
-      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
     ) : resolvedTone === 'danger' ? (
-      <XCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <X className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
     ) : resolvedTone === 'warning' ? (
-      <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <HelpCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
     ) : resolvedTone === 'info' ? (
       <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
     ) : (
       <Info className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
     );
 
-  const st = toneStyles[resolvedTone];
-
   return (
     <span
-      style={{
-        backgroundColor: st.bg,
-        color: st.fg,
-        border: `1px solid ${st.border}`,
-      }}
-      className={`inline-flex items-center gap-1.5 h-6 px-2.5 text-[12px] font-semibold leading-none whitespace-nowrap shrink-0 tabular-nums ${
+      className={`inline-flex items-center gap-1.5 h-6 px-2.5 text-[12px] font-semibold leading-none whitespace-nowrap shrink-0 tabular-nums border ${
         pill ? 'rounded-full' : 'rounded-[6px]'
-      } ${className}`}
+      } ${toneClass} ${className}`}
     >
       {icon ?? defaultIcon}
       <span>{translatedLabel}</span>
     </span>
   );
+};
+
+export const DecisionBadge: React.FC<{
+  decision: 'ALLOW' | 'BLOCK' | 'ASK' | string;
+  label?: string;
+  className?: string;
+}> = ({ decision, label, className = '' }) => {
+  const upper = decision.toUpperCase();
+  const tone: StatusTone =
+    upper.includes('ALLOW') || upper.includes('AUTO') || upper.includes('VERIFIED')
+      ? 'success'
+      : upper.includes('BLOCK') || upper.includes('REJECT') || upper.includes('BREACH')
+        ? 'danger'
+        : 'warning';
+  return <StatusChip label={label ?? upper} tone={tone} className={className} />;
 };
 
 /* =========================================================
@@ -380,38 +349,33 @@ export const ActorBadge: React.FC<ActorBadgeProps> = ({
 
   const config: Record<
     ActorType,
-    { icon: React.ReactNode; bg: string; fg: string; title: string }
+    { icon: React.ReactNode; cls: string; title: string }
   > = {
     AI_SYSTEM: {
-      icon: <Bot className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />,
-      bg: 'var(--primary-soft)',
-      fg: 'var(--primary-text)',
+      icon: <Bot className="w-3.5 h-3.5 shrink-0 text-ink" strokeWidth={1.75} aria-hidden="true" />,
+      cls: 'bg-raised text-ink border-line',
       title: [model ? `Model: ${model}` : '', confidence !== undefined ? `Confidence: ${confidence.toFixed(2)}` : '']
         .filter(Boolean)
         .join(' · ') || 'Automated AI system action',
     },
     HUMAN: {
       icon: <UserCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />,
-      bg: 'var(--success-bg)',
-      fg: 'var(--success)',
+      cls: 'bg-allow-bg text-allow border-allow/25',
       title: detail ? `Officer: ${detail}` : 'Human officer action',
     },
     CITIZEN: {
       icon: <User className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />,
-      bg: 'var(--info-bg)',
-      fg: 'var(--info)',
+      cls: 'bg-ask-bg text-ask border-ask/25',
       title: 'Citizen submission or confirmation',
     },
     DEPARTMENT: {
       icon: <Building2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />,
-      bg: 'var(--surface-alt)',
-      fg: 'var(--text)',
+      cls: 'bg-surface text-ink border-line',
       title: 'Department operational update',
     },
     SYSTEM: {
       icon: <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />,
-      bg: 'var(--surface-alt)',
-      fg: 'var(--text-muted)',
+      cls: 'bg-raised text-muted border-line',
       title: 'Scheduled system action',
     },
   };
@@ -421,17 +385,12 @@ export const ActorBadge: React.FC<ActorBadgeProps> = ({
   return (
     <span
       title={c.title}
-      style={{
-        backgroundColor: c.bg,
-        color: c.fg,
-        border: '1px solid var(--border)',
-      }}
-      className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] text-[12px] font-semibold whitespace-nowrap shrink-0 tabular-nums"
+      className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] border text-[12px] font-semibold whitespace-nowrap shrink-0 tabular-nums ${c.cls}`}
     >
       {c.icon}
       <span>{detail && actor === 'HUMAN' ? detail : actorLabel}</span>
       {actor === 'AI_SYSTEM' && confidence !== undefined ? (
-        <span className="font-mono-code text-[11px] opacity-85">{confidence.toFixed(2)}</span>
+        <span className="font-mono-code text-[11px] text-muted">{confidence.toFixed(2)}</span>
       ) : null}
     </span>
   );
@@ -447,12 +406,7 @@ export const UnverifiedAiBadge: React.FC<{ label?: string; className?: string }>
   const translated = useTr(label);
   return (
     <span
-      style={{
-        backgroundColor: 'var(--surface-alt)',
-        color: 'var(--text-muted)',
-        border: '1px solid var(--border)',
-      }}
-      className={`inline-flex items-center gap-1 h-5 px-2 rounded-[6px] text-[11px] font-semibold whitespace-nowrap ${className}`}
+      className={`inline-flex items-center gap-1 h-5 px-2 rounded-[6px] border border-line bg-raised text-muted text-[11px] font-semibold whitespace-nowrap ${className}`}
       title="Generated by AI and requires human verification before treating as established fact"
     >
       <ShieldAlert className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
@@ -462,7 +416,7 @@ export const UnverifiedAiBadge: React.FC<{ label?: string; className?: string }>
 };
 
 /* =========================================================
-   SkeletonCard & SkeletonRow (100ms skeleton placeholder)
+   SkeletonCard
    ========================================================= */
 export const SkeletonCard: React.FC<{ lines?: number; className?: string }> = ({
   lines = 3,
@@ -485,7 +439,7 @@ export const SkeletonCard: React.FC<{ lines?: number; className?: string }> = ({
 };
 
 /* =========================================================
-   Modal (520 / 720px centered desktop dialog)
+   Modal
    ========================================================= */
 export interface ModalProps {
   open: boolean;
@@ -523,7 +477,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-0 md:p-6 bg-black/40"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-0 md:p-6 bg-black/50"
       role="dialog"
       aria-modal="true"
       aria-labelledby="v2f-modal-title"
@@ -531,44 +485,32 @@ export const Modal: React.FC<ModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        style={{
-          backgroundColor: 'var(--surface)',
-          border: '1px solid var(--border)',
-          boxShadow: 'var(--shadow-e3)',
-        }}
         className={`w-full ${
           size === 'lg' ? 'md:max-w-[720px]' : 'md:max-w-[520px]'
-        } max-h-[90dvh] flex flex-col rounded-t-[24px] md:rounded-[16px] overflow-hidden`}
+        } max-h-[90dvh] flex flex-col rounded-t-[16px] md:rounded-[12px] overflow-hidden bg-surface border border-line`}
       >
-        <div
-          className="flex items-start justify-between gap-4 px-5 py-4 hairline-b"
-          style={{ backgroundColor: 'var(--surface)' }}
-        >
+        <div className="flex items-start justify-between gap-4 px-5 py-4 bg-surface hairline-b">
           <div className="min-w-0">
             <h2
               id="v2f-modal-title"
-              className="text-[18px] font-semibold leading-6"
-              style={{ color: 'var(--text)' }}
+              className="text-[18px] font-semibold leading-6 text-ink"
             >
               {title}
             </h2>
             {subtitle ? (
-              <p className="text-[13px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                {subtitle}
-              </p>
+              <p className="text-[13px] mt-0.5 text-muted">{subtitle}</p>
             ) : null}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={trClose}
-            className="w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors duration-120 hover:bg-[var(--surface-alt)] cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
+            className="w-9 h-9 rounded-[8px] inline-flex items-center justify-center shrink-0 transition-colors duration-120 hover:bg-raised text-muted cursor-pointer"
           >
             <X className="w-5 h-5" strokeWidth={1.75} />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto">{children}</div>
+        <div className="p-5 overflow-y-auto bg-surface text-ink">{children}</div>
       </div>
     </div>
   );
