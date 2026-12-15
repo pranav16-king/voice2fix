@@ -14,6 +14,7 @@ import 'chat_models.dart';
 import 'chat_provider.dart';
 import 'draft_card_widget.dart';
 import 'voice_hardware_service.dart';
+import 'draft_location.dart';
 
 enum ModifyDraftMode { chat, manual }
 
@@ -273,6 +274,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
             category: _selectedCategory,
             subcategory: chosenCat?.subcategory,
             location: loc,
+          selectedLocation: _selectedLocation,
             ward: _wardController.text.trim(),
             urgency: _selectedUrgency,
             description: desc,
@@ -306,6 +308,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
           widget.draftId!,
           category: _selectedCategory,
           location: loc,
+          selectedLocation: _selectedLocation,
           ward: _wardController.text.trim(),
           urgency: _selectedUrgency,
           description: desc,
@@ -358,47 +361,16 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
         .attachEvidenceImage(widget.draftId!, picked);
   }
 
+  DraftLocation? _selectedLocation;
   Future<void> _fillGpsLocation() async {
-    final hardware = ref.read(voiceHardwareServiceProvider);
-    try {
-      final coords = await hardware.getCurrentLocationLabel();
-      if (!mounted || coords == null) return;
+    final selected = await chooseDraftLocation(context, ref.read(stringsProvider),
+        ref.read(voiceHardwareServiceProvider), locality: _locationController.text.trim());
+    if (mounted && selected != null) {
       setState(() {
-        final current = _locationController.text.trim();
-        _locationController.text =
-            current.isEmpty ? 'GPS $coords' : '$current ($coords)';
+        _selectedLocation = selected;
+        _locationController.text = selected.label;
         _locationError = null;
       });
-    } on LocationCaptureException catch (error) {
-      if (!mounted) return;
-      final message = switch (error.issue) {
-        LocationCaptureIssue.serviceDisabled =>
-          'Turn on device location to use GPS.',
-        LocationCaptureIssue.denied =>
-          'Allow location access to add your current location.',
-        LocationCaptureIssue.deniedForever =>
-          'Location access is blocked. Enable it in app settings.',
-        LocationCaptureIssue.unavailable =>
-          'Current location is unavailable. Enter a landmark or street.',
-      };
-      setState(() => _localFeedback = message);
-      if (error.issue == LocationCaptureIssue.deniedForever ||
-          error.issue == LocationCaptureIssue.denied ||
-          error.issue == LocationCaptureIssue.serviceDisabled) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(message),
-          action: SnackBarAction(
-            label: error.issue == LocationCaptureIssue.serviceDisabled
-                ? 'Location'
-                : 'Settings',
-            onPressed: () => unawaited(
-              error.issue == LocationCaptureIssue.serviceDisabled
-                  ? hardware.openLocationSettings()
-                  : hardware.openAppSettings(),
-            ),
-          ),
-        ));
-      }
     }
   }
 

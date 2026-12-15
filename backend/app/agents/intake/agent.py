@@ -92,6 +92,9 @@ def serialize_draft(db: Session, draft: Draft) -> dict[str, Any]:
         "broad_location_taluka": draft.broad_location_taluka or "",
         "broad_location_locality": draft.broad_location_locality or "",
         "location_id": draft.location_id,
+        "latitude": (draft.payload_json or {}).get("latitude"),
+        "longitude": (draft.payload_json or {}).get("longitude"),
+        "location_source": (draft.payload_json or {}).get("location_source", "inferred"),
         "urgency": draft.urgency,
         "missing_details": draft.missing_details_json,
         "photo_declined": bool((draft.payload_json or {}).get("photo_declined", False)),
@@ -452,6 +455,7 @@ def process_intake_message(
     intent_hint: str | None = None,
     intent_ms: int | None = None,
     intent_reason: str | None = None,
+    progress_id: str | None = None,
 ) -> dict[str, Any]:
     """Route general queries via AI LLM cleanly OR extract structured Grievance Draft via AI agents."""
     t0 = time.perf_counter()
@@ -500,6 +504,11 @@ def process_intake_message(
     if detected_intent == "query" and query_payload is not None:
         return query_payload
 
+    from .progress import publish
+
+    if existing_draft is not None:
+        progress_id = None
+    publish(user.user_id, progress_id, "extract", intent=router_ms)
     t_extract = time.perf_counter()
     with trace_span(
         "intake_extract_draft",
@@ -675,6 +684,18 @@ def process_intake_message(
         else:
             loc_str = eff_locality or eff_taluka
 
+        location_source = "inferred"
+        if existing_draft is not None:
+            previous = existing_draft.payload_json or {}
+            same_place = (
+                eff_taluka.casefold() == (existing_draft.broad_location_taluka or "").casefold()
+                and eff_locality.casefold() == (existing_draft.broad_location_locality or "").casefold()
+            )
+            if same_place and (eff_locality or eff_taluka or loc_str == existing_draft.location):
+                lat, lng = previous.get("latitude"), previous.get("longitude")
+                location_source = previous.get("location_source", "inferred")
+                loc_str, loc_id = existing_draft.location, existing_draft.location_id
+
         if not loc_id or loc_id == "UNKNOWN":
             if eff_taluka:
                 loc_id = f"JURISDICTION-{eff_taluka.upper().replace(' ', '_')}"
@@ -740,6 +761,7 @@ def process_intake_message(
             "location_id": loc_id,
             "latitude": lat,
             "longitude": lng,
+            "location_source": location_source,
             "urgency": urg,
             "missing_details": missing,
             "photo_declined": photo_declined,
@@ -855,6 +877,7 @@ def process_intake_message(
         db.commit()
         db.refresh(draft)
 
+    publish(user.user_id, progress_id, "catalog", intent=router_ms, extract=extract_ms)
     t_policy = time.perf_counter()
     from .analyzer import build_live_voice_analysis_and_reply
 
@@ -865,6 +888,7 @@ def process_intake_message(
         stt_result=stt_info,
     )
     policy_ms = max(1, int((time.perf_counter() - t_policy) * 1000))
+    publish(user.user_id, progress_id, "synth", intent=router_ms, extract=extract_ms, catalog=policy_ms)
     t_rag = time.perf_counter()
     from app.agents.rag import retrieve_evidence
 
@@ -913,6 +937,7 @@ def process_intake_message(
     analysis_payload["intent"] = "grievance"
     analysis_payload["similar_cases"] = similar_cases
     analysis_payload["similar_cases_disclaimer"] = rag_evidence.get("disclaimer")
+    publish(user.user_id, progress_id, "done", intent=router_ms, extract=extract_ms, catalog=policy_ms, synth=max(1, int((time.perf_counter() - t_rag) * 1000)))
     total_ms = int((time.perf_counter() - t0) * 1000)
     dept_name = analysis_payload.get("department") or "Civic Department"
     loc_summary = (
@@ -1051,7 +1076,7 @@ def patch_draft_by_instruction(
     )
     res, model_used = llm.generate_json(
         sys_prompt,
-        f"Current draft: {draft.payload_json}\nInstruction: {cleaned_instr}",
+        f"Current draft: { {k: v for k, v in (draft.payload_json or {}).items() if k not in ('latitude', 'longitude')} }\nInstruction: {cleaned_instr}",
         temperature=0.1,
         fallback_fn=_fallback_patch,
         fallback_model_name="multilingual-patch-v1",
@@ -1072,10 +1097,8 @@ def patch_draft_by_instruction(
         draft.location = str(patch["location"]).strip()
         _, t_val, l_val, loc_id, lat, lng = extract_taluka_and_locality(db, draft.location)
         draft.location_id = loc_id
-        if t_val:
-            draft.broad_location_taluka = t_val
-        if l_val:
-            draft.broad_location_locality = l_val
+        draft.broad_location_taluka = t_val
+        draft.broad_location_locality = l_val or (draft.location if not t_val else "")
         changed_fields.append("location")
     if "urgency" in patch and str(patch["urgency"]).upper() in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
         draft.urgency = str(patch["urgency"]).upper()
@@ -1107,10 +1130,8 @@ def patch_draft_by_instruction(
             if k == "location":
                 draft.location = v
                 _, t_val, l_val, draft.location_id, _, _ = extract_taluka_and_locality(db, v)
-                if t_val:
-                    draft.broad_location_taluka = t_val
-                if l_val:
-                    draft.broad_location_locality = l_val
+                draft.broad_location_taluka = t_val
+                draft.broad_location_locality = l_val or (draft.location if not t_val else "")
                 changed_fields.append("location")
             elif k == "urgency":
                 draft.urgency = v
@@ -1133,6 +1154,8 @@ def patch_draft_by_instruction(
         draft.status = "DRAFT_READY"
 
     payload = dict(draft.payload_json or {})
+    if "location" in changed_fields and draft.location != payload.get("location"):
+        payload.update(latitude=None, longitude=None, location_source="manual")
     payload.update(
         {
             "category_id": draft.category_id,
@@ -1305,23 +1328,22 @@ def manual_edit_and_polish_draft(
             draft.subcategory = m_row.subcategory
             changed.append("category")
 
-    if updates.get("location") is not None:
-        draft.location = str(updates["location"]).strip()
-        _, t_val, l_val, draft.location_id, _, _ = extract_taluka_and_locality(db, draft.location)
-        if t_val:
-            draft.broad_location_taluka = t_val
-        if l_val:
-            draft.broad_location_locality = l_val
+    location_keys = {"location", "broad_location_taluka", "broad_location_locality", "latitude", "longitude"}
+    previous_place = (draft.location, draft.broad_location_taluka, draft.broad_location_locality)
+    if location_keys.intersection(updates):
+        if "location" in updates:
+            draft.location = str(updates["location"]).strip()
+            if draft.location != previous_place[0]:
+                _, t_val, l_val, _, _, _ = extract_taluka_and_locality(db, draft.location)
+                draft.broad_location_taluka = t_val
+                draft.broad_location_locality = l_val or (draft.location[:160] if not t_val else "")
+        for key in ("broad_location_taluka", "broad_location_locality"):
+            if key in updates:
+                setattr(draft, key, str(updates[key]).strip())
+        if not draft.location or ("location" not in updates and updates.keys() & {"broad_location_taluka", "broad_location_locality"}):
+            draft.location = ", ".join(filter(None, (draft.broad_location_locality, draft.broad_location_taluka)))[:255]
+        _, _, _, draft.location_id, _, _ = extract_taluka_and_locality(db, draft.location)
         changed.append("location")
-
-    if updates.get("broad_location_taluka") is not None:
-        draft.broad_location_taluka = str(updates["broad_location_taluka"]).strip()
-        if "location" not in changed:
-            changed.append("location")
-    if updates.get("broad_location_locality") is not None:
-        draft.broad_location_locality = str(updates["broad_location_locality"]).strip()
-        if "location" not in changed:
-            changed.append("location")
 
     if updates.get("urgency") and str(updates["urgency"]).upper() in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
         draft.urgency = str(updates["urgency"]).upper()
@@ -1347,10 +1369,13 @@ def manual_edit_and_polish_draft(
         has_photos=db.query(Attachment).filter(Attachment.draft_id == draft.draft_id).count() > 0,
         photo_declined=bool((draft.payload_json or {}).get("photo_declined", False)),
     )
-    if draft.location:
-        draft.status = "DRAFT_READY"
+    draft.status = "DRAFT_READY" if draft.location else "COLLECTING"
 
     payload = dict(draft.payload_json or {})
+    if updates.get("latitude") is not None:
+        payload.update(latitude=updates["latitude"], longitude=updates["longitude"], location_source="gps")
+    elif previous_place != (draft.location, draft.broad_location_taluka, draft.broad_location_locality):
+        payload.update(latitude=None, longitude=None, location_source="manual")
     payload.update(
         {
             "category_id": draft.category_id,
@@ -1390,7 +1415,11 @@ def manual_edit_and_polish_draft(
         output_ref=f"drafts/{draft.draft_id}",
         trace_id=draft.trace_id,
     )
-    polish_suggestion = polish_text_for_draft(db, user=user, draft=draft)
+    if updates and updates.keys() <= location_keys:
+        db.commit()
+        polish_suggestion = None
+    else:
+        polish_suggestion = polish_text_for_draft(db, user=user, draft=draft)
     db.refresh(draft)
     from .analyzer import build_live_voice_analysis_and_reply
 
@@ -1430,6 +1459,8 @@ def create_manual_draft(
     location: str,
     broad_location_taluka: str | None = None,
     broad_location_locality: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
     category_id: str | None = None,
     category: str | None = None,
     subcategory: str | None = None,
@@ -1444,7 +1475,7 @@ def create_manual_draft(
     clean_loc = (location or "").strip()[:255]
     if not clean_desc:
         raise ValueError("Complaint description cannot be empty.")
-    if not clean_loc and not (broad_location_taluka or "").strip():
+    if not clean_loc and not (broad_location_taluka or "").strip() and not (broad_location_locality or "").strip():
         raise ValueError("Location is required for manual report submission.")
 
     lang = detect_language(clean_desc, hint=language_hint or user.preferred_language)
@@ -1498,8 +1529,9 @@ def create_manual_draft(
         "broad_location_locality": eff_locality,
         "location_id": loc_id,
         "ward": (ward or "").strip(),
-        "latitude": lat,
-        "longitude": lng,
+        "latitude": latitude,
+        "longitude": longitude,
+        "location_source": "gps" if latitude is not None else "manual",
         "urgency": urg,
         "missing_details": missing,
         "photo_declined": False,
@@ -1760,7 +1792,7 @@ def confirm_draft_and_run_pipeline(
             description_scrubbed=scrubbed_desc,
             summary_en=scrubbed_en,
             language=draft.language or "en",
-            location=draft.location or "Nanded",
+            location=draft.location or ", ".join(filter(None, (locality_val, taluka_val))),
             broad_location_taluka=taluka_val,
             broad_location_locality=locality_val,
             location_id=draft.location_id or "UNKNOWN",

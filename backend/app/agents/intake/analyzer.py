@@ -65,6 +65,10 @@ def build_live_voice_analysis_and_reply(
     missing = [m for m in (draft.missing_details_json or []) if m != "photo_optional"]
     missing_prompts = [_MISSING_DETAIL_PHRASES[m] for m in missing if m in _MISSING_DETAIL_PHRASES]
     location_txt = (draft.location or "").strip()
+    location_prompt = (
+        "Where is the issue? Say or type the locality and taluka, "
+        "or use current location on the draft if you are there."
+    )
 
     if is_patch:
         changed = changed_fields or ["details"]
@@ -72,15 +76,17 @@ def build_live_voice_analysis_and_reply(
         bot_message_en = (
             f"Updated draft {draft.draft_id} (v{draft.version}) for {changed_str}. "
             f"Department: {dept_name}, Urgency: {urg_label}."
+            + ("" if location_txt else " " + location_prompt)
         )
         speak_text_en = (
             f"I have updated your draft. Assigned department is {dept_name} with {urg_label} urgency. "
             + (f"Location is set to {location_txt}. " if location_txt else "")
-            + "Review and confirm whenever you are ready."
+            + ("Review and confirm whenever you are ready." if location_txt else location_prompt)
         )
     else:
         loc_line = f"Location: {location_txt}" if location_txt else "Location: missing"
         ask_line = (
+            location_prompt if not location_txt else
             f"Could you also share {', '.join(missing_prompts)}?"
             if missing_prompts
             else "Please review the draft below, attach an optional photo, and confirm to submit."

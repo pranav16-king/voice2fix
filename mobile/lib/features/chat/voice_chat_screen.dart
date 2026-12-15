@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/config/api_config.dart';
+import '../../core/network/api_client.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/theme/app_tokens.dart';
@@ -25,6 +26,7 @@ import 'draft_card_widget.dart';
 import 'modify_draft_screen.dart';
 import 'voice_3d_assistant_sheet.dart';
 import 'voice_hardware_service.dart';
+import 'draft_location.dart';
 
 /// Default centre tab (index 1): Voice-first conversational grievance intake,
 /// AI Draft preview, Modify Draft launcher, and Citizen Confirmation Gate.
@@ -480,53 +482,21 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     }
   }
 
-  Future<void> _fillDraftLocation(GrievanceDraft draft) async {
-    final hardware = ref.read(voiceHardwareServiceProvider);
+  bool _choosingLocation = false;
+
+  Future<void> _fillDraftLocation(GrievanceDraft draft, {bool gps = true}) async {
+    if (_choosingLocation) return;
+    _choosingLocation = true;
     try {
-      final coordinates = await hardware.getCurrentLocationLabel();
-      if (!mounted || coordinates == null) return;
-      final location = draft.location.trim().isEmpty
-          ? 'GPS coordinates: $coordinates'
-          : '${draft.location.trim()} · GPS coordinates: $coordinates';
-      await ref.read(chatProvider.notifier).updateDraftManually(
-            draft.draftId,
-            category: draft.category,
-            subcategory: draft.subcategory,
-            location: location,
-            urgency: draft.urgency,
-            description: draft.description,
-            missingDetails: draft.missingDetails
-                .where((detail) => detail != 'location')
-                .toList(growable: false),
-          );
-    } on LocationCaptureException catch (error) {
-      if (!mounted) return;
-      final message = switch (error.issue) {
-        LocationCaptureIssue.serviceDisabled =>
-          'Turn on device location to add your current location.',
-        LocationCaptureIssue.denied =>
-          'Allow location access to add your current location.',
-        LocationCaptureIssue.deniedForever =>
-          'Location access is blocked. Enable it in app settings.',
-        LocationCaptureIssue.unavailable =>
-          'Current location is unavailable. You can enter a landmark manually.',
-      };
-      final needsSettings = error.issue != LocationCaptureIssue.unavailable;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(message),
-        action: needsSettings
-            ? SnackBarAction(
-                label: error.issue == LocationCaptureIssue.serviceDisabled
-                    ? 'Location'
-                    : 'Settings',
-                onPressed: () => unawaited(
-                  error.issue == LocationCaptureIssue.serviceDisabled
-                      ? hardware.openLocationSettings()
-                      : hardware.openAppSettings(),
-                ),
-              )
-            : null,
-      ));
+      final selected = await chooseDraftLocation(context, ref.read(stringsProvider),
+          ref.read(voiceHardwareServiceProvider), gps: gps,
+          taluka: draft.broadLocationTaluka,
+          locality: draft.broadLocationLocality.isEmpty ? draft.location : draft.broadLocationLocality);
+      if (mounted && selected != null) {
+        await ref.read(chatProvider.notifier).saveDraftLocation(draft, selected);
+      }
+    } finally {
+      _choosingLocation = false;
     }
   }
 
@@ -605,6 +575,10 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(chatProvider.select((s) => s.locationRequest), (previous, next) {
+      final draft = ref.read(chatProvider).activeDraft;
+      if (next > 0 && draft != null) unawaited(_fillDraftLocation(draft));
+    });
     ref.listen<int>(
       chatProvider.select((s) => s.messages.length),
       (prev, next) {
@@ -625,6 +599,15 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final chatState = ref.watch(chatProvider);
+    final pending = chatState.messages.where((m) => m.isPending).lastOrNull;
+    final currentDraft = chatState.activeDraft;
+    final creatingDraft = chatState.isSending &&
+        chatState.isGrievancePipelineActive &&
+        pending != null &&
+        (currentDraft == null ||
+            currentDraft.isCancelled ||
+            currentDraft.isConfirmed ||
+            currentDraft.status.toUpperCase() == 'SUBMITTED');
     final unreadCount =
         ref.watch(dashboardProvider.select((s) => s.unreadCount));
     final inShell = MainShellHostScope.maybeOf(context) != null;
@@ -836,28 +819,21 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.stretch,
                                         children: [
-                                          if (!chatState.isSending &&
-                                              chatState.latestAnalysis
-                                                      ?.isQuery !=
-                                                  true &&
-                                              (chatState
-                                                          .latestAnalysis
-                                                          ?.agentSteps
-                                                          .isNotEmpty ==
-                                                      true ||
-                                                  draft.status.toUpperCase() !=
-                                                      'SUBMITTED')) ...[
+                                          if (!draft.isConfirmed && draft.version == 1 &&
+                                              draft.status.toUpperCase() !=
+                                                  'SUBMITTED' &&
+                                              msg.analysis?.isQuery == false &&
+                                              msg.agentSteps.any((step) =>
+                                                  step.id ==
+                                                  'intake_draft')) ...[
                                             AiAgentPlanningCard(
                                               isGenerating: false,
                                               speechLangCode:
                                                   chatState.speechLangCode,
                                               strings: strings,
-                                              analysis:
-                                                  chatState.latestAnalysis,
+                                              analysis: msg.analysis,
                                               draft: draft,
-                                              errorMessage:
-                                                  chatState.errorBanner,
-                                              initiallyExpanded: false,
+                                              initiallyExpanded: true,
                                             ),
                                             const SizedBox(
                                                 height: AppSpacing.s12),
@@ -883,6 +859,7 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                                   .read(chatProvider.notifier)
                                                   .skipOptionalPhoto(
                                                       draft.draftId),
+                                              onEnterLocation: () => _fillDraftLocation(draft, gps: false),
                                               onUseCurrentLocation: () =>
                                                   _fillDraftLocation(draft),
                                               onRemovePhoto: (attId) => ref
@@ -999,19 +976,28 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                     );
                                   }),
 
-                                  if (chatState.isSending &&
-                                      chatState.isGrievancePipelineActive)
+                                  if (creatingDraft)
                                     Padding(
                                       padding: const EdgeInsets.only(
                                           bottom: AppSpacing.s16),
                                       child: AiAgentPlanningCard(
+                                        key: ValueKey(pending.id),
                                         isGenerating: true,
+                                        loadProgress: () async {
+                                          final response = await ref
+                                              .read(apiClientProvider)
+                                              .get<Map<String, dynamic>>(
+                                            '/api/chat/progress',
+                                            queryParameters: {
+                                              'progress_id': pending.id
+                                            },
+                                          );
+                                          return response.data ??
+                                              const <String, dynamic>{};
+                                        },
                                         speechLangCode:
                                             chatState.speechLangCode,
                                         strings: strings,
-                                        analysis: chatState.latestAnalysis,
-                                        draft: chatState.activeDraft,
-                                        errorMessage: chatState.errorBanner,
                                         initiallyExpanded: true,
                                         intentElapsedMs:
                                             chatState.intentElapsedMs,

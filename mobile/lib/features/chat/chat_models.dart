@@ -242,6 +242,8 @@ class GrievanceDraft {
     this.categoryId,
     this.subcategory = '',
     this.descriptionEn = '',
+    this.latitude,
+    this.longitude,
     this.broadLocationTaluka = '',
     this.broadLocationLocality = '',
     this.ward = '',
@@ -266,6 +268,8 @@ class GrievanceDraft {
   final String description;
   final String descriptionEn;
   final String location;
+  final double? latitude;
+  final double? longitude;
   final String broadLocationTaluka;
   final String broadLocationLocality;
   final String ward;
@@ -322,6 +326,8 @@ class GrievanceDraft {
       description: description ?? this.description,
       descriptionEn: descriptionEn ?? this.descriptionEn,
       location: location ?? this.location,
+      latitude: latitude,
+      longitude: longitude,
       broadLocationTaluka: broadLocationTaluka ?? this.broadLocationTaluka,
       broadLocationLocality:
           broadLocationLocality ?? this.broadLocationLocality,
@@ -479,6 +485,8 @@ class GrievanceDraft {
           <String>['description_en', 'normalized_english_translation'],
           newDesc),
       location: newLocation,
+      latitude: double.tryParse(pickStr(['latitude'])),
+      longitude: double.tryParse(pickStr(['longitude'])),
       broadLocationTaluka: pickStr(
         <String>['broad_location_taluka', 'taluka'],
         previous?.broadLocationTaluka ?? '',

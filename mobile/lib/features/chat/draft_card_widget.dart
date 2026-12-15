@@ -24,6 +24,7 @@ class DraftCardWidget extends ConsumerStatefulWidget {
     this.onContinueWithoutPhoto,
     this.onRemovePhoto,
     this.onTapMissingDetail,
+    this.onEnterLocation,
     this.onUseCurrentLocation,
   });
 
@@ -38,6 +39,7 @@ class DraftCardWidget extends ConsumerStatefulWidget {
   final VoidCallback? onContinueWithoutPhoto;
   final ValueChanged<String>? onRemovePhoto;
   final ValueChanged<String>? onTapMissingDetail;
+  final VoidCallback? onEnterLocation;
   final VoidCallback? onUseCurrentLocation;
 
   @override
@@ -341,7 +343,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                         child: Icon(
                           LucideIcons.mapPin,
                           size: 16,
-                          color: locationChanged ? colors.warning : colors.primary,
+                          color:
+                              locationChanged ? colors.warning : colors.primary,
                         ),
                       ),
                       const SizedBox(width: AppSpacing.s8),
@@ -372,6 +375,31 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
           ),
 
           const SizedBox(height: AppSpacing.s12),
+
+          if (draft.latitude != null && draft.longitude != null)
+            Text(
+                'GPS · ${draft.latitude!.toStringAsFixed(5)}, ${draft.longitude!.toStringAsFixed(5)}',
+                style: context.appText.bodySmall),
+          if (widget.showActions &&
+              !draft.isCancelled &&
+              !draft.isConfirmed &&
+              draft.status != 'SUBMITTED')
+            Wrap(spacing: 8, children: [
+              if (widget.onUseCurrentLocation != null)
+                OutlinedButton.icon(
+                    onPressed: widget.isConfirming
+                        ? null
+                        : widget.onUseCurrentLocation,
+                    icon: const Icon(Icons.my_location, size: 16),
+                    label: Text(strings.useGpsTooltip)),
+              if (widget.onEnterLocation != null)
+                TextButton.icon(
+                    onPressed:
+                        widget.isConfirming ? null : widget.onEnterLocation,
+                    icon:
+                        const Icon(Icons.edit_location_alt_outlined, size: 16),
+                    label: Text(strings.locationField)),
+            ]),
 
           // Description
           Container(
@@ -462,20 +490,7 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                 );
               }).toList(growable: false),
             ),
-            if (draft.missingDetails.contains('location') &&
-                widget.onUseCurrentLocation != null) ...[
-              const SizedBox(height: AppSpacing.s8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed: widget.onUseCurrentLocation,
-                  icon: const Icon(LucideIcons.mapPin, size: 16),
-                  label: Text(strings.useGpsTooltip),
-                ),
-              ),
-            ],
           ],
-
           // Photos strip: only show thumbnails when images exist, plus compact optional prompt when open & undecided.
           if (draft.attachments.isNotEmpty) ...[
             const SizedBox(height: AppSpacing.s12),
@@ -512,7 +527,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                               ),
                             ),
                           ),
-                          if (widget.onRemovePhoto != null && !draft.isConfirmed)
+                          if (widget.onRemovePhoto != null &&
+                              !draft.isConfirmed)
                             Positioned(
                               top: 2,
                               right: 2,
@@ -599,7 +615,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
               ),
               child: Row(
                 children: [
-                  Icon(LucideIcons.camera, size: 15, color: colors.textSecondary),
+                  Icon(LucideIcons.camera,
+                      size: 15, color: colors.textSecondary),
                   const SizedBox(width: AppSpacing.s8),
                   Expanded(
                     child: Text(

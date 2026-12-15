@@ -297,7 +297,7 @@ class VoiceHardwareService {
     return rawBytes;
   }
 
-  Future<String?> getCurrentLocationLabel() async {
+  Future<Position> getCurrentPosition() async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
@@ -315,11 +315,11 @@ class VoiceHardwareService {
       }
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-          timeLimit: Duration(seconds: 6),
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
         ),
       );
-      return '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
+      return pos;
     } on LocationCaptureException {
       rethrow;
     } catch (_) {

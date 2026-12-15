@@ -27,6 +27,7 @@ class AiAgentPlanningCard extends StatefulWidget {
     this.intentLanguage,
     this.intentModel,
     this.queryPreview,
+    this.loadProgress,
   });
 
   final bool isGenerating;
@@ -41,6 +42,7 @@ class AiAgentPlanningCard extends StatefulWidget {
   final String? intentLanguage;
   final String? intentModel;
   final String? queryPreview;
+  final Future<Map<String, dynamic>> Function()? loadProgress;
 
   @override
   State<AiAgentPlanningCard> createState() => _AiAgentPlanningCardState();
@@ -49,14 +51,14 @@ class AiAgentPlanningCard extends StatefulWidget {
 class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
   late bool _isMainExpanded;
   Timer? _progressTimer;
-  final Stopwatch _elapsedWatch = Stopwatch();
-  int _liveActiveStep = 1;
-  int? _extractDoneMs;
+  String? _stage;
+  int _elapsedMs = 0;
+  final _durations = <String, int>{};
   final Map<String, bool> _expandedSteps = <String, bool>{
     'intent': false,
     'catalog': false,
     'extract': true,
-    'synth': true,
+    'synth': false,
     'intake': false,
     'policy': false,
     'vector': false,
@@ -64,7 +66,7 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
 
   static String _formatDuration(int ms) {
     if (ms <= 0) return '';
-    if (ms < 1000) return '${ms}ms';
+    if (ms < 100) return '${ms}ms';
     return '${(ms / 1000).toStringAsFixed(1)}s';
   }
 
@@ -73,58 +75,49 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
     super.initState();
     _isMainExpanded = widget.initiallyExpanded ??
         (widget.isGenerating || widget.errorMessage != null);
-    if (widget.isGenerating) {
-      _elapsedWatch.start();
-    }
-    _syncLiveProgressTimer();
+    _scheduleProgress();
   }
 
   @override
   void didUpdateWidget(covariant AiAgentPlanningCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isGenerating && widget.isGenerating) {
-      _isMainExpanded = true;
-      _liveActiveStep = 1;
-      _extractDoneMs = null;
-      _elapsedWatch
-        ..reset()
-        ..start();
-      _expandedSteps['extract'] = true;
-      _expandedSteps['synth'] = true;
-      _syncLiveProgressTimer();
-    } else if (oldWidget.isGenerating && !widget.isGenerating) {
+    if (oldWidget.isGenerating != widget.isGenerating) {
       _progressTimer?.cancel();
-      _progressTimer = null;
-      _elapsedWatch.stop();
-    } else if (oldWidget.errorMessage == null && widget.errorMessage != null) {
-      _isMainExpanded = true;
+      _stage = null;
+      _durations.clear();
+      _elapsedMs = 0;
+      _isMainExpanded = widget.initiallyExpanded ?? widget.isGenerating;
+      _scheduleProgress();
     }
   }
 
-  void _syncLiveProgressTimer() {
-    _progressTimer?.cancel();
-    _progressTimer = null;
-    if (!widget.isGenerating) return;
-    if (!AppMotion.enableContinuousAnimations) {
-      _liveActiveStep = 2;
-      return;
-    }
-    _progressTimer = Timer.periodic(const Duration(milliseconds: 400), (timer) {
-      if (!mounted || !widget.isGenerating) {
-        timer.cancel();
-        return;
+  // A clock alone cannot tell us which agent has completed.
+  void _scheduleProgress({int delay = 200}) {
+    if (!mounted || !widget.isGenerating || widget.loadProgress == null) return;
+    _progressTimer = Timer(Duration(milliseconds: delay), () async {
+      var retryDelay = 650;
+      try {
+        final result = await widget.loadProgress!();
+        if (!mounted || !widget.isGenerating) return;
+        final stage = result['stage'];
+        final times = result['durations'];
+        if (stage is String && times is Map) {
+          setState(() {
+            _durations.addAll(Map<String, int>.from(times));
+            _elapsedMs = (result['elapsed_ms'] as num?)?.toInt() ?? 0;
+            if (_stage != stage && stage != 'done') {
+              _expandedSteps[_stage ?? 'extract'] = false;
+              _expandedSteps[stage] = true;
+            }
+            _stage = stage;
+          });
+          if (stage == 'done') return;
+        }
+      } catch (_) {
+        // A transient telemetry failure must not disrupt the actual draft.
+        retryDelay = 2500;
       }
-      final elapsed = _elapsedWatch.elapsedMilliseconds;
-      if (_liveActiveStep == 1 && elapsed >= 800) {
-        setState(() {
-          _extractDoneMs = elapsed;
-          _liveActiveStep = 2;
-        });
-      } else if (_liveActiveStep == 2 && elapsed >= 1800) {
-        setState(() => _liveActiveStep = 3);
-      } else {
-        setState(() {});
-      }
+      _scheduleProgress(delay: retryDelay);
     });
   }
 
@@ -153,19 +146,20 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
 
     final Widget headerIcon;
     if (widget.isGenerating) {
-      headerIcon = AppMotion.enableContinuousAnimations
+      headerIcon = AppMotion.enableContinuousAnimations &&
+              !MediaQuery.disableAnimationsOf(context)
           ? SizedBox(
               width: 13,
               height: 13,
               child: CircularProgressIndicator(
                 strokeWidth: 1.8,
-                color: colors.primary,
+                color: colors.success,
               ),
             )
           : Icon(
               LucideIcons.brainCircuit,
               size: 13,
-              color: colors.primary,
+              color: colors.success,
             );
     } else if (hasError) {
       headerIcon = Icon(
@@ -247,7 +241,7 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
                             ? colors.danger.withValues(alpha: 0.14)
                             : (hasDraftOrAnalysis
                                 ? colors.success.withValues(alpha: 0.14)
-                                : colors.primaryLight),
+                                : colors.successBg),
                       ),
                       child: Center(child: headerIcon),
                     ),
@@ -335,95 +329,86 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
     final draft = widget.draft;
 
     if (widget.isGenerating) {
-      AgentPlanStepStatus stepStatusFor(int idx) {
-        if (idx < _liveActiveStep) return AgentPlanStepStatus.success;
-        if (idx == _liveActiveStep) return AgentPlanStepStatus.active;
-        return AgentPlanStepStatus.pending;
+      final lang = widget.intentLanguage ?? widget.speechLangCode;
+      final preview = (widget.queryPreview ?? '').trim();
+      AgentPlanStepStatus status(String id) {
+        if (id == 'intent' || _durations.containsKey(id)) {
+          return AgentPlanStepStatus.success;
+        }
+        return _stage == id
+            ? AgentPlanStepStatus.active
+            : AgentPlanStepStatus.pending;
       }
 
-      final effectiveLang = (widget.intentLanguage != null &&
-              widget.intentLanguage!.trim().isNotEmpty)
-          ? widget.intentLanguage!.trim()
-          : widget.speechLangCode;
-      final langDisplay = strings.languageDisplayName(effectiveLang);
-      final priorCategory = widget.draft?.categoryDisplay ??
-          (widget.analysis?.category.isNotEmpty == true
-              ? widget.analysis!.category
-              : 'Pending classification');
-      final priorLocation = (widget.draft?.broadLocationTaluka.isNotEmpty == true ||
-              widget.draft?.broadLocationLocality.isNotEmpty == true)
-          ? '${widget.draft!.broadLocationLocality} ${widget.draft!.broadLocationTaluka}'
-              .trim()
-          : (widget.draft?.location ?? '');
-      final liveClock = _formatDuration(_elapsedWatch.elapsedMilliseconds);
-      final intentBadge = widget.intentElapsedMs != null && widget.intentElapsedMs! > 0
-          ? _formatDuration(widget.intentElapsedMs!)
-          : (_liveActiveStep > 0 ? 'verified' : '...');
-      final querySnippet = (widget.queryPreview ?? '').trim();
+      String? timing(String id) {
+        final ms = _durations[id] ??
+            (id == 'intent'
+                ? widget.intentElapsedMs
+                : (_stage == id ? _elapsedMs : null));
+        return ms != null && ms > 0 ? _formatDuration(ms) : null;
+      }
 
       return <_PlanStepData>[
         _PlanStepData(
           id: 'intent',
           title: strings.planStepIntent,
-          status: stepStatusFor(0),
+          status: status('intent'),
           icon: LucideIcons.search,
-          badgeText: intentBadge,
-          details: _KeyValuePanel(
-            rows: <(String, String)>[
-              ('Intent', 'Civic grievance report'),
-              (strings.detectedLanguageLabel, langDisplay),
-              if (widget.intentReason != null && widget.intentReason!.trim().isNotEmpty)
-                ('Router', widget.intentReason!.trim()),
-              if (widget.intentModel != null && widget.intentModel!.trim().isNotEmpty)
-                ('Model', widget.intentModel!.trim()),
-            ],
+          badgeText: timing('intent'),
+          details: _KeyValuePanel(rows: [
+            if (lang != 'auto')
+              (
+                strings.detectedLanguageLabel,
+                strings.languageDisplayName(lang)
+              ),
+            if (widget.intentReason?.isNotEmpty == true)
+              ('Router', widget.intentReason!),
+            if (widget.intentModel?.isNotEmpty == true)
+              ('Model', widget.intentModel!),
+          ]),
+        ),
+        for (final step in [
+          (
+            'extract',
+            strings.planStepExtract,
+            LucideIcons.brainCircuit,
+            'intake_nlp_extractor'
           ),
-        ),
-        _PlanStepData(
-          id: 'catalog',
-          title: strings.planStepCatalog,
-          status: stepStatusFor(1),
-          icon: LucideIcons.fileText,
-          badgeText: _liveActiveStep > 1
-              ? (_extractDoneMs != null ? _formatDuration(_extractDoneMs!) : null)
-              : (_liveActiveStep == 1 && liveClock.isNotEmpty ? liveClock : '...'),
-          details: _LiveToolTracePanel(
-            executingLabel: strings.executingToolLabel,
-            toolName: 'category_department_matcher',
-            summaryLines: <String>[
-              'Matching against live Category Master & Department directory',
-              if (priorCategory.isNotEmpty) 'Active category context: $priorCategory',
-            ],
+          (
+            'catalog',
+            strings.planStepCatalog,
+            LucideIcons.fileText,
+            'category_department_matcher'
           ),
-        ),
-        _PlanStepData(
-          id: 'extract',
-          title: strings.planStepExtract,
-          status: stepStatusFor(2),
-          icon: LucideIcons.brainCircuit,
-          badgeText: _liveActiveStep > 2
-              ? liveClock
-              : (_liveActiveStep == 2 && liveClock.isNotEmpty ? liveClock : null),
-          details: _LiveToolTracePanel(
-            executingLabel: strings.executingToolLabel,
-            toolName: 'intake_nlp_extractor',
-            summaryLines: <String>[
-              if (querySnippet.isNotEmpty)
-                'Analyzing: "${querySnippet.length > 72 ? '${querySnippet.substring(0, 72)}...' : querySnippet}"'
-              else
-                'Extracting complaint description, taluka, locality & priority',
-              if (priorLocation.isNotEmpty) 'Preserving location: $priorLocation',
-              'Checking backend routing, duplicate memory & SLA policy',
-            ],
+          (
+            'synth',
+            strings.planStepDraft,
+            LucideIcons.sparkles,
+            'qdrant_vector_search'
           ),
-        ),
-        _PlanStepData(
-          id: 'synth',
-          title: strings.planStepDraft,
-          status: stepStatusFor(3),
-          icon: LucideIcons.sparkles,
-          badgeText: _liveActiveStep >= 3 && liveClock.isNotEmpty ? liveClock : null,
-        ),
+        ])
+          _PlanStepData(
+            id: step.$1,
+            title: step.$2,
+            status: status(step.$1),
+            icon: step.$3,
+            badgeText: timing(step.$1),
+            details: _LiveToolTracePanel(
+              executingLabel:
+                  _stage == step.$1 ? strings.executingToolLabel : 'Tool',
+              toolName: step.$4,
+              summaryLines: [
+                if (step.$1 == 'extract' && preview.isNotEmpty)
+                  preview.length > 90
+                      ? '${preview.substring(0, 90)}...'
+                      : preview
+                else if (step.$1 == 'synth')
+                  'Check similar grievances and prepare the draft for review.'
+                else
+                  step.$2,
+              ],
+            ),
+          ),
       ];
     }
 
@@ -458,7 +443,12 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
         };
         return _PlanStepData(
           id: s.id.isNotEmpty ? s.id : 'step_$idx',
-          title: s.agent,
+          title: switch (s.id) {
+            'intent_router' => strings.planStepIntent,
+            'intake_draft' => strings.planStepExtract,
+            'category_policy' => strings.planStepCatalog,
+            _ => s.agent,
+          },
           status: s.status == 'error'
               ? AgentPlanStepStatus.error
               : (s.status == 'active'
@@ -560,8 +550,8 @@ class _TimelineStepTile extends StatelessWidget {
     final ({Color fg, Color bg}) style = switch (step.status) {
       AgentPlanStepStatus.success => (fg: colors.success, bg: colors.successBg),
       AgentPlanStepStatus.active => (
-          fg: colors.primaryStrong,
-          bg: colors.primaryLight,
+          fg: colors.success,
+          bg: colors.successBg,
         ),
       AgentPlanStepStatus.error => (fg: colors.danger, bg: colors.dangerBg),
       AgentPlanStepStatus.pending => (
@@ -802,7 +792,8 @@ class _LiveToolTracePanel extends StatelessWidget {
               const SizedBox(width: 6),
               Flexible(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: HealthOsTokens.blue600.withValues(alpha: 0.25),
                     borderRadius: BorderRadius.circular(6),

@@ -154,6 +154,7 @@ def _serialize_ticket_for_caller(
         "broad_location_taluka": ticket.broad_location_taluka or "",
         "broad_location_locality": ticket.broad_location_locality or "",
         "location_id": ticket.location_id,
+        **({"latitude": ticket.latitude, "longitude": ticket.longitude} if is_owner else {}),
         "attachments": serialized_atts,
         "sentiment": ticket.sentiment_json,
         "sensitive": ticket.sensitive,

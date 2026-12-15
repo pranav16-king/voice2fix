@@ -13,6 +13,7 @@ import '../auth/auth_provider.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
 import 'chat_models.dart';
+import 'draft_location.dart';
 import 'live_speech_channel.dart';
 import 'voice_hardware_service.dart';
 
@@ -57,6 +58,7 @@ class ChatState {
     this.latestAnalysis,
     this.recordingSeconds = 0,
     this.waveformLevels = const <double>[0.25, 0.45, 0.3, 0.6, 0.4, 0.5, 0.3],
+    this.locationRequest = 0,
     this.isModifying = false,
     this.isConfirming = false,
     this.isUploadingPhoto = false,
@@ -91,6 +93,7 @@ class ChatState {
   final LiveVoiceAnalysis? latestAnalysis;
   final int recordingSeconds;
   final List<double> waveformLevels;
+  final int locationRequest;
   final bool isModifying;
   final bool isConfirming;
   final bool isUploadingPhoto;
@@ -129,6 +132,7 @@ class ChatState {
     bool clearLatestAnalysis = false,
     int? recordingSeconds,
     List<double>? waveformLevels,
+    int? locationRequest,
     bool? isModifying,
     bool? isConfirming,
     bool? isUploadingPhoto,
@@ -183,6 +187,7 @@ class ChatState {
           clearLatestAnalysis ? null : (latestAnalysis ?? this.latestAnalysis),
       recordingSeconds: recordingSeconds ?? this.recordingSeconds,
       waveformLevels: waveformLevels ?? this.waveformLevels,
+      locationRequest: locationRequest ?? this.locationRequest,
       isModifying: isModifying ?? this.isModifying,
       isConfirming: isConfirming ?? this.isConfirming,
       isUploadingPhoto: isUploadingPhoto ?? this.isUploadingPhoto,
@@ -480,74 +485,84 @@ class ChatNotifier extends Notifier<ChatState> {
         sourceMode: failed.isVoiceTurn ? 'VOICE' : 'TEXT');
   }
 
+  GrievanceDraft? get _openDraft {
+    final draft = state.activeDraft;
+    if (draft == null ||
+        draft.isCancelled ||
+        draft.isConfirmed ||
+        draft.status.toUpperCase() == 'SUBMITTED') return null;
+    return draft;
+  }
+
+  Future<bool> _handleDraftAction(String messageId, dynamic data,
+      {bool finalSpeech = true}) async {
+    if (data is! Map || data['intent'] != 'draft_action') return false;
+    final draft = _openDraft;
+    final action = data['draft_action'];
+    final voice = state.messages.any((m) => m.id == messageId && m.isVoiceTurn);
+    state = state.copyWith(
+      clearIntentTelemetry: true,
+      messages: state.messages
+          .map((m) => m.id == messageId
+              ? m.copyWith(
+                  isPending: false,
+                  transcript: data['transcript']?.toString() ?? m.transcript)
+              : m)
+          .toList(),
+    );
+    if (!finalSpeech ||
+        draft == null ||
+        draft.draftId != data['action_draft_id'] ||
+        state.isConfirming ||
+        state.isModifying) {
+      state = state.copyWith(
+          isSending: false,
+          errorBanner: !finalSpeech
+              ? 'Speech was incomplete. Repeat the command or use the draft buttons.'
+              : 'Please check the current draft before continuing.');
+      return true;
+    }
+    if (action == 'location') {
+      state = state.copyWith(isSending: false);
+      requestCurrentLocation();
+      return true;
+    }
+    String? feedback;
+    if (action == 'submit') {
+      final ticket = await confirmDraft(draft.draftId);
+      if (ticket != null)
+        feedback = switch (_effectiveSpeechLang) {
+          'hi' => 'शिकायत दर्ज हो गई। टिकट $ticket',
+          'mr' => 'तक्रार नोंदवली आहे. तिकीट $ticket',
+          _ => 'Grievance submitted. Ticket $ticket',
+        };
+    } else if (action == 'cancel' && await cancelDraft(draft.draftId)) {
+      feedback = switch (_effectiveSpeechLang) {
+        'hi' => 'ड्राफ्ट रद्द हो गया।',
+        'mr' => 'मसुदा रद्द केला आहे.',
+        _ => 'Draft cancelled.',
+      };
+    }
+    if (ref.mounted) {
+      state = state.copyWith(isSending: false);
+      if (voice && feedback != null && state.is3dAgentVisible) {
+        unawaited(readAloud(feedback, languageCode: _effectiveSpeechLang));
+      }
+    }
+    return true;
+  }
+
   Future<void> _dispatchTextToBackend(
     ChatMessage userMsg, {
     bool speakReply = false,
     String? explicitLanguage,
+    bool finalSpeech = true,
     String sourceMode = 'TEXT',
     String? intentHint,
   }) async {
     String? resolvedIntent = intentHint;
     int? resolvedIntentMs;
     String? resolvedIntentReason;
-
-    if (sourceMode != 'VOICE' &&
-        (resolvedIntent == null || resolvedIntent.isEmpty)) {
-      final sw = Stopwatch()..start();
-      try {
-        final intentResp = await _api.post<dynamic>(
-          '/api/chat/intent',
-          data: <String, dynamic>{
-            'session_id': state.sessionId,
-            'text': userMsg.text,
-            'language': explicitLanguage ?? _effectiveSpeechLang,
-            'source_mode': sourceMode,
-            if (state.activeDraft != null && !state.activeDraft!.isCancelled)
-              'draft_id': state.activeDraft!.draftId,
-          },
-          options: Options(
-            sendTimeout: const Duration(seconds: 6),
-            receiveTimeout: const Duration(seconds: 12),
-          ),
-        );
-        sw.stop();
-        if (!ref.mounted) return;
-        final d = intentResp.data;
-        if (d is Map<String, dynamic>) {
-          final isGrv = d['is_grievance'] == true ||
-              (d['intent']?.toString().trim().toLowerCase() == 'grievance');
-          resolvedIntent = isGrv ? 'grievance' : 'query';
-          resolvedIntentMs = (d['elapsed_ms'] is num)
-              ? (d['elapsed_ms'] as num).toInt()
-              : sw.elapsedMilliseconds;
-          resolvedIntentReason = d['reason']?.toString();
-          state = state.copyWith(
-            isCheckingIntent: false,
-            isGrievancePipelineActive: isGrv,
-            intentElapsedMs: resolvedIntentMs,
-            intentReason: resolvedIntentReason,
-            intentLanguage: d['language']?.toString(),
-            intentModel: d['model']?.toString(),
-          );
-        }
-      } on ApiException catch (e) {
-        sw.stop();
-        if (e.statusCode == 401 || e.statusCode == 403) {
-          if (!ref.mounted) return;
-          _markMessageFailed(userMsg.id, e.message,
-              isOffline: e.isNetworkError || e.isTimeout);
-          return;
-        }
-        if (ref.mounted) {
-          state = state.copyWith(isCheckingIntent: false);
-        }
-      } catch (_) {
-        sw.stop();
-        if (ref.mounted) {
-          state = state.copyWith(isCheckingIntent: false);
-        }
-      }
-    }
 
     final listen = userMsg.isVoiceTurn &&
         state.liveTalkEnabled &&
@@ -571,11 +586,71 @@ class ChatNotifier extends Notifier<ChatState> {
       return pending();
     }
 
+    if (_openDraft == null &&
+        (resolvedIntent == null || resolvedIntent.isEmpty)) {
+      state = state.copyWith(isCheckingIntent: true);
+      final sw = Stopwatch()..start();
+      try {
+        final intentResp = await _api.post<dynamic>(
+          '/api/chat/intent',
+          data: <String, dynamic>{
+            'session_id': state.sessionId,
+            'text': userMsg.text,
+            'language': explicitLanguage ?? _effectiveSpeechLang,
+            'source_mode': sourceMode,
+            if (_openDraft != null) 'draft_id': state.activeDraft!.draftId,
+          },
+          options: Options(
+            sendTimeout: const Duration(seconds: 6),
+            receiveTimeout: const Duration(seconds: 12),
+          ),
+        );
+        sw.stop();
+        if (!pending()) return;
+        final d = intentResp.data;
+        if (d is Map<String, dynamic>) {
+          final isGrv = d['is_grievance'] == true ||
+              (d['intent']?.toString().trim().toLowerCase() == 'grievance');
+          resolvedIntent = isGrv ? 'grievance' : 'query';
+          resolvedIntentMs = (d['elapsed_ms'] is num)
+              ? (d['elapsed_ms'] as num).toInt()
+              : sw.elapsedMilliseconds;
+          resolvedIntentReason = d['reason']?.toString();
+          state = state.copyWith(
+            isCheckingIntent: false,
+            isGrievancePipelineActive: isGrv,
+            intentElapsedMs: resolvedIntentMs,
+            intentReason: resolvedIntentReason,
+            intentLanguage: d['language']?.toString(),
+            intentModel: d['model']?.toString(),
+          );
+        }
+      } on ApiException catch (e) {
+        sw.stop();
+        if (e.statusCode == 401 || e.statusCode == 403) {
+          if (!await acceptResponse()) return;
+          _markMessageFailed(userMsg.id, e.message,
+              isOffline: e.isNetworkError || e.isTimeout);
+          return;
+        }
+        if (pending()) {
+          state = state.copyWith(isCheckingIntent: false);
+        }
+      } catch (_) {
+        sw.stop();
+        if (pending()) {
+          state = state.copyWith(isCheckingIntent: false);
+        }
+      }
+    }
+
+    if (!pending()) return;
     try {
       final response = await _api.post<dynamic>(
         '/api/chat/message',
         data: <String, dynamic>{
           'session_id': state.sessionId,
+          'progress_id': userMsg.id,
           'message': userMsg.text,
           'text': userMsg.text,
           'language': explicitLanguage ?? _effectiveSpeechLang,
@@ -585,12 +660,14 @@ class ChatNotifier extends Notifier<ChatState> {
           if (resolvedIntentMs != null) 'intent_ms': resolvedIntentMs,
           if (resolvedIntentReason != null && resolvedIntentReason.isNotEmpty)
             'intent_reason': resolvedIntentReason,
-          if (state.activeDraft != null && !state.activeDraft!.isCancelled)
-            'draft_id': state.activeDraft!.draftId,
+          if (_openDraft != null) 'draft_id': state.activeDraft!.draftId,
         },
       );
       if (!await acceptResponse()) return;
-      _applyChatResponse(userMsg.id, response.data, speakReply: speakReply);
+      if (await _handleDraftAction(userMsg.id, response.data,
+          finalSpeech: finalSpeech)) return;
+      if (pending())
+        _applyChatResponse(userMsg.id, response.data, speakReply: speakReply);
     } on ApiException catch (e) {
       if (!await acceptResponse()) return;
       _markMessageFailed(userMsg.id, e.message,
@@ -626,7 +703,10 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   Future<bool> startRecording() async {
-    if (state.isRecording || state.isSending) return false;
+    if (state.isRecording ||
+        state.isSending ||
+        state.isConfirming ||
+        state.isModifying) return false;
     _liveSpeech.unlockAudioGesture();
     await stopSpeaking();
 
@@ -689,7 +769,8 @@ class ChatNotifier extends Notifier<ChatState> {
             _speechFinalCompleter!.complete(txt);
           }
           if (state.isRecording && state.isLiveStreaming && txt.isNotEmpty) {
-            await _finalizeLiveTranscriptSubmission(txt, targetLang);
+            await _finalizeLiveTranscriptSubmission(txt, targetLang,
+                finalSpeech: event.text.isNotEmpty);
           }
           break;
         case 'error':
@@ -825,9 +906,8 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   Future<void> _finalizeLiveTranscriptSubmission(
-    String spokenText,
-    String targetLang,
-  ) async {
+      String spokenText, String targetLang,
+      {bool finalSpeech = false}) async {
     if (!state.isRecording || !state.isLiveStreaming) return;
     final clean = spokenText.trim();
     final interrupted = _monitoring;
@@ -879,6 +959,7 @@ class ChatNotifier extends Notifier<ChatState> {
       userMsg,
       speakReply: true,
       explicitLanguage: targetLang,
+      finalSpeech: finalSpeech,
       sourceMode: 'VOICE',
     );
   }
@@ -1005,13 +1086,14 @@ class ChatNotifier extends Notifier<ChatState> {
           'session_id': state.sessionId,
           'language': _effectiveSpeechLang,
           'language_hint': state.speechLangCode,
-          if (state.activeDraft != null && !state.activeDraft!.isCancelled)
-            'draft_id': state.activeDraft!.draftId,
+          if (_openDraft != null) 'draft_id': state.activeDraft!.draftId,
         },
         files: <MultipartFileEntry>[entry],
       );
       if (!ref.mounted) return;
-      _applyChatResponse(msgId, response.data, speakReply: true);
+      if (await _handleDraftAction(msgId, response.data)) return;
+      if (ref.mounted)
+        _applyChatResponse(msgId, response.data, speakReply: true);
     } on ApiException catch (e) {
       if (!ref.mounted) return;
       _markMessageFailed(msgId, e.message,
@@ -1242,6 +1324,7 @@ class ChatNotifier extends Notifier<ChatState> {
     required String category,
     String? subcategory,
     required String location,
+    DraftLocation? selectedLocation,
     String? ward,
     required DraftUrgency urgency,
     required String description,
@@ -1276,6 +1359,8 @@ class ChatNotifier extends Notifier<ChatState> {
           if (subcategory != null && subcategory.isNotEmpty)
             'subcategory': subcategory,
           'location': location.trim(),
+          if (selectedLocation?.label == location.trim())
+            ...selectedLocation!.fields,
           if (ward != null && ward.trim().isNotEmpty) 'ward': ward.trim(),
           'urgency': urgency.apiValue,
           'description': description.trim(),
@@ -1336,6 +1421,35 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
+  void requestCurrentLocation() {
+    state = state.copyWith(locationRequest: state.locationRequest + 1);
+  }
+
+  Future<void> saveDraftLocation(
+      GrievanceDraft draft, DraftLocation location) async {
+    if (state.activeDraft?.draftId != draft.draftId ||
+        state.isModifying ||
+        state.isConfirming ||
+        state.activeDraft?.isCancelled == true) return;
+    state = state.copyWith(isModifying: true, clearErrorBanner: true);
+    try {
+      final response = await _api.put<dynamic>('/api/drafts/${draft.draftId}',
+          data: {'location': location.label, ...location.fields});
+      if (!ref.mounted || state.activeDraft?.draftId != draft.draftId) return;
+      final updated = GrievanceDraft.fromJson(
+          response.data['draft'] as Map<String, dynamic>);
+      _syncDraftIntoMessages(updated);
+    } on ApiException catch (error) {
+      if (ref.mounted) state = state.copyWith(errorBanner: error.message);
+    } catch (_) {
+      if (ref.mounted)
+        state = state.copyWith(
+            errorBanner: 'Unable to save location. Please retry.');
+    } finally {
+      if (ref.mounted) state = state.copyWith(isModifying: false);
+    }
+  }
+
   /// Saves direct field edits (`PUT /api/drafts/{id}`) and optionally returns polish suggestion.
   Future<({bool ok, PolishSuggestionResult? polish, String? error})>
       updateDraftManually(
@@ -1343,6 +1457,7 @@ class ChatNotifier extends Notifier<ChatState> {
     required String category,
     String? subcategory,
     required String location,
+    DraftLocation? selectedLocation,
     String? ward,
     required DraftUrgency urgency,
     required String description,
@@ -1357,6 +1472,8 @@ class ChatNotifier extends Notifier<ChatState> {
           if (subcategory != null && subcategory.isNotEmpty)
             'subcategory': subcategory,
           'location': location.trim(),
+          if (selectedLocation?.label == location.trim())
+            ...selectedLocation!.fields,
           if (ward != null && ward.trim().isNotEmpty) 'ward': ward.trim(),
           'urgency': urgency.apiValue,
           'description': description.trim(),
@@ -1603,7 +1720,9 @@ class ChatNotifier extends Notifier<ChatState> {
 
   /// Citizen Confirmation Gate (`POST /api/drafts/{id}/confirm`) turning `DRF-...` into `GRV-...`.
   Future<String?> confirmDraft(String draftId) async {
-    if (state.isConfirming) return null;
+    if (state.isConfirming ||
+        state.isModifying ||
+        _openDraft?.draftId != draftId) return null;
     state = state.copyWith(isConfirming: true, clearErrorBanner: true);
     try {
       final response = await _api.post<dynamic>(
@@ -1670,7 +1789,14 @@ class ChatNotifier extends Notifier<ChatState> {
         ref.read(dashboardProvider.notifier).upsertTicket(createdTicket);
       }
 
-      final resolvedTicketId = ticketId.isNotEmpty ? ticketId : 'GRV-SUBMITTED';
+      if (ticketId.isEmpty) {
+        state = state.copyWith(
+            isConfirming: false,
+            errorBanner:
+                'No ticket number returned. Check your history before retrying.');
+        return null;
+      }
+      final resolvedTicketId = ticketId;
       final confirmedDraft = state.activeDraft?.copyWith(status: 'CONFIRMED');
       final alreadyHasCard = state.messages.any(
         (m) =>
@@ -1737,6 +1863,9 @@ class ChatNotifier extends Notifier<ChatState> {
 
   /// Cancels draft (`POST /api/drafts/{id}/cancel`), marking it cancelled cleanly.
   Future<bool> cancelDraft(String draftId) async {
+    if (state.isConfirming ||
+        state.isModifying ||
+        _openDraft?.draftId != draftId) return false;
     state = state.copyWith(isModifying: true, clearErrorBanner: true);
     try {
       await _api.post<dynamic>(

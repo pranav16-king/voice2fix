@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,7 @@ from app.core.audit import log_ai_audit, log_human_audit
 from app.core.database import get_db
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
+from app.agents.intake.draft_commands import draft_command
 from app.core.rbac import STAFF_ROLES, get_current_user
 from app.db.models import Attachment, CategoryMaster, ChatSession, ChatSessionMessage, Draft, Ticket, User
 
@@ -36,6 +37,7 @@ router = APIRouter(prefix="/api", tags=["intake"])
 
 
 class ChatMessageRequest(BaseModel):
+    progress_id: str | None = Field(default=None, min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=1500)
     session_id: str | None = None
     draft_id: str | None = None
@@ -50,26 +52,35 @@ class PatchDraftRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=800)
 
 
-class ManualEditDraftRequest(BaseModel):
+class DraftLocationFields(BaseModel):
+    broad_location_taluka: str | None = Field(default=None, max_length=120)
+    broad_location_locality: str | None = Field(default=None, max_length=160)
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_coordinates(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Provide latitude and longitude together.")
+        return self
+
+
+class ManualEditDraftRequest(DraftLocationFields):
     category_id: str | None = None
     category: str | None = None
     subcategory: str | None = None
-    location: str | None = None
-    broad_location_taluka: str | None = None
-    broad_location_locality: str | None = None
+    location: str | None = Field(default=None, max_length=255)
     ward: str | None = None
     urgency: str | None = None
     description: str | None = None
     missing_details: list[str] | None = None
 
 
-class ManualCreateDraftRequest(BaseModel):
+class ManualCreateDraftRequest(DraftLocationFields):
     category_id: str | None = None
     category: str | None = None
     subcategory: str | None = None
     location: str = Field(default="", max_length=255)
-    broad_location_taluka: str | None = None
-    broad_location_locality: str | None = None
     ward: str | None = None
     urgency: str = Field(default="MEDIUM")
     description: str = Field(min_length=1, max_length=1500)
@@ -180,6 +191,26 @@ def classify_chat_intent(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
+@router.get("/chat/progress")
+def chat_progress(
+    progress_id: str = Query(min_length=1, max_length=100),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    from app.agents.intake.progress import snapshot
+
+    return snapshot(user.user_id, progress_id)
+
+
+def _draft_action(db: Session, user: User, session: ChatSession, draft_id: str | None, text: str):
+    action = draft_command(text)
+    if not action or not draft_id:
+        return None
+    draft = _get_authorized_draft(db, draft_id, user)
+    if draft.session_id != session.session_id or draft.status in {"CANCELLED", "SUBMITTED", "CONFIRMED"}:
+        raise HTTPException(status_code=409, detail="Please select an open draft in this chat.")
+    return {"intent": "draft_action", "draft_action": action, "action_draft_id": draft_id}
+
+
 @router.post("/chat/message")
 def chat_message(
     body: ChatMessageRequest,
@@ -189,7 +220,7 @@ def chat_message(
     """Process citizen text query or grievance into Q&A response or structured editable Draft."""
     try:
         session = _ensure_chat_session(db, user, body.session_id)
-        response = process_intake_message(
+        response = _draft_action(db, user, session, body.draft_id, body.text) or process_intake_message(
             db,
             user=user,
             text=body.text,
@@ -200,6 +231,7 @@ def chat_message(
             intent_hint=body.intent,
             intent_ms=body.intent_ms,
             intent_reason=body.intent_reason,
+            progress_id=body.progress_id,
         )
         _persist_chat_turn(
             db, session=session, user_text=body.text,
@@ -238,7 +270,7 @@ async def chat_voice(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     session = _ensure_chat_session(db, user, session_id)
-    res = process_intake_message(
+    res = _draft_action(db, user, session, draft_id, stt["transcript"]) or process_intake_message(
         db,
         user=user,
         text=stt["transcript"],
@@ -382,6 +414,8 @@ def create_draft_manual(
             location=body.location,
             broad_location_taluka=body.broad_location_taluka,
             broad_location_locality=body.broad_location_locality,
+            latitude=body.latitude,
+            longitude=body.longitude,
             ward=body.ward,
             urgency=body.urgency,
             description=body.description,
