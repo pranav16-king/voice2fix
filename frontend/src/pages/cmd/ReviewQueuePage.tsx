@@ -31,7 +31,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { fetchReviewQueue } from '../../api/commandCentre';
+import { fetchOverviewTickets } from '../../api/commandCentre';
 import { getApiErrorMessage } from '../../api/client';
 import type { ReviewQueueItem } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
@@ -55,7 +55,11 @@ import {
   UnverifiedAiBadge,
 } from '../../components/ui/Primitives';
 
+import { automatic, reviewing, atRisk, overdue, duplicate, isDone } from './overviewData';
+
 type QueueFilterKey =
+  | 'AUTO'
+  | 'REVIEW'
   | 'ALL'
   | 'RESTRICTED'
   | 'LOW_CONF'
@@ -121,14 +125,15 @@ export const ReviewQueuePage: React.FC = () => {
   const { lang, translateTexts } = useTranslator();
 
   const [activeFilter, setActiveFilter] = useState<QueueFilterKey>('ALL');
+  const [facets, setFacets] = useState({category:'',department:'',priority_band:''});
   const [searchQuery, setSearchQuery] = useState('');
   const [confidenceModalItem, setConfidenceModalItem] = useState<ReviewQueueItem | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const canAccessRestricted = user?.role === 'sensitive_cell' || user?.role === 'admin';
 
-  const trTitle = useTr('Review Queue');
-  const trSubtitle = useTr('Human review queue with AI summaries, confidence breakdown, and policy gates');
+  const trTitle = useTr('Grievance queue');
+  const trSubtitle = useTr('Review AI summaries, priority, policy decisions and service deadlines.');
   const trRefresh = useTr('Refresh');
   const trSearch = useTr('Search');
   const trColTicket = useTr('Ticket ID');
@@ -147,6 +152,8 @@ export const ReviewQueuePage: React.FC = () => {
   const trNext = useTr('Next');
 
   const trFilterAll = useTr('All');
+  const trAuto = useTr('Auto-resolved');
+  const trReview = useTr('In review');
   const trFilterRestricted = useTr('Restricted');
   const trFilterLowConf = useTr('Low confidence');
   const trFilterSla = useTr('SLA Alerts');
@@ -159,8 +166,8 @@ export const ReviewQueuePage: React.FC = () => {
   }, []);
 
   const queueQuery = useQuery({
-    queryKey: ['cmd', 'review-queue'],
-    queryFn: () => fetchReviewQueue(),
+    queryKey: ['cmd', 'review-queue',user?.id,user?.role],
+    queryFn: () => fetchOverviewTickets(),
     staleTime: 15_000,
     retry: 1,
   });
@@ -173,7 +180,7 @@ export const ReviewQueuePage: React.FC = () => {
     return () => window.removeEventListener('v2f:sse', onSse);
   }, [queryClient]);
 
-  const rawRows = queueQuery.data ?? [];
+  const rawRows = queueQuery.data?.tickets ?? [];
 
   useEffect(() => {
     if (lang === 'en' || rawRows.length === 0) return;
@@ -185,22 +192,20 @@ export const ReviewQueuePage: React.FC = () => {
 
   const filteredData = useMemo(() => {
     return rawRows.filter((item) => {
+      if (facets.category && facets.category!==item.category) return false;
+      if (facets.department && facets.department!==item.department) return false;
+      if (facets.priority_band && facets.priority_band!==item.priority_band) return false;
+      if (activeFilter==='AUTO' && !automatic(item)) return false;
+      if (activeFilter==='REVIEW' && !reviewing(item)) return false;
       if (activeFilter === 'RESTRICTED') {
         if (!item.restricted) return false;
       } else if (activeFilter === 'LOW_CONF') {
+        if (item.has_policy_decision === false) return false;
         if (item.confidence.final >= 0.7 && !item.rule_applied.includes('R-05')) return false;
       } else if (activeFilter === 'SLA_ALERTS') {
-        const sla = formatSlaCountdown(item.sla_deadline, nowMs);
-        if (
-          !item.alert_level &&
-          item.risk_band !== 'HIGH' &&
-          item.risk_band !== 'CRITICAL' &&
-          !sla.isOverdue
-        ) {
-          return false;
-        }
+        if (!atRisk(item) && !overdue(item,nowMs)) return false;
       } else if (activeFilter === 'DUPLICATES') {
-        if (item.duplicate_count <= 1 && !item.incident_id) return false;
+        if (!duplicate(item)) return false;
       } else if (activeFilter === 'DISPUTED') {
         if (!item.was_disputed && item.status !== 'DISPUTED' && item.status !== 'REOPENED') {
           return false;
@@ -218,7 +223,7 @@ export const ReviewQueuePage: React.FC = () => {
         summaryHaystack.includes(q)
       );
     });
-  }, [rawRows, activeFilter, searchQuery, canAccessRestricted, nowMs]);
+  }, [rawRows, activeFilter, facets, searchQuery, canAccessRestricted, nowMs]);
 
   const columns = useMemo(
     () =>
@@ -264,6 +269,7 @@ export const ReviewQueuePage: React.FC = () => {
         header: () => <span>{trColConfidence}</span>,
         cell: (info) => {
           const item = info.row.original;
+          if (item.has_policy_decision === false || (item.restricted && !canAccessRestricted)) return '—';
           const val = item.confidence.final;
           const isLow = val < 0.7;
           return (
@@ -365,6 +371,8 @@ export const ReviewQueuePage: React.FC = () => {
         header: () => <span>{trColSla}</span>,
         cell: (info) => {
           const item = info.row.original;
+          if (isDone(item)) return '—';
+          if (item.sla_paused) return 'Paused';
           const sla = formatSlaCountdown(item.sla_deadline, nowMs);
           return (
             <div className="flex flex-col gap-1 items-start">
@@ -412,6 +420,8 @@ export const ReviewQueuePage: React.FC = () => {
     icon?: React.ReactNode;
   }> = [
     { key: 'ALL', label: trFilterAll },
+    { key: 'AUTO', label: trAuto },
+    { key: 'REVIEW', label: trReview },
     { key: 'RESTRICTED', label: trFilterRestricted, icon: <Lock className="w-3.5 h-3.5" strokeWidth={1.75} /> },
     { key: 'LOW_CONF', label: trFilterLowConf, icon: <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} /> },
     { key: 'SLA_ALERTS', label: trFilterSla, icon: <AlertTriangle className="w-3.5 h-3.5" strokeWidth={1.75} /> },
@@ -456,9 +466,10 @@ export const ReviewQueuePage: React.FC = () => {
         />
       ) : null}
 
+      {queueQuery.data?.limited && <p className="text-ask">The server returned a limited queue. Some records may be missing.</p>}
       {/* Filter Toolbar */}
       <Card padding="sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Queue filters">
             {filterChips.map((chip) => {
               const active = activeFilter === chip.key;
@@ -481,7 +492,7 @@ export const ReviewQueuePage: React.FC = () => {
             })}
           </div>
 
-          <div className="w-full lg:w-72">
+          <div className="workspace-fields">
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -489,6 +500,13 @@ export const ReviewQueuePage: React.FC = () => {
               aria-label={trSearch}
               leftIcon={<Search className="w-4 h-4" strokeWidth={1.75} />}
             />
+            {(['category','department','priority_band'] as const).map((key,i)=>
+              <select key={key} className="workspace-select" aria-label={['Category','Department','Priority'][i]} value={facets[key]}
+                onChange={e=>setFacets({...facets,[key]:e.target.value})}>
+                <option value="">{['All categories','All departments','All priorities'][i]}</option>
+                {[...new Set(rawRows.map(row=>row[key]))].sort().map(value=><option key={value}>{value}</option>)}
+              </select>)}
+            <button className="workspace-select" onClick={()=>{setActiveFilter('ALL');setSearchQuery('');setFacets({category:'',department:'',priority_band:''});}}>Reset</button>
           </div>
         </div>
       </Card>
@@ -513,7 +531,7 @@ export const ReviewQueuePage: React.FC = () => {
       ) : (
         <Card padding="none" className="overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left">
+            <table className="review-table w-full border-collapse text-left">
               <thead className="sticky top-0 z-10 bg-raised">
                 {table.getHeaderGroups().map((headerGroup) => (
                   <tr
@@ -572,7 +590,10 @@ export const ReviewQueuePage: React.FC = () => {
                       }`}
                     >
                       {row.getAllCells().map((cell) => (
-                        <td key={cell.id} className="px-2.5 py-2.5 align-top">
+                        <td key={cell.id} data-label={({
+                          confidence:trColConfidence,priority_score:trColPriority,sentiment:trColSentiment,duplicate_count:trColDup,
+                          sla_deadline:trColSla,rule_applied:trColPolicy,
+                        } as Record<string,string>)[cell.column.id]} className="px-2.5 py-2.5 align-top">
                           <table.FlexRender cell={cell} />
                         </td>
                       ))}
@@ -626,7 +647,7 @@ export const ReviewQueuePage: React.FC = () => {
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <UnverifiedAiBadge />
-              <span className="font-mono-code text-[14px] font-bold tabular-nums text-ink">
+              <span className="font-mono-code text-[14px] font-semibold tabular-nums text-ink">
                 Final: {formatConfidence(confidenceModalItem.confidence.final)} ({formatPercent(confidenceModalItem.confidence.final)})
               </span>
             </div>

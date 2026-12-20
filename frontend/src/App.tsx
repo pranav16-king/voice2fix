@@ -10,6 +10,7 @@ const DepartmentPortalPage = lazy(() =>
   import('./pages/dept/DepartmentPortalPage').then((m) => ({ default: m.DepartmentPortalPage })),
 );
 
+const InsightsPage = lazy(() => import('./pages/cmd/InsightsPage'));
 const OverviewPage = lazy(() =>
   import('./pages/cmd/OverviewPage').then((m) => ({ default: m.OverviewPage })),
 );
@@ -103,13 +104,15 @@ export const App: React.FC = () => {
           <Route path="/dept/account" element={<DepartmentPortalPage view="account" />} />
         </Route>
 
-        {/* Command Centre Routes (All 9 Modules) */}
+        {/* Command Centre Routes */}
         <Route element={<ProtectedShell allowedRoles={COMMAND_CENTRE_ROLES} />}>
           <Route path="/cmd" element={<Navigate to="/cmd/overview" replace />} />
           <Route path="/cmd/overview" element={<OverviewPage />} />
+          <Route path="/cmd/analytics" element={<InsightsPage view="analytics" />} />
+          <Route path="/cmd/reports" element={<InsightsPage view="reports" />} />
           <Route path="/cmd/queue" element={<ReviewQueuePage />} />
           <Route path="/cmd/cases" element={<CaseDetailPage />} />
-          <Route path="/cmd/cases/:ticketId" element={<CaseDetailPage />} />
+          <Route path="/cmd/cases/:ticketId/*" element={<CaseDetailPage />} />
           <Route path="/cmd/duplicates" element={<DuplicateGroupsMapPage />} />
           <Route path="/cmd/sla" element={<PredictiveSlaPage />} />
           <Route path="/cmd/actions" element={<ActionsOutboxPage />} />

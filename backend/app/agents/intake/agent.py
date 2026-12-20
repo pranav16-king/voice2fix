@@ -68,6 +68,8 @@ def _next_ticket_id(db: Session) -> str:
 
 def serialize_draft(db: Session, draft: Draft) -> dict[str, Any]:
     """Serialize Draft including versions and linked attachments."""
+    from .analyzer import draft_routing
+
     atts = db.query(Attachment).filter(Attachment.draft_id == draft.draft_id).order_by(Attachment.created_at.asc()).all()
     versions = (
         db.query(DraftVersion)
@@ -82,9 +84,7 @@ def serialize_draft(db: Session, draft: Draft) -> dict[str, Any]:
         "status": draft.status,
         "version": draft.version,
         "language": draft.language,
-        "category_id": draft.category_id,
-        "category": draft.category,
-        "subcategory": draft.subcategory,
+        **draft_routing(db, draft),
         "description": draft.description,
         "complaint_text": draft.description,
         "description_en": draft.description_en,
@@ -148,7 +148,9 @@ def classify_intent_via_ai(
 ) -> dict[str, Any]:
     """Fast AI intent classifier returning whether citizen input is a civic grievance or general query."""
     t0 = time.perf_counter()
-    raw_text = (text or "").strip()[:1500]
+    if len(text or "") > 1500:
+        raise ValueError("Complaint exceeds 1500 characters.")
+    raw_text = (text or "").strip()
     if not raw_text:
         raise ValueError("Message text cannot be empty.")
 
@@ -301,6 +303,8 @@ def _classify_and_maybe_answer_via_ai(
                     msg = "मैं Voice2Fix AI सहायक हूँ। आप कोई भी प्रश्न पूछ सकते हैं या समस्या और स्थान बताकर शिकायत दर्ज कर सकते हैं।"
                 else:
                     msg = "I am the Voice2Fix AI Assistant. Ask any civic question, or share a civic issue and location to draft a grievance."
+            q_lower = cleaned_text.lower()
+            asked_lookup = any(tok in q_lower for tok in ("ticket", "status", "record", "grv", "find", "history", "search"))
             return {
                 "intent": "query",
                 "confidence": 0.0,
@@ -308,6 +312,7 @@ def _classify_and_maybe_answer_via_ai(
                 "reply": msg,
                 "speak_text": msg,
                 "suggest_action": "check_status" if tickets else "none",
+                "emotion": "happy" if tickets else ("sad" if asked_lookup else "neutral"),
             }
         return {
             "intent": "grievance",
@@ -336,9 +341,10 @@ def _classify_and_maybe_answer_via_ai(
         "Rules:\n"
         "- If intent='query': answer naturally, accurately, and concisely in the SAME language using ONLY facts above or general civic knowledge; do NOT fabricate fake ticket numbers or fake records.\n"
         "- Format answers as clean plain text (never use Markdown asterisks **bold**, # headings, or backticks).\n"
+        "- Set \"emotion\": \"sad\" ONLY when the citizen asked to look up tickets/records/data and 0 matching records were found or something could not be fulfilled; set \"happy\" for helpful answers or found records; otherwise \"neutral\".\n"
         "- If intent='grievance': set intent='grievance' so the specialized Grievance Intake & 6-Agent pipeline generates the structured report.\n"
         'Return ONLY valid JSON: {"intent":"query|grievance","confidence":0.92,"reason":"...",'
-        '"reply":"...","speak_text":"...","suggest_action":"none|create_grievance|open_manual|check_status"}'
+        '"reply":"...","speak_text":"...","suggest_action":"none|create_grievance|open_manual|check_status","emotion":"happy|neutral|sad"}'
     )
     res, model_used = llm.generate_json(
         sys_prompt,
@@ -363,6 +369,10 @@ def _classify_and_maybe_answer_via_ai(
     reply_text = _strip_markdown_plain_text(str(res.get("reply") or fb["reply"]))
     speak_text = _strip_markdown_plain_text(str(res.get("speak_text") or reply_text))
     suggest_action = str(res.get("suggest_action") or "none").strip()
+    raw_emotion = str(res.get("emotion") or fb.get("emotion") or "neutral").strip().lower()
+    emotion_val = raw_emotion if raw_emotion in {"happy", "neutral", "sad"} else "neutral"
+    if not tickets and any(w in reply_text.lower() for w in ("not found", "no ticket", "no record", "no active", "0 ticket", "could not find", "couldn't find")):
+        emotion_val = "sad"
     total_ms = max(1, int((time.perf_counter() - t0) * 1000))
 
     agent_steps = [
@@ -435,6 +445,7 @@ def _classify_and_maybe_answer_via_ai(
                 "verified": True,
             },
             "agent_steps": [],
+            "agent_emotion": emotion_val,
             "trace_id": trace_id,
             "prompt_for_photo_optional": False,
         },
@@ -459,7 +470,9 @@ def process_intake_message(
 ) -> dict[str, Any]:
     """Route general queries via AI LLM cleanly OR extract structured Grievance Draft via AI agents."""
     t0 = time.perf_counter()
-    raw_text = (text or "").strip()[:1500]
+    if len(text or "") > 1500:
+        raise ValueError("Complaint exceeds 1500 characters.")
+    raw_text = (text or "").strip()
     if not raw_text:
         raise ValueError("Complaint text cannot be empty.")
 
@@ -1004,6 +1017,7 @@ def process_intake_message(
         "speak_text": speak_text,
         "analysis": analysis_payload,
         "agent_steps": agent_steps,
+        "agent_emotion": "happy" if not analysis_payload.get("missing_details") else "neutral",
         "trace_id": trace_id,
         "prompt_for_photo_optional": not has_photos and not photo_declined,
     }
@@ -1471,7 +1485,9 @@ def create_manual_draft(
 ) -> dict[str, Any]:
     """Create a fresh structured Draft from Citizen Manual Report form and verify via AI agents."""
     t0 = time.perf_counter()
-    clean_desc, injection_seen = strip_prompt_injections((description or "").strip()[:1500])
+    if len(description or "") > 1500:
+        raise ValueError("Description exceeds 1500 characters.")
+    clean_desc, injection_seen = strip_prompt_injections((description or "").strip())
     clean_loc = (location or "").strip()[:255]
     if not clean_desc:
         raise ValueError("Complaint description cannot be empty.")
@@ -1745,10 +1761,15 @@ def confirm_draft_and_run_pipeline(
     ticket_id = _next_ticket_id(db)
 
     master = db.get(CategoryMaster, draft.category_id) if draft.category_id else None
-    sla_days = master.sla_days if master else 5
-    dept_id = master.responsible_department_id if master else "D020"
-    dept_name = master.responsible_department if master else "District Grievance Coordination Cell"
-    assignee_id = master.default_assignee if master else "District Grievance Coordination Cell - Duty Officer"
+    if not master:
+        raise ValueError("Category needs review before submission.")
+    department = db.get(Department, master.responsible_department_id)
+    if not department or not department.is_active or department.department_id == "D009":
+        raise ValueError("Department needs review before submission.")
+    sla_days = master.sla_days
+    dept_id = department.department_id
+    dept_name = department.department_name
+    assignee_id = master.default_assignee
     sensitive = bool(master.sensitive) if master else False
     identity_hiding = bool(master.identity_hiding) if master else False
     restricted = bool(sensitive or identity_hiding)

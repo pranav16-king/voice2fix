@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { useAuthStore } from '../../store/auth';
+import { TaxonomyReview } from './TaxonomyReview';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
@@ -37,10 +39,12 @@ import {
   StatusChip,
 } from '../../components/ui/Primitives';
 
-type AssetsTab = 'departments' | 'categories' | 'history' | 'manifests';
+type AssetsTab = 'departments' | 'categories' | 'history' | 'manifests' | 'intake';
 
 export const DepartmentsAssetsPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const isAdmin = useAuthStore((state) => state.user?.role === 'admin');
+  const intakeLabel = useTr('Intake rules');
   const [activeTab, setActiveTab] = useState<AssetsTab>('departments');
 
   // Add Department Modal State
@@ -170,6 +174,10 @@ export const DepartmentsAssetsPage: React.FC = () => {
   });
 
   const departments = deptsQuery.data ?? [];
+  const [directorySearch, setDirectorySearch] = useState('');
+  const matchingDepartments = departments.filter(d =>
+    [d.department_id, d.department_name, d.jurisdiction_mapping, d.service_scope]
+      .join(' ').toLowerCase().includes(directorySearch.toLowerCase().trim()));
   const categories = catsQuery.data ?? [];
   const assets = assetsQuery.data;
   const historyRes = historyQuery.data;
@@ -256,6 +264,7 @@ export const DepartmentsAssetsPage: React.FC = () => {
           [
             { id: 'departments', label: trTabDepts, count: departments.length, Icon: Building2 },
             { id: 'categories', label: trTabCats, count: categories.length, Icon: FileSpreadsheet },
+            ...(isAdmin ? [{ id: 'intake', label: intakeLabel, count: categories.length, Icon: ShieldAlert }] : []),
             { id: 'history', label: trTabHist, count: assets?.live_counts.grievance_history ?? historyRes?.total ?? 0, Icon: History },
             { id: 'manifests', label: trTabAssets, count: assets?.assets.length ?? 0, Icon: Database },
           ] as Array<{ id: AssetsTab; label: string; count: number; Icon: typeof Building2 }>
@@ -288,6 +297,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
         })}
       </div>
 
+      {isAdmin && activeTab === 'intake' && <TaxonomyReview />}
+
       {/* 1. Department Directory */}
       {activeTab === 'departments' && (
         <Card padding="none" className="overflow-hidden">
@@ -296,8 +307,9 @@ export const DepartmentsAssetsPage: React.FC = () => {
               {trTabDepts}
             </h2>
             <span className="font-mono-code text-[12px] tabular-nums text-muted">
-              {departments.length}
+              {matchingDepartments.length} / {departments.length}
             </span>
+            <div className="w-full sm:w-72"><Input aria-label="Search departments" placeholder="Search departments or talukas" value={directorySearch} onChange={e=>setDirectorySearch(e.target.value)}/></div>
           </div>
 
           {deptsQuery.isLoading ? (
@@ -325,7 +337,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {departments.map((d) => (
+                  {!matchingDepartments.length && <tr><td className="p-4" colSpan={5}><Tr text="No departments match this search"/></td></tr>}
+                  {matchingDepartments.map((d) => (
                     <tr key={d.department_id} className="hover:bg-raised transition-colors">
                       <td className="px-4 py-3 font-mono-code text-[12px] font-semibold whitespace-nowrap text-ink">
                         {d.department_id}

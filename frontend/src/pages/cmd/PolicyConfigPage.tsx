@@ -75,7 +75,7 @@ export const PolicyConfigPage: React.FC = () => {
   const [simTicketId, setSimTicketId] = useState('');
   const [simResult, setSimResult] = useState<PolicyEvaluateResult | null>(null);
 
-  const trTitle = useTr('Policy Config');
+  const trTitle = useTr('Settings & policy');
   const trSub = useTr('Versioned confidence thresholds, auto-resolve kill switch, and live rule simulator');
   const trThresholdsTitle = useTr('Policy Thresholds');
   const trHardRulesTitle = useTr('Hard Safety Rules');
@@ -181,8 +181,13 @@ export const PolicyConfigPage: React.FC = () => {
         <SkeletonCard lines={6} />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <nav className="workspace-links xl:col-span-12" aria-label="Settings sections">
+            <a href="#thresholds">{trThresholdsTitle}</a>
+            <a href="#safety">{trHardRulesTitle}</a>
+            <a href="#simulator">{trSimTitle}</a>
+          </nav>
           {/* Left 7 cols: Tunable Policy Thresholds + Kill Switch */}
-          <Card className="xl:col-span-7">
+          <Card id="thresholds" className="xl:col-span-7">
             <form onSubmit={handleSave} className="flex flex-col gap-5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -352,7 +357,7 @@ export const PolicyConfigPage: React.FC = () => {
 
           {/* Right 5 cols: Hard Safety Rules (Read-Only) + Live Policy Simulator */}
           <div className="xl:col-span-5 flex flex-col gap-6">
-            <Card>
+            <Card id="safety">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-block" strokeWidth={1.75} />
@@ -375,7 +380,7 @@ export const PolicyConfigPage: React.FC = () => {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono-code text-[11px] font-bold px-1.5 py-0.5 rounded-[6px] bg-block-bg text-block border border-block/25">
+                        <span className="font-mono-code text-[11px] font-semibold px-1.5 py-0.5 rounded-[6px] bg-block-bg text-block border border-block/25">
                           {rule.code}
                         </span>
                         <span className="text-[13px] font-semibold text-ink">
@@ -393,7 +398,7 @@ export const PolicyConfigPage: React.FC = () => {
             </Card>
 
             {/* Live Policy Simulator */}
-            <Card>
+            <Card id="simulator">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <h2 className="text-[15px] font-semibold text-ink">
                   {trSimTitle}

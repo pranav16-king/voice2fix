@@ -98,9 +98,10 @@ class AppStrings {
   String get navProfile => _t('Profile');
 
   // Login
-  String get signInHeader => _t('Sign in to continue');
+  String get signInHeader => _t('Welcome back');
 
-  String get signInSubtitle => _t('Report civic issues by voice or text and track resolution');
+  String get signInSubtitle =>
+      _t('Sign in to report civic issues and track their resolution.');
 
   String get emailLabel => _t('Email address');
 
@@ -294,6 +295,8 @@ class AppStrings {
   String get draftLabel => _t('DRAFT');
   String draftHistoryLabel(int count) => '${_t('Draft history')} ($count)';
   String get notSubmittedYet => _t('Not submitted yet');
+  String get mainCategoryField => _t('Main category');
+  String get pendingReviewField => _t('Pending review');
   String get categoryField => _t('Category');
   String get locationField => _t('Location');
   String get urgencyField =>
@@ -541,16 +544,18 @@ class AppStrings {
 
   String get agentStepSynthTitle => _t('Synthesize structured draft & SLA');
 
-  String get tapToSpeakLabel => _t('Tap to speak');
-
   String get listeningStatusLabel => _t('Listening...');
-
-  String get processingStatusLabel => _t('Processing...');
 
   String get speakingStatusLabel => _t('Speaking...');
 
   String get analyzingSpeechLabel => _t('Analyzing speech & routing department...');
   String get thinkingLabel => _t('Thinking...');
+
+  String get researchingLabel => _t('Researching...');
+
+  String get happyStatusLabel => _t('Found & Ready!');
+
+  String get notFoundStatusLabel => _t('Sorry · Not found');
 
   String get speakAloudOn => _t('Voice reply ON');
 
@@ -674,6 +679,13 @@ class AppStrings {
   String get planStepExtract => _t('Extract issue, taluka & locality');
   String get planStepDraft => _t('Synthesize grievance confirmation draft');
   String get executingToolLabel => _t('Executing tool:');
+  String get askAiLabel => _t('Ask AI');
+  String stageOfLabel(int current, int total) =>
+      '${_t('Stage')} $current ${_t('of')} $total';
+  String stepsCountLabel(int count) => '$count ${_t('steps')}';
+  String get upcomingStageLabel => _t('Upcoming');
+  String get currentStageLabel => _t('Current stage');
+  String get completedStageLabel => _t('Completed');
 
   static const List<String> translatableCatalog = <String>[
     'Speak · Report · Resolve',
@@ -690,8 +702,8 @@ class AppStrings {
     'Dashboard',
     'Speak',
     'Profile',
-    'Sign in to continue',
-    'Report civic issues by voice or text and track resolution',
+    'Welcome back',
+    'Sign in to report civic issues and track their resolution.',
     'Email address',
     'Password',
     'Enter your password',
@@ -794,6 +806,8 @@ class AppStrings {
     'DRAFT',
     'Draft history',
     'Not submitted yet',
+    'Main category',
+    'Pending review',
     'Category',
     'Location',
     'Urgency',
@@ -947,12 +961,13 @@ class AppStrings {
     'Verify civic policy & safety rules',
     'Search civic categories & duplicates',
     'Synthesize structured draft & SLA',
-    'Tap to speak',
     'Listening...',
-    'Processing...',
     'Speaking...',
     'Analyzing speech & routing department...',
     'Thinking...',
+    'Researching...',
+    'Found & Ready!',
+    'Sorry · Not found',
     'Voice reply ON',
     'Voice reply muted',
     'Stop speaking',
@@ -1008,5 +1023,12 @@ class AppStrings {
     'Extract issue, taluka & locality',
     'Synthesize grievance confirmation draft',
     'Executing tool:',
+    'Ask AI',
+    'Stage',
+    'of',
+    'steps',
+    'Upcoming',
+    'Current stage',
+    'Completed',
   ];
 }

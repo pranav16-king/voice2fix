@@ -1,7 +1,10 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/config/api_config.dart';
@@ -12,13 +15,14 @@ import '../../core/notifications/notification_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../auth/auth_provider.dart';
+import '../chat/chat_provider.dart';
+import '../chat/voice_hardware_service.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
+import '../shell/main_shell_screen.dart';
 
-/// Grievance Detail screen (`/complaint/:id`):
-/// Status stepper, evidence & after-work photos carousel,
-/// Audit Timeline (`AI_SYSTEM` vs `HUMAN`/`DEPARTMENT`),
-/// Confirm Resolution & Dispute/Reopen modal.
+/// Grievance Detail Sheet (`/complaint/:id`) styled after HealthOS lavender sheet
+/// (DESIGN.md Section 2.4 `[data-theme="lavender"]`, Section 7.7–7.10).
 class ComplaintDetailScreen extends ConsumerStatefulWidget {
   const ComplaintDetailScreen({
     super.key,
@@ -39,6 +43,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   List<TimelineEvent> _timeline = const <TimelineEvent>[];
   bool _isLoading = true;
   bool _isSubmittingAction = false;
+  bool _isSpeaking = false;
+  bool _detailsExpanded = false;
   String? _errorMessage;
   String? _actionBanner;
   FeedbackBannerType _actionType = FeedbackBannerType.success;
@@ -49,6 +55,14 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadAll();
     });
+  }
+
+  @override
+  void dispose() {
+    if (_isSpeaking) {
+      unawaited(ref.read(voiceHardwareServiceProvider).stopSpeaking());
+    }
+    super.dispose();
   }
 
   Future<void> _loadAll() async {
@@ -104,6 +118,12 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
       _timeline = loadedTimeline;
       _isLoading = false;
       _errorMessage = loadedTicket == null ? (errMsg ?? 'Not found') : null;
+      if (loadedTicket != null &&
+          ((loadedTicket!.beforePhotoUrl?.isNotEmpty ?? false) ||
+              (loadedTicket!.afterPhotoUrl?.isNotEmpty ?? false) ||
+              loadedTicket!.attachments.isNotEmpty)) {
+        _detailsExpanded = true;
+      }
     });
   }
 
@@ -183,6 +203,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
       if (!mounted) return;
       setState(() {
         _isSubmittingAction = false;
+        _detailsExpanded = true;
         _actionBanner = strings.addPhotoLabel;
         _actionType = FeedbackBannerType.success;
       });
@@ -249,77 +270,331 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final strings = ref.watch(stringsProvider);
-    final baseUrl = ref.watch(apiBaseUrlProvider);
-    final ticket = _ticket;
+  Future<void> _toggleListenAudio(
+    GrievanceTicket ticket,
+    AppStrings strings,
+  ) async {
+    final hw = ref.read(voiceHardwareServiceProvider);
+    if (_isSpeaking) {
+      await hw.stopSpeaking();
+      if (mounted) setState(() => _isSpeaking = false);
+      return;
+    }
 
-    return HealthOsScreenBackground(
-      accent: AppScreenAccent.lavender,
-      child: Scaffold(
+    final dept = ticket.department.isNotEmpty
+        ? ticket.department
+        : (ticket.departmentId ?? '');
+    final parts = <String>[
+      ticket.displayTitle,
+      if (dept.isNotEmpty) '${strings.departmentLabel}: $dept',
+      '${strings.priorityField}: ${ticket.priorityBand}',
+      if (ticket.resolutionText != null && ticket.resolutionText!.isNotEmpty)
+        ticket.resolutionText!,
+    ];
+
+    setState(() => _isSpeaking = true);
+    final langCode = ref.read(localeProvider).code;
+    await hw.speakText(parts.join('. '), languageCode: langCode);
+    if (mounted) {
+      setState(() => _isSpeaking = false);
+    }
+  }
+
+  void _askAiAboutTicket() {
+    final ticketId = _ticket?.ticketId ?? widget.ticketId;
+    ref.read(shellTabIndexProvider.notifier).setTab(2);
+    unawaited(
+      ref
+          .read(chatProvider.notifier)
+          .sendTextMessage('Check status and explain updates for $ticketId'),
+    );
+    _closeSheet();
+  }
+
+  void _copyTicketId() {
+    final strings = ref.read(stringsProvider);
+    Clipboard.setData(ClipboardData(text: widget.ticketId));
+    setState(() {
+      _actionBanner = strings.copiedIdBanner;
+      _actionType = FeedbackBannerType.info;
+    });
+  }
+
+  void _closeSheet() {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  void _openPhotoPreview(_PhotoEntry entry) {
+    showDialog<void>(
+      context: context,
+      barrierColor: HealthOsTokens.ink900.withValues(alpha: 0.78),
+      builder: (ctx) => Dialog(
         backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                strings.complaintDetailsTitle,
-                style: context.appText.titleLarge?.copyWith(
-                  color: HealthOsTokens.plum900,
-                ),
-              ),
-              Text(
-                widget.ticketId,
-                style: context.appText.labelSmall?.copyWith(
-                  color: HealthOsTokens.lav700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-          actions: const [
-            HeaderLanguagePill(),
-            SizedBox(width: AppSpacing.s12),
-          ],
-        ),
-        body: RefreshIndicator(
-          color: HealthOsTokens.lav700,
-          onRefresh: _loadAll,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.s20,
-              AppSpacing.s8,
-              AppSpacing.s20,
-              AppSpacing.s32,
-            ),
-            children: [
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: AppSpacing.maxMobileWidth,
+        insetPadding: const EdgeInsets.all(AppSpacing.s16),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            InteractiveViewer(
+              minScale: 0.8,
+              maxScale: 4.0,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.lg),
+                child: Image.network(
+                  entry.url,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => Container(
+                    padding: const EdgeInsets.all(AppSpacing.s32),
+                    color: HealthOsTokens.bgSurface,
+                    child: const Icon(LucideIcons.image, size: 42),
                   ),
-                  child: _buildBody(context, strings, baseUrl, ticket),
                 ),
               ),
-            ],
-          ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: HealthOsCircleIconButton(
+                icon: LucideIcons.x,
+                size: 36,
+                backgroundColor: HealthOsTokens.bgSurface,
+                onPressed: () => Navigator.of(ctx).pop(),
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildBody(
+  int _stageIndexFor(GrievanceTicket ticket) {
+    switch (ticket.normalizedStatus) {
+      case 'received':
+      case 'pending':
+        return 1;
+      case 'in_review':
+      case 'human_review':
+      case 'human_review_restricted':
+        return 2;
+      case 'assigned':
+        return 3;
+      case 'in_progress':
+      case 'with_officer':
+      case 'reopened':
+      case 'reopened_disputed':
+        return 4;
+      case 'resolved':
+      case 'resolution_proposed':
+      case 'resolved_pending_citizen':
+        return 5;
+      case 'closed':
+      case 'closed_auto':
+        return 6;
+      default:
+        return 2;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = ref.watch(stringsProvider);
+    final baseUrl = ref.watch(apiBaseUrlProvider);
+    final ticket = _ticket;
+    const colors = AppColors.lavender;
+    final isOverlay = ModalRoute.of(context)?.opaque == false;
+    final topInset = MediaQuery.paddingOf(context).top;
+    final peekHeight = isOverlay ? (topInset + 22) : (topInset + 38);
+    final stageNumber = ticket == null ? 1 : _stageIndexFor(ticket);
+
+    return Theme(
+      data: Theme.of(context).copyWith(
+        extensions: <ThemeExtension<dynamic>>[colors],
+        colorScheme: Theme.of(context).colorScheme.copyWith(
+              primary: colors.accent,
+              onPrimary: colors.onPrimary,
+              secondary: colors.accentInk,
+            ),
+      ),
+      child: Scaffold(
+        backgroundColor: isOverlay
+            ? Colors.transparent
+            : HealthOsTokens.mauve500.withValues(alpha: 0.92),
+        body: Column(
+          children: [
+            // Dimmed mauve backdrop strip / peek of underlying view
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _closeSheet,
+              child: Container(
+                height: peekHeight,
+                width: double.infinity,
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.s20,
+                  topInset + 6,
+                  AppSpacing.s20,
+                  6,
+                ),
+                alignment: Alignment.bottomLeft,
+                child: isOverlay
+                    ? const SizedBox.shrink()
+                    : Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: AppSpacing.maxMobileWidth,
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.5),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.s8),
+                              Text(
+                                strings.complaintDetailsTitle,
+                                style: context.appText.bodySmall?.copyWith(
+                                  color: Colors.white.withValues(alpha: 0.72),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+            // Rising HealthOS Lavender Bottom Sheet
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: AppSpacing.maxMobileWidth,
+                  ),
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          HealthOsTokens.bgScreen,
+                          HealthOsTokens.bgScreenEnd,
+                        ],
+                      ),
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(AppRadius.xl),
+                      ),
+                      boxShadow: AppShadows.sheetTop,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(AppRadius.xl),
+                      ),
+                      child: Stack(
+                        children: [
+                          // Subtle top radial lavender wash inside sheet
+                          Positioned(
+                            top: -40,
+                            left: 0,
+                            right: 0,
+                            height: 220,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: RadialGradient(
+                                    center: Alignment.topCenter,
+                                    radius: 1.0,
+                                    colors: [
+                                      HealthOsTokens.lav50
+                                          .withValues(alpha: 0.85),
+                                      HealthOsTokens.lav50
+                                          .withValues(alpha: 0.0),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Column(
+                            children: [
+                              const SizedBox(height: AppSpacing.s8),
+                              Center(
+                                child: Container(
+                                  width: 36,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: HealthOsTokens.sheetHandle,
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.full),
+                                  ),
+                                ),
+                              ),
+                              _SheetTopHeader(
+                                stageLabel: strings
+                                    .stageOfLabel(stageNumber, 6)
+                                    .toUpperCase(),
+                                ticketId: widget.ticketId,
+                                onCopyId: _copyTicketId,
+                                onClose: _closeSheet,
+                                closeTooltip: strings.closeLabel,
+                              ),
+                              Expanded(
+                                child: RefreshIndicator(
+                                  color: HealthOsTokens.lav700,
+                                  onRefresh: _loadAll,
+                                  child: ListView(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      AppSpacing.s20,
+                                      AppSpacing.s8,
+                                      AppSpacing.s20,
+                                      AppSpacing.s24,
+                                    ),
+                                    children: [
+                                      _buildSheetContent(
+                                        context,
+                                        strings,
+                                        baseUrl,
+                                        ticket,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              if (ticket != null)
+                                _StickyBottomCtaBar(
+                                  ticket: ticket,
+                                  strings: strings,
+                                  isSubmitting: _isSubmittingAction,
+                                  onConfirmResolution: _confirmResolution,
+                                  onDisputeResolution: _openDisputeModal,
+                                  onAskAi: _askAiAboutTicket,
+                                  onAddPhoto: _attachAdditionalPhoto,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSheetContent(
     BuildContext context,
     AppStrings strings,
     String baseUrl,
     GrievanceTicket? ticket,
   ) {
-    final colors = context.appColors;
-
     if (_isLoading && ticket == null) {
-      return const ListSkeleton(count: 4);
+      return const ListSkeleton(count: 3);
     }
 
     if (_errorMessage != null && ticket == null) {
@@ -357,9 +632,16 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
       ),
     ];
 
-    final canActOnResolution = ticket.isResolvedStage ||
-        ticket.normalizedStatus == 'closed_auto' ||
-        ticket.normalizedStatus == 'resolved_pending_citizen';
+    final hasSeparateDescription = ticket.description.trim().isNotEmpty &&
+        ticket.description.trim() != ticket.displayTitle;
+    final slaChipText = '${ticket.slaDays}d';
+    final slaShort = ticket.slaDeadline != null
+        ? 'SLA ${ticket.slaDeadline!.day}/${ticket.slaDeadline!.month}'
+        : '${ticket.slaDays}d SLA';
+    final deptName = ticket.department.isNotEmpty
+        ? ticket.department
+        : (ticket.departmentId ?? '—');
+    final locationSummary = _formatLocation(ticket);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -368,7 +650,6 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
           FeedbackBanner(message: _actionBanner!, type: _actionType),
           const SizedBox(height: AppSpacing.s12),
         ],
-
         if (ticket.sensitive || ticket.identityHiding) ...[
           FeedbackBanner(
             message: strings.sensitiveNotice,
@@ -377,270 +658,1139 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
           const SizedBox(height: AppSpacing.s12),
         ],
 
-        // Ticket Overview Card
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.s20),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            boxShadow: AppShadows.shadow1,
+        // Headline H1 (--plum-900 #2E1F47, 26-28/32, w500)
+        TranslatedText(
+          ticket.displayTitle,
+          maxLines: _detailsExpanded ? 8 : 3,
+          overflow: TextOverflow.ellipsis,
+          style: context.appText.headlineLarge?.copyWith(
+            fontSize: 26,
+            height: 32 / 26,
+            fontWeight: FontWeight.w500,
+            letterSpacing: -0.26,
+            color: HealthOsTokens.plum900,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: AppSpacing.s8,
-                      runSpacing: AppSpacing.s4,
-                      children: [
-                        StatusChip.fromStatus(ticket.status, strings),
-                        StatusChip.fromStatus(ticket.urgency, strings),
-                      ],
-                    ),
-                  ),
-                  if (ticket.slaDeadline != null)
-                    Text(
-                      'SLA ${ticket.slaDeadline!.day}/${ticket.slaDeadline!.month}',
-                      style: context.appText.labelSmall?.copyWith(
-                        color: colors.textSecondary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.s12),
-              TranslatedText(
-                ticket.displayTitle,
-                style: context.appText.titleLarge,
-              ),
-              if (ticket.description.trim().isNotEmpty &&
-                  ticket.description.trim() != ticket.displayTitle) ...[
-                const SizedBox(height: AppSpacing.s8),
-                TranslatedText(
-                  ticket.description,
-                  style: context.appText.bodyMedium,
-                ),
-              ],
-              const SizedBox(height: AppSpacing.s12),
-              _DetailMetaRow(
-                icon: LucideIcons.building2,
-                label: strings.departmentLabel,
-                value: ticket.department.isNotEmpty
-                    ? ticket.department
-                    : (ticket.departmentId ?? '—'),
-              ),
-              if (ticket.location.trim().isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.s4),
-                _DetailMetaRow(
-                  icon: LucideIcons.mapPin,
-                  label: strings.locationField,
-                  value: ticket.location,
-                ),
-              ],
-            ],
+        ),
+        if (hasSeparateDescription) ...[
+          const SizedBox(height: AppSpacing.s8),
+          TranslatedText(
+            ticket.description,
+            maxLines: _detailsExpanded ? 10 : 3,
+            overflow: TextOverflow.ellipsis,
+            style: context.appText.bodyMedium?.copyWith(
+              color: HealthOsTokens.ink600,
+            ),
           ),
+        ],
+        const SizedBox(height: AppSpacing.s16),
+
+        // Inline Listen Pill + Status & Priority Pills (single compact strip)
+        Wrap(
+          spacing: AppSpacing.s8,
+          runSpacing: AppSpacing.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _ListenAudioPill(
+              isPlaying: _isSpeaking,
+              label:
+                  '${_isSpeaking ? strings.stopSpeakingLabel : strings.voice3dTapToListen} · $slaChipText',
+              onTap: () => _toggleListenAudio(ticket, strings),
+            ),
+            StatusChip.fromStatus(ticket.status, strings),
+            HealthOsChip(
+              label: ticket.priorityBand,
+              variant: HealthOsChipVariant.statusLavender,
+              customBg: ticket.isSevere
+                  ? HealthOsTokens.dangerBg
+                  : HealthOsTokens.lav100,
+              customFg: ticket.isSevere
+                  ? HealthOsTokens.danger
+                  : HealthOsTokens.lav700,
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.s12),
+
+        // Full-width Expandable Routing, 8-Param Summary & Evidence Pill Card
+        _RoutingAccordionCard(
+          ticket: ticket,
+          strings: strings,
+          departmentName: deptName,
+          locationSummary: locationSummary,
+          slaShort: slaShort,
+          photoItems: photoItems,
+          isExpanded: _detailsExpanded,
+          isSubmitting: _isSubmittingAction,
+          onToggle: () => setState(() => _detailsExpanded = !_detailsExpanded),
+          onCopyId: _copyTicketId,
+          onAddPhoto: ticket.isClosed ? null : _attachAdditionalPhoto,
+          onOpenPhoto: _openPhotoPreview,
         ),
         const SizedBox(height: AppSpacing.s16),
 
-        // Status Stepper
-        _StatusStepperCard(ticket: ticket, strings: strings),
-        const SizedBox(height: AppSpacing.s16),
-
-        // Confirm or Dispute Resolution Gate
-        if (canActOnResolution || ticket.isClosed) ...[
+        // Resolution Summary Callout when officer proposed/submitted resolution
+        if (ticket.resolutionText != null &&
+            ticket.resolutionText!.trim().isNotEmpty) ...[
           Container(
-            padding: const EdgeInsets.all(AppSpacing.s20),
+            padding: const EdgeInsets.all(AppSpacing.s16),
             decoration: BoxDecoration(
-              color: colors.surface,
+              color: HealthOsTokens.lav50,
               borderRadius: BorderRadius.circular(AppRadius.lg),
-              boxShadow: AppShadows.shadow1,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  strings.resolutionCheckTitle,
-                  style: context.appText.titleLarge,
-                ),
-                if (ticket.resolutionText != null &&
-                    ticket.resolutionText!.trim().isNotEmpty) ...[
-                  const SizedBox(height: AppSpacing.s8),
-                  TranslatedText(
-                    ticket.resolutionText!,
-                    style: context.appText.bodyMedium,
-                  ),
-                ],
-                const SizedBox(height: AppSpacing.s16),
-                if (!ticket.isClosed) ...[
-                  PrimaryButton(
-                    label: strings.confirmResolutionButton,
-                    leadingIcon: LucideIcons.checkCircle2,
-                    isLoading: _isSubmittingAction,
-                    onPressed: _confirmResolution,
-                  ),
-                  const SizedBox(height: AppSpacing.s8),
-                ],
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: colors.danger,
-                    side: BorderSide(
-                      color: colors.danger.withValues(alpha: 0.45),
-                    ),
-                    minimumSize: const Size.fromHeight(AppSpacing.s48),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.button),
-                    ),
-                  ),
-                  onPressed: _isSubmittingAction ? null : _openDisputeModal,
-                  icon: const Icon(LucideIcons.triangleAlert, size: 18),
-                  label: Text(strings.disputeResolutionButton),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s16),
-        ],
-
-        // Evidence & Work Photos Carousel
-        if (photoItems.isNotEmpty || !ticket.isClosed) ...[
-          Container(
-            padding: const EdgeInsets.all(AppSpacing.s20),
-            decoration: BoxDecoration(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              boxShadow: AppShadows.shadow1,
+              border: Border.all(color: HealthOsTokens.lav300.withValues(alpha: 0.6)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        strings.evidencePhotosTitle,
-                        style: context.appText.titleLarge,
-                      ),
-                    ),
-                    if (!ticket.isClosed)
-                      TextButton.icon(
-                        onPressed:
-                            _isSubmittingAction ? null : _attachAdditionalPhoto,
-                        icon: Icon(
-                          LucideIcons.plus,
-                          size: 16,
-                          color: colors.primary,
-                        ),
-                        label: Text(
-                          strings.addPhotoLabel,
-                          style: context.appText.labelSmall?.copyWith(
-                            color: colors.primary,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                if (photoItems.isNotEmpty) ...[
-                  const SizedBox(height: AppSpacing.s12),
-                  SizedBox(
-                  height: 154,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: photoItems.length,
-                    separatorBuilder: (_, __) =>
-                        const SizedBox(width: AppSpacing.s12),
-                    itemBuilder: (ctx, i) {
-                      final p = photoItems[i];
-                      return SizedBox(
-                        width: 170,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: ClipRRect(
-                                borderRadius:
-                                    BorderRadius.circular(AppRadius.md),
-                                child: Container(
-                                  width: double.infinity,
-                                  color: colors.surfaceAlt,
-                                  child: Image.network(
-                                    p.url,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => Center(
-                                      child: Icon(
-                                        LucideIcons.image,
-                                        color: colors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              p.label,
-                              style: context.appText.labelSmall,
-                            ),
-                            if (p.aiNote != null && p.aiNote!.isNotEmpty)
-                              Text(
-                                '${strings.aiSummaryUnverified}: ${p.aiNote}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.appText.bodySmall,
-                              ),
-                          ],
-                        ),
-                      );
-                    },
+                Text(
+                  strings.resolutionCheckTitle.toUpperCase(),
+                  style: context.appText.labelSmall?.copyWith(
+                    color: HealthOsTokens.lav700,
                   ),
                 ),
-                ],
+                const SizedBox(height: AppSpacing.s4),
+                TranslatedText(
+                  ticket.resolutionText!,
+                  style: context.appText.bodyMedium?.copyWith(
+                    color: HealthOsTokens.plum900,
+                  ),
+                ),
               ],
             ),
           ),
           const SizedBox(height: AppSpacing.s16),
         ],
 
-        // Audit Timeline distinguishing AI_SYSTEM vs HUMAN / DEPARTMENT
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.s20),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            boxShadow: AppShadows.shadow1,
+        // Unified White Plan & Audit Timeline Card (24px radius, shadow-1)
+        _UnifiedResolutionPlanCard(
+          ticket: ticket,
+          timeline: _timeline,
+          activeStageIndex: _stageIndexFor(ticket) - 1,
+          strings: strings,
+        ),
+      ],
+    );
+  }
+
+  String _formatLocation(GrievanceTicket ticket) {
+    final parts = <String>[
+      if (ticket.broadLocationLocality.trim().isNotEmpty)
+        ticket.broadLocationLocality.trim(),
+      if (ticket.broadLocationTaluka.trim().isNotEmpty)
+        ticket.broadLocationTaluka.trim(),
+    ];
+    if (parts.isNotEmpty) return parts.join(', ');
+    if (ticket.location.trim().isNotEmpty) return ticket.location.trim();
+    return '—';
+  }
+}
+
+class _SheetTopHeader extends StatelessWidget {
+  const _SheetTopHeader({
+    required this.stageLabel,
+    required this.ticketId,
+    required this.onCopyId,
+    required this.onClose,
+    required this.closeTooltip,
+  });
+
+  final String stageLabel;
+  final String ticketId;
+  final VoidCallback onCopyId;
+  final VoidCallback onClose;
+  final String closeTooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.s20,
+        AppSpacing.s8,
+        AppSpacing.s16,
+        AppSpacing.s4,
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            LucideIcons.toggleRight,
+            size: 20,
+            color: HealthOsTokens.ink900,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                strings.auditTimelineTitle,
-                style: context.appText.titleLarge,
+          const SizedBox(width: AppSpacing.s8),
+          Expanded(
+            child: InkWell(
+              onTap: onCopyId,
+              borderRadius: BorderRadius.circular(AppRadius.xs),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '$stageLabel · $ticketId',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.appText.labelSmall?.copyWith(
+                          color: HealthOsTokens.ink600,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.66,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(
+                      LucideIcons.copy,
+                      size: 11,
+                      color: HealthOsTokens.ink500,
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: AppSpacing.s12),
-              if (_timeline.isEmpty)
-                Text(
-                  strings.aiSummaryUnverified,
-                  style: context.appText.bodySmall,
-                )
-              else
-                ...List<Widget>.generate(_timeline.length, (idx) {
-                  final ev = _timeline[idx];
-                  final isLast = idx == _timeline.length - 1;
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      bottom: isLast ? 0 : AppSpacing.s16,
-                    ),
-                    child: _TimelineRow(
-                      event: ev,
-                      strings: strings,
-                    ),
-                  );
-                }),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.s8),
+          HealthOsCircleIconButton(
+            icon: LucideIcons.x,
+            size: 36,
+            iconSize: 18,
+            tooltip: closeTooltip,
+            onPressed: onClose,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ListenAudioPill extends StatelessWidget {
+  const _ListenAudioPill({
+    required this.isPlaying,
+    required this.label,
+    required this.onTap,
+  });
+
+  final bool isPlaying;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(AppRadius.full),
+        child: AnimatedContainer(
+          duration: AppMotion.fast,
+          height: 32,
+          padding: const EdgeInsets.fromLTRB(4, 0, 12, 0),
+          decoration: BoxDecoration(
+            color: isPlaying ? HealthOsTokens.lav100 : HealthOsTokens.bgSurface,
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            border: Border.all(
+              color: isPlaying
+                  ? HealthOsTokens.lav300
+                  : HealthOsTokens.borderHairline,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: isPlaying
+                      ? HealthOsTokens.lav700
+                      : HealthOsTokens.ink800,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  isPlaying ? LucideIcons.square : LucideIcons.play,
+                  size: 10,
+                  color: HealthOsTokens.onDark,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _MiniWaveformDots(active: isPlaying),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: context.appText.labelMedium?.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: HealthOsTokens.ink900,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _MiniWaveformDots extends StatelessWidget {
+  const _MiniWaveformDots({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    const heights = <double>[4, 8, 11, 6, 4];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (int i = 0; i < heights.length; i++) ...[
+          Container(
+            width: 2.5,
+            height: active ? (heights[i] + (i.isEven ? 2 : -1)) : heights[i],
+            decoration: BoxDecoration(
+              color: active ? HealthOsTokens.lav700 : HealthOsTokens.plum900,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          if (i < heights.length - 1) const SizedBox(width: 2.5),
+        ],
       ],
+    );
+  }
+}
+
+class _RoutingAccordionCard extends StatelessWidget {
+  const _RoutingAccordionCard({
+    required this.ticket,
+    required this.strings,
+    required this.departmentName,
+    required this.locationSummary,
+    required this.slaShort,
+    required this.photoItems,
+    required this.isExpanded,
+    required this.isSubmitting,
+    required this.onToggle,
+    required this.onCopyId,
+    required this.onAddPhoto,
+    required this.onOpenPhoto,
+  });
+
+  final GrievanceTicket ticket;
+  final AppStrings strings;
+  final String departmentName;
+  final String locationSummary;
+  final String slaShort;
+  final List<_PhotoEntry> photoItems;
+  final bool isExpanded;
+  final bool isSubmitting;
+  final VoidCallback onToggle;
+  final VoidCallback onCopyId;
+  final VoidCallback? onAddPhoto;
+  final ValueChanged<_PhotoEntry> onOpenPhoto;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: HealthOsTokens.bgSurface,
+        borderRadius: BorderRadius.circular(
+          isExpanded ? AppRadius.lg : AppRadius.md,
+        ),
+        border: Border.all(color: HealthOsTokens.borderHairline),
+        boxShadow: AppShadows.shadow1,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(
+              isExpanded ? AppRadius.lg : AppRadius.md,
+            ),
+            child: InkWell(
+              onTap: onToggle,
+              borderRadius: BorderRadius.circular(
+                isExpanded ? AppRadius.lg : AppRadius.md,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s16,
+                  vertical: 11,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      LucideIcons.barChart2,
+                      size: 16,
+                      color: HealthOsTokens.amber700,
+                    ),
+                    const SizedBox(width: AppSpacing.s8),
+                    Expanded(
+                      child: RichText(
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        text: TextSpan(
+                          style: context.appText.bodySmall?.copyWith(
+                            fontSize: 13,
+                            color: HealthOsTokens.ink600,
+                          ),
+                          children: [
+                            TextSpan(
+                              text: departmentName,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: HealthOsTokens.ink900,
+                              ),
+                            ),
+                            TextSpan(text: ' · $locationSummary'),
+                            if (photoItems.isNotEmpty)
+                              TextSpan(
+                                text: ' · ${photoItems.length} photo(s)',
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.s8),
+                    Icon(
+                      isExpanded
+                          ? LucideIcons.chevronUp
+                          : LucideIcons.chevronDown,
+                      size: 16,
+                      color: HealthOsTokens.ink500,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          AnimatedCrossFade(
+            firstChild: const SizedBox.shrink(),
+            secondChild: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.s16,
+                0,
+                AppSpacing.s16,
+                AppSpacing.s16,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Divider(
+                    color: HealthOsTokens.borderHairline,
+                    indent: 0,
+                    endIndent: 0,
+                    height: 16,
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ParamCell(
+                          label: strings.categoryField,
+                          value: ticket.category,
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s12),
+                      Expanded(
+                        child: _ParamCell(
+                          label: strings.subcategoryField,
+                          value: ticket.subcategory.trim().isNotEmpty
+                              ? ticket.subcategory
+                              : '—',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.s12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ParamCell(
+                          label: strings.talukaField,
+                          value: ticket.broadLocationTaluka.trim().isNotEmpty
+                              ? ticket.broadLocationTaluka
+                              : '—',
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s12),
+                      Expanded(
+                        child: _ParamCell(
+                          label: strings.localityField,
+                          value: ticket.broadLocationLocality.trim().isNotEmpty
+                              ? ticket.broadLocationLocality
+                              : (ticket.location.trim().isNotEmpty
+                                  ? ticket.location
+                                  : '—'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.s12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ParamCell(
+                          label: strings.grievanceIdField,
+                          value: ticket.ticketId,
+                          onTap: onCopyId,
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s12),
+                      Expanded(
+                        child: _ParamCell(
+                          label: strings.slaDeadlineLabel,
+                          value: slaShort,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (photoItems.isNotEmpty || onAddPhoto != null) ...[
+                    const SizedBox(height: AppSpacing.s16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            strings.evidencePhotosTitle,
+                            style: context.appText.titleSmall?.copyWith(
+                              color: HealthOsTokens.ink900,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (onAddPhoto != null)
+                          TextButton.icon(
+                            onPressed: isSubmitting ? null : onAddPhoto,
+                            icon: const Icon(
+                              LucideIcons.plus,
+                              size: 14,
+                              color: HealthOsTokens.lav700,
+                            ),
+                            label: Text(
+                              strings.addPhotoLabel,
+                              style: context.appText.labelMedium?.copyWith(
+                                color: HealthOsTokens.lav700,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (photoItems.isNotEmpty) ...[
+                      const SizedBox(height: AppSpacing.s8),
+                      SizedBox(
+                        height: 120,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: photoItems.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(width: AppSpacing.s12),
+                          itemBuilder: (ctx, i) {
+                            final p = photoItems[i];
+                            return GestureDetector(
+                              onTap: () => onOpenPhoto(p),
+                              child: SizedBox(
+                                width: 132,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.sm,
+                                        ),
+                                        child: Container(
+                                          width: double.infinity,
+                                          color: HealthOsTokens.bgSurfaceMuted,
+                                          child: Image.network(
+                                            p.url,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) =>
+                                                const Center(
+                                              child: Icon(
+                                                LucideIcons.image,
+                                                color: HealthOsTokens.ink500,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      p.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.appText.labelSmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+            crossFadeState: isExpanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            duration: AppMotion.fast,
+            sizeCurve: AppMotion.easeOut,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ParamCell extends StatelessWidget {
+  const _ParamCell({
+    required this.label,
+    required this.value,
+    this.onTap,
+  });
+
+  final String label;
+  final String value;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final child = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label.toUpperCase(),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: context.appText.labelSmall?.copyWith(
+            color: HealthOsTokens.amber700,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: context.appText.bodyMedium?.copyWith(
+            color: HealthOsTokens.ink900,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+    if (onTap != null) {
+      return InkWell(onTap: onTap, child: child);
+    }
+    return child;
+  }
+}
+
+class _UnifiedResolutionPlanCard extends StatelessWidget {
+  const _UnifiedResolutionPlanCard({
+    required this.ticket,
+    required this.timeline,
+    required this.activeStageIndex,
+    required this.strings,
+  });
+
+  final GrievanceTicket ticket;
+  final List<TimelineEvent> timeline;
+  final int activeStageIndex;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final stages = <({String title, String subtitle})>[
+      (
+        title: strings.stageReported,
+        subtitle: ticket.createdAt != null
+            ? DateFormat('d MMM yyyy · HH:mm').format(ticket.createdAt!)
+            : ticket.ticketId,
+      ),
+      (
+        title: strings.stageScreened,
+        subtitle: '${ticket.category}${ticket.subcategory.isNotEmpty ? ' · ${ticket.subcategory}' : ''}',
+      ),
+      (
+        title: strings.stageAssigned,
+        subtitle: ticket.department.isNotEmpty
+            ? ticket.department
+            : (ticket.departmentId ?? strings.departmentLabel),
+      ),
+      (
+        title: strings.stageInProgress,
+        subtitle: ticket.wasDisputed
+            ? strings.ticketReopenedBanner
+            : '${ticket.slaDays}d SLA',
+      ),
+      (
+        title: strings.stageResolved,
+        subtitle: (ticket.resolutionText != null &&
+                ticket.resolutionText!.trim().isNotEmpty)
+            ? ticket.resolutionText!.trim()
+            : strings.resolutionCheckTitle,
+      ),
+      (
+        title: strings.stageClosed,
+        subtitle: ticket.closedAt != null
+            ? DateFormat('d MMM yyyy').format(ticket.closedAt!)
+            : strings.resolutionConfirmedBanner,
+      ),
+    ];
+
+    return HealthOsCard(
+      padding: const EdgeInsets.all(AppSpacing.s20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  strings.statusStepperTitle,
+                  style: context.appText.headlineSmall?.copyWith(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w500,
+                    color: HealthOsTokens.ink900,
+                  ),
+                ),
+              ),
+              HealthOsChip(
+                label: strings.stepsCountLabel(stages.length),
+                variant: HealthOsChipVariant.statusLavender,
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s16),
+          for (int i = 0; i < stages.length; i++)
+            _VerticalStepItem(
+              stepNumber: i + 1,
+              isCompleted: i < activeStageIndex || ticket.isClosed,
+              isCurrent: i == activeStageIndex && !ticket.isClosed,
+              isLast: i == stages.length - 1,
+              overline: i < activeStageIndex || ticket.isClosed
+                  ? strings.completedStageLabel.toUpperCase()
+                  : (i == activeStageIndex
+                      ? strings.currentStageLabel.toUpperCase()
+                      : strings.upcomingStageLabel.toUpperCase()),
+              title: stages[i].title,
+              description: stages[i].subtitle,
+            ),
+          const SizedBox(height: AppSpacing.s8),
+          const Divider(
+            color: HealthOsTokens.borderHairline,
+            indent: 0,
+            endIndent: 0,
+            height: 24,
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  strings.auditTimelineTitle,
+                  style: context.appText.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: HealthOsTokens.ink900,
+                  ),
+                ),
+              ),
+              if (timeline.isNotEmpty)
+                HealthOsChip(
+                  label: strings.stepsCountLabel(timeline.length),
+                  variant: HealthOsChipVariant.statusLavender,
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s12),
+          if (timeline.isEmpty)
+            Text(
+              strings.aiSummaryUnverified,
+              style: context.appText.bodySmall,
+            )
+          else
+            for (int i = 0; i < timeline.length; i++)
+              _TimelineStepRow(
+                stepNumber: i + 1,
+                isLast: i == timeline.length - 1,
+                event: timeline[i],
+                strings: strings,
+              ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VerticalStepItem extends StatelessWidget {
+  const _VerticalStepItem({
+    required this.stepNumber,
+    required this.isCompleted,
+    required this.isCurrent,
+    required this.isLast,
+    required this.overline,
+    required this.title,
+    required this.description,
+  });
+
+  final int stepNumber;
+  final bool isCompleted;
+  final bool isCurrent;
+  final bool isLast;
+  final String overline;
+  final String title;
+  final String description;
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeBg = isCompleted
+        ? HealthOsTokens.lav400
+        : (isCurrent ? HealthOsTokens.amber100 : HealthOsTokens.bgSurfaceMuted);
+    final badgeFg = isCompleted
+        ? HealthOsTokens.ink900
+        : (isCurrent ? HealthOsTokens.amber700 : HealthOsTokens.ink500);
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 28,
+            child: Column(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: isCompleted
+                        ? const Icon(
+                            LucideIcons.check,
+                            size: 14,
+                            color: HealthOsTokens.ink900,
+                          )
+                        : Text(
+                            '$stepNumber',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: badgeFg,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                  ),
+                ),
+                if (!isLast)
+                  Expanded(
+                    child: Container(
+                      width: 1,
+                      margin: const EdgeInsets.symmetric(vertical: 4),
+                      color: HealthOsTokens.borderHairline,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.s12),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 4 : AppSpacing.s16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    overline,
+                    style: context.appText.labelSmall?.copyWith(
+                      color: isCurrent
+                          ? HealthOsTokens.lav700
+                          : HealthOsTokens.amber700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    title,
+                    style: context.appText.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: HealthOsTokens.ink900,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  TranslatedText(
+                    description,
+                    style: context.appText.bodyMedium?.copyWith(
+                      color: HealthOsTokens.ink600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TimelineStepRow extends StatelessWidget {
+  const _TimelineStepRow({
+    required this.stepNumber,
+    required this.isLast,
+    required this.event,
+    required this.strings,
+  });
+
+  final int stepNumber;
+  final bool isLast;
+  final TimelineEvent event;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final tsLabel = event.timestamp != null
+        ? DateFormat('d MMM · HH:mm').format(event.timestamp!)
+        : null;
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 28,
+            child: Column(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: const BoxDecoration(
+                    color: HealthOsTokens.amber100,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: Text(
+                      '$stepNumber',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: HealthOsTokens.amber700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+                if (!isLast)
+                  Expanded(
+                    child: Container(
+                      width: 1,
+                      margin: const EdgeInsets.symmetric(vertical: 4),
+                      color: HealthOsTokens.borderHairline,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.s12),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 0 : AppSpacing.s16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: AppSpacing.s8,
+                    runSpacing: AppSpacing.s4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ActorBadge(actor: event.actor, strings: strings),
+                      if (tsLabel != null)
+                        Text(
+                          tsLabel,
+                          style: context.appText.bodySmall?.copyWith(
+                            color: HealthOsTokens.ink500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.s4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          event.eventType,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.appText.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: HealthOsTokens.ink900,
+                          ),
+                        ),
+                      ),
+                      if (event.isAiSystem && event.confidence != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: HealthOsTokens.lav100,
+                            borderRadius: BorderRadius.circular(AppRadius.full),
+                          ),
+                          child: Text(
+                            event.confidence!.toStringAsFixed(2),
+                            style: context.appText.labelMedium?.copyWith(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: HealthOsTokens.lav700,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (event.isAiSystem &&
+                      (event.model != null || event.ruleApplied != null)) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      [
+                        if (event.model != null && event.model!.isNotEmpty)
+                          'Model: ${event.model}',
+                        if (event.ruleApplied != null &&
+                            event.ruleApplied!.isNotEmpty)
+                          'Rule: ${event.ruleApplied}',
+                      ].join(' · '),
+                      style: context.appText.bodySmall?.copyWith(
+                        color: HealthOsTokens.ink500,
+                      ),
+                    ),
+                  ],
+                  if (event.reasoning.trim().isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.s4),
+                    TranslatedText(
+                      event.reasoning,
+                      style: context.appText.bodyMedium?.copyWith(
+                        color: HealthOsTokens.ink600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StickyBottomCtaBar extends StatelessWidget {
+  const _StickyBottomCtaBar({
+    required this.ticket,
+    required this.strings,
+    required this.isSubmitting,
+    required this.onConfirmResolution,
+    required this.onDisputeResolution,
+    required this.onAskAi,
+    required this.onAddPhoto,
+  });
+
+  final GrievanceTicket ticket;
+  final AppStrings strings;
+  final bool isSubmitting;
+  final VoidCallback onConfirmResolution;
+  final VoidCallback onDisputeResolution;
+  final VoidCallback onAskAi;
+  final VoidCallback onAddPhoto;
+
+  @override
+  Widget build(BuildContext context) {
+    final canActOnResolution = ticket.isResolvedStage ||
+        ticket.normalizedStatus == 'closed_auto' ||
+        ticket.normalizedStatus == 'resolved_pending_citizen';
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: HealthOsTokens.bgScreen,
+        border: Border(
+          top: BorderSide(color: HealthOsTokens.borderHairline, width: 1),
+        ),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        AppSpacing.s16,
+        AppSpacing.s12,
+        AppSpacing.s16,
+        AppSpacing.s12 + safeBottom,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: AppSpacing.maxMobileWidth,
+          ),
+          child: Row(
+            children: [
+              if (canActOnResolution && !ticket.isClosed) ...[
+                Expanded(
+                  flex: 10,
+                  child: SecondaryButton(
+                    label: strings.disputeResolutionButton,
+                    onPressed: isSubmitting ? null : onDisputeResolution,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.s8),
+                Expanded(
+                  flex: 11,
+                  child: PrimaryButton(
+                    label: strings.confirmResolutionButton,
+                    leadingIcon: LucideIcons.checkCircle2,
+                    isLoading: isSubmitting,
+                    onPressed: onConfirmResolution,
+                  ),
+                ),
+              ] else ...[
+                Expanded(
+                  flex: 9,
+                  child: SecondaryButton(
+                    label: strings.askAiLabel,
+                    leadingWidget: const Voice2FixLogoMark(size: 22),
+                    onPressed: isSubmitting ? null : onAskAi,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.s8),
+                Expanded(
+                  flex: 12,
+                  child: ticket.isClosed
+                      ? PrimaryButton(
+                          label: strings.disputeResolutionButton,
+                          leadingIcon: LucideIcons.rotateCcw,
+                          onPressed:
+                              isSubmitting ? null : onDisputeResolution,
+                        )
+                      : PrimaryButton(
+                          label: strings.addPhotoLabel,
+                          leadingIcon: LucideIcons.camera,
+                          isLoading: isSubmitting,
+                          onPressed: onAddPhoto,
+                        ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -650,276 +1800,6 @@ class _PhotoEntry {
   final String label;
   final String url;
   final String? aiNote;
-}
-
-class _DetailMetaRow extends StatelessWidget {
-  const _DetailMetaRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-  });
-
-  final IconData icon;
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Row(
-      children: [
-        Icon(icon, size: 15, color: colors.textSecondary),
-        const SizedBox(width: AppSpacing.s8),
-        Text('$label: ', style: context.appText.bodySmall),
-        Expanded(
-          child: Text(
-            value,
-            style: context.appText.bodyMedium?.copyWith(
-              color: colors.textPrimary,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _StatusStepperCard extends StatelessWidget {
-  const _StatusStepperCard({
-    required this.ticket,
-    required this.strings,
-  });
-
-  final GrievanceTicket ticket;
-  final AppStrings strings;
-
-  int _activeIndex() {
-    switch (ticket.normalizedStatus) {
-      case 'received':
-      case 'pending':
-        return 0;
-      case 'in_review':
-      case 'human_review':
-      case 'human_review_restricted':
-        return 1;
-      case 'assigned':
-        return 2;
-      case 'in_progress':
-      case 'with_officer':
-      case 'reopened':
-      case 'reopened_disputed':
-        return 3;
-      case 'resolved':
-      case 'resolution_proposed':
-      case 'resolved_pending_citizen':
-        return 4;
-      case 'closed':
-      case 'closed_auto':
-        return 5;
-      default:
-        return 1;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final stages = <String>[
-      strings.stageReported,
-      strings.stageScreened,
-      strings.stageAssigned,
-      strings.stageInProgress,
-      strings.stageResolved,
-      strings.stageClosed,
-    ];
-    final currentIdx = _activeIndex();
-
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.s20),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        boxShadow: AppShadows.shadow1,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(strings.statusStepperTitle, style: context.appText.titleMedium),
-          const SizedBox(height: AppSpacing.s12),
-          _buildStageRow(context, colors, stages, currentIdx, 0, 3),
-          const SizedBox(height: AppSpacing.s12),
-          _buildStageRow(context, colors, stages, currentIdx, 3, 6),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStageRow(
-    BuildContext context,
-    AppColors colors,
-    List<String> stages,
-    int currentIdx,
-    int start,
-    int end,
-  ) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: List<Widget>.generate(end - start, (offset) {
-        final i = start + offset;
-        final done = i <= currentIdx;
-        final active = i == currentIdx;
-        final hasPrevInRow = offset > 0;
-        final hasNextInRow = offset < (end - start) - 1;
-
-        return Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      height: 1.5,
-                      color: hasPrevInRow
-                          ? (i <= currentIdx
-                              ? HealthOsTokens.lav400
-                              : HealthOsTokens.borderHairline)
-                          : Colors.transparent,
-                    ),
-                  ),
-                  Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: done
-                          ? HealthOsTokens.lav400
-                          : HealthOsTokens.amber100,
-                    ),
-                    child: Center(
-                      child: done
-                          ? const Icon(
-                              LucideIcons.check,
-                              size: 14,
-                              color: HealthOsTokens.ink900,
-                            )
-                          : Text(
-                              '${i + 1}',
-                              style: context.appText.labelMedium?.copyWith(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: HealthOsTokens.amber700,
-                              ),
-                            ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Container(
-                      height: 1.5,
-                      color: hasNextInRow
-                          ? (i < currentIdx
-                              ? HealthOsTokens.lav400
-                              : HealthOsTokens.borderHairline)
-                          : Colors.transparent,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Text(
-                  stages[i],
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.appText.bodySmall?.copyWith(
-                    color: active
-                        ? HealthOsTokens.plum900
-                        : colors.textSecondary,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    fontSize: 11,
-                    height: 1.25,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      }),
-    );
-  }
-}
-
-class _TimelineRow extends StatelessWidget {
-  const _TimelineRow({
-    required this.event,
-    required this.strings,
-  });
-
-  final TimelineEvent event;
-  final AppStrings strings;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.s12),
-      decoration: BoxDecoration(
-        color: HealthOsTokens.bgSurfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              ActorBadge(actor: event.actor, strings: strings),
-              const SizedBox(width: AppSpacing.s8),
-              Expanded(
-                child: Text(
-                  event.eventType,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.appText.titleMedium,
-                ),
-              ),
-              if (event.isAiSystem && event.confidence != null)
-                Text(
-                  event.confidence!.toStringAsFixed(2),
-                  style: context.appText.labelSmall?.copyWith(
-                    color: colors.primary,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-            ],
-          ),
-          if (event.isAiSystem &&
-              (event.model != null || event.ruleApplied != null)) ...[
-            const SizedBox(height: 4),
-            Text(
-              [
-                if (event.model != null && event.model!.isNotEmpty)
-                  'Model: ${event.model}',
-                if (event.ruleApplied != null && event.ruleApplied!.isNotEmpty)
-                  'Rule: ${event.ruleApplied}',
-              ].join(' · '),
-              style: context.appText.labelSmall?.copyWith(
-                color: colors.textSecondary,
-              ),
-            ),
-          ],
-          if (event.reasoning.trim().isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.s4),
-            TranslatedText(
-              event.reasoning,
-              style: context.appText.bodyMedium,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
 }
 
 class _DisputeModalSheet extends ConsumerStatefulWidget {

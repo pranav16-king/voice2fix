@@ -192,7 +192,8 @@ class VoiceHardwareService {
       } catch (_) {}
       try {
         await _tts!.setVolume(1.0);
-        await _tts!.setSpeechRate(kIsWeb ? 0.96 : 0.48);
+        await _tts!.setPitch(1.02);
+        await _tts!.setSpeechRate(kIsWeb ? 0.98 : 0.48);
       } catch (_) {}
 
       await _tts!.speak(text);

@@ -281,11 +281,11 @@ export const LoginPage: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="inline-flex items-center gap-2">
-                <span className="text-[22px] font-bold tracking-[-0.01em] text-ink block leading-6">
+                <span className="text-[22px] font-semibold tracking-[-0.01em] text-ink block leading-6">
                   <Tr text="Voice2Fix" />
                 </span>
-                <span className="px-2 py-0.5 rounded-[6px] bg-accent text-on-accent text-[11px] font-bold">
-                  OPS
+                <span className="px-2 py-0.5 rounded-[6px] bg-accent text-on-accent text-[11px] font-semibold">
+                  Ops
                 </span>
               </div>
               <span className="text-[12px] text-muted block mt-0.5">
@@ -295,7 +295,7 @@ export const LoginPage: React.FC = () => {
           </div>
 
           <div className="flex flex-col gap-4 max-w-[440px]">
-            <h1 className="text-[32px] sm:text-[38px] lg:text-[42px] font-bold leading-[1.12] tracking-[-0.02em] text-ink">
+            <h1 className="text-[32px] sm:text-[38px] lg:text-[42px] font-semibold leading-[1.12] tracking-[-0.02em] text-ink">
               {trHeroTitle}
             </h1>
             <p className="text-[15px] lg:text-[16px] leading-6 text-muted">
@@ -307,7 +307,7 @@ export const LoginPage: React.FC = () => {
         {/* Bottom Capability Highlights */}
         <div className="relative z-10 flex flex-col gap-5 max-w-[440px]">
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-[10px] bg-accent text-on-accent inline-flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-[8px] bg-accent text-on-accent inline-flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -321,7 +321,7 @@ export const LoginPage: React.FC = () => {
           </div>
 
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-[10px] bg-surface border border-line text-ink inline-flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-[8px] bg-surface border border-line text-ink inline-flex items-center justify-center shrink-0">
               <BarChart3 className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -406,7 +406,7 @@ export const LoginPage: React.FC = () => {
           {authView === 'login' ? (
             <div className="flex flex-col gap-6 max-w-[480px] w-full">
               <div>
-                <h2 className="text-[26px] sm:text-[28px] font-bold leading-9 text-ink">
+                <h2 className="text-[26px] sm:text-[28px] font-semibold leading-9 text-ink">
                   {trTitle}
                 </h2>
                 <p className="text-[14px] leading-5 mt-1.5 text-muted">
@@ -636,7 +636,7 @@ export const LoginPage: React.FC = () => {
                   <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
                   <span>{trBackToLogin}</span>
                 </button>
-                <h2 className="text-[22px] font-bold text-ink">
+                <h2 className="text-[22px] font-semibold text-ink">
                   <Tr text="Reset password via Brevo email" />
                 </h2>
                 <p className="text-[13px] mt-1 text-muted">
@@ -699,7 +699,7 @@ export const LoginPage: React.FC = () => {
                   <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
                   <span>{trBackToLogin}</span>
                 </button>
-                <h2 className="text-[22px] font-bold text-ink">
+                <h2 className="text-[22px] font-semibold text-ink">
                   <Tr text="Initialize System Administrator" />
                 </h2>
                 <p className="text-[13px] mt-1 text-muted">
@@ -773,7 +773,7 @@ export const LoginPage: React.FC = () => {
                   <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
                   <span>{trBackToLogin}</span>
                 </button>
-                <h2 className="text-[22px] font-bold text-ink">
+                <h2 className="text-[22px] font-semibold text-ink">
                   <Tr text="Confirm password reset" />
                 </h2>
                 <p className="text-[13px] mt-1 text-muted">

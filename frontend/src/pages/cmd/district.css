@@ -1,0 +1,404 @@
+.district .district-filters,
+.district-filters button,
+.district-controls button,
+.district-legend > div,
+.district-items > a,
+.district-items > button,
+.district footer a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.district .district-filters {
+  flex-flow: row wrap;
+  padding: 10px;
+}
+.district .cc-switch button {
+  height: 38px;
+  padding-inline: 12px;
+}
+.district-filter {
+  display: grid;
+  flex: 1 1 120px;
+  min-width: 0;
+  gap: 2px;
+  border: 1px solid var(--cc-line);
+  padding: 4px 12px;
+  border-radius: 8px;
+  color: rgb(var(--muted));
+  font-size: 11px;
+}
+.district-filter select {
+  width: 100%;
+  font-size: 13px;
+  color: rgb(var(--text));
+  background: transparent;
+  font-weight: 600;
+}
+.district option {
+  background: rgb(var(--surface));
+  color: rgb(var(--text));
+}
+.district-board,
+.district-bottom {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: clamp(166px, 15cqw, 210px) minmax(0, 1fr) clamp(260px, 24cqw, 380px);
+}
+.district-board {
+  height: clamp(490px, 38cqw, 570px);
+}
+.district-board > * {
+  min-height: 0;
+}
+.district-controls,
+.district-list {
+  padding: 16px;
+}
+.district-controls button {
+  font-weight: 500;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--cc-line);
+  font-size: 12px;
+  text-align: left;
+}
+.district-controls button i {
+  width: 30px;
+  height: 17px;
+  background: rgb(var(--muted));
+  border-radius: 10px;
+  flex: none;
+  padding: 3px;
+}
+.district-controls button i:after {
+  content: '';
+  display: block;
+  background: rgb(var(--surface));
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+}
+.district-controls button[aria-checked='true'] i {
+  background: rgb(var(--allow));
+}
+.district-controls button[aria-checked='true'] i:after {
+  margin-left: auto;
+}
+.district-legend {
+  margin-top: auto;
+  padding-top: 12px;
+}
+.district-legend h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.district-legend > div {
+  font-size: 12px;
+  padding: 4px 0;
+}
+.district-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.district-legend small {
+  margin-top: 8px;
+}
+.district-map {
+  min-width: 0;
+  position: relative;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--cc-line);
+}
+.district-map .leaflet-container {
+  background: rgb(var(--raised));
+  color: rgb(var(--text));
+  font-family: inherit;
+}
+.district-map .leaflet-control-zoom a,
+.district-tools button,
+.district-caption,
+.district-map .area-label {
+  background: rgb(var(--surface));
+  color: rgb(var(--text));
+  box-shadow: none;
+  border: 1px solid rgb(var(--border));
+}
+.district-map .leaflet-control-zoom a:hover,
+.district-tools button:hover {
+  background: rgb(var(--raised));
+  border-color: rgb(var(--accent));
+}
+.district-map :focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+.district .leaflet-bar {
+  border: none;
+}
+.district-map.map-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  border-radius: 0;
+}
+.district-tools {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  gap: 8px;
+  z-index: 600;
+}
+.district-tools button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.district-caption {
+  position: absolute;
+  z-index: 450;
+  left: 12px;
+  bottom: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.area-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 999px;
+  height: 24px;
+  padding: 0 8px 0 3px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.area-label b {
+  background: color-mix(in srgb, var(--tone) 22%, rgb(var(--surface)));
+  color: rgb(var(--text));
+  border: 1px solid var(--tone);
+  min-width: 20px;
+  height: 20px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 999px;
+}
+.district-map .area-label.hot {
+  border-color: var(--tone);
+  box-shadow: none;
+}
+.area-label.selected,
+.area-label:hover {
+  outline: 2px solid rgb(var(--accent));
+}
+.district-items {
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+  margin: 8px 0;
+}
+.district-list .cc-head b,
+.district-items svg,
+.district-metrics > div {
+  padding: 4px 8px;
+  background: var(--accent-bg);
+  border-radius: 8px;
+}
+.district-items > a,
+.district-items > button {
+  width: 100%;
+  font-weight: 500;
+  font-size: 12px;
+  border-bottom: 1px solid var(--cc-line);
+  padding: 12px 4px;
+  text-align: left;
+}
+.district-items > a:hover,
+.district-items > button:hover,
+.district-link:hover,
+.district-ranking button:hover {
+  background: rgb(var(--raised));
+}
+.district-items svg.lucide {
+  width: 30px;
+  height: 34px;
+  padding: 6px;
+}
+.district-items span:first-of-type {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.district-items small {
+  margin-top: 4px;
+  font-weight: 400;
+}
+.district-link {
+  border: 1px solid var(--cc-line);
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-weight: 500;
+}
+.district-bottom {
+  grid-template-columns: 1.21fr 0.9fr 1fr;
+}
+.district-bottom .cc-panel {
+  padding: 13px;
+}
+.district-bottom .cc-category {
+  height: auto;
+  min-height: 118px;
+}
+.district-bottom .cc-category ul {
+  gap: 5px;
+}
+.district-bottom .cc-category li {
+  font-size: 12px;
+}
+.district-metrics {
+  display: flex;
+  gap: 5px;
+  flex: 1;
+}
+.district-metrics > div {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 8px 3px;
+}
+.district-metrics > div:nth-child(2) {
+  color: var(--cc-green);
+  background: var(--allow-bg);
+}
+.district-metrics > div:nth-child(4) {
+  color: var(--cc-gold);
+  background: var(--ask-bg);
+}
+.district-metrics > div:nth-child(5) {
+  color: var(--cc-red);
+  background: var(--block-bg);
+}
+.district-metrics b {
+  font-size: 20px;
+}
+.district-ranking {
+  max-height: 124px;
+  overflow: auto;
+}
+.district-ranking button {
+  display: grid;
+  align-items: center;
+  text-align: left;
+  grid-template-columns: 1.3fr 0.35fr 1fr;
+  width: 100%;
+  padding: 6px;
+  gap: 6px;
+  font-size: 12px;
+}
+.district-ranking button[aria-pressed='true'] {
+  background: var(--accent-bg);
+}
+.district-ranking i,
+.district-ranking i span {
+  height: 7px;
+  border-radius: 10px;
+  background: rgb(var(--raised));
+  display: block;
+}
+.district-ranking i span {
+  background: rgb(var(--allow));
+}
+@container (max-width:942px) {
+  .district-board {
+    grid-template-columns: minmax(0, 1fr) 265px;
+    height: auto;
+    grid-template-rows: auto 495px;
+  }
+  .district-controls {
+    grid-column: span 2;
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 7px 15px;
+  }
+  .district-controls .cc-head,
+  .district-legend small {
+    margin: 0;
+  }
+  .district-controls button {
+    padding: 3px 0;
+    border: 0;
+  }
+  .district-legend {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 0;
+  }
+  .district-legend h3 {
+    margin: 0;
+  }
+  .district-bottom {
+    grid-template-columns: 1fr 1fr;
+  }
+  .district-bottom > section:first-child {
+    grid-column: span 2;
+  }
+  .district-filters .cc-switch {
+    width: 100%;
+  }
+}
+@container (max-width:740px) {
+  .district-board,
+  .district-bottom {
+    display: flex;
+    flex-direction: column;
+  }
+  .district-map {
+    height: 495px;
+  }
+  .district-map.map-expanded {
+    height: auto;
+  }
+  .district-list {
+    height: 380px;
+  }
+  .district .cc-switch button {
+    font-size: 11px;
+    gap: 4px;
+    padding: 5px;
+    flex: 1;
+  }
+  .district .cc-switch button svg {
+    width: 14px;
+  }
+  .district-metrics {
+    flex-wrap: wrap;
+  }
+  .district-metrics > div {
+    min-width: 74px;
+  }
+  .district-controls .cc-head {
+    width: 100%;
+  }
+  .district-controls button {
+    flex: 1 1 40%;
+  }
+}

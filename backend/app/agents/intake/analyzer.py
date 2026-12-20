@@ -16,25 +16,23 @@ _MISSING_DETAIL_PHRASES = {
 }
 
 
+def draft_routing(db: Session, draft: Draft) -> dict[str, str | None]:
+    """Use only the selected leaf. Sibling leaves may have different owners."""
+    master = db.get(CategoryMaster, draft.category_id) if draft.category_id else None
+    dept = db.get(Department, master.responsible_department_id) if master else None
+    if dept and (not dept.is_active or dept.department_id == "D009"):
+        dept = None
+    return {
+        "category_id": draft.category_id,
+        "category": master.category if master else draft.category,
+        "subcategory": master.subcategory if master else draft.subcategory,
+        "department_id": dept.department_id if dept else None,
+        "department": dept.department_name if dept else None,
+    }
+
+
 def resolve_department_for_draft(db: Session, draft: Draft) -> str:
-    """Resolve the real Department name from SQLite CategoryMaster / Department tables."""
-    if draft.category_id:
-        master = db.get(CategoryMaster, draft.category_id)
-        if master is not None:
-            dept = db.get(Department, master.responsible_department_id)
-            if dept is not None and dept.department_name:
-                return dept.department_name
-            if master.responsible_department:
-                return master.responsible_department
-    if draft.category:
-        master = (
-            db.query(CategoryMaster)
-            .filter(CategoryMaster.category == draft.category)
-            .first()
-        )
-        if master is not None and master.responsible_department:
-            return master.responsible_department
-    return "Unassigned pending Category Master match"
+    return draft_routing(db, draft)["department"] or "Unassigned pending Category Master match"
 
 
 def localize_category_label(category: str, lang: str, db: Session | None = None) -> str:

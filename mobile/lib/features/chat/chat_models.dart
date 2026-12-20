@@ -240,6 +240,7 @@ class GrievanceDraft {
     required this.location,
     required this.urgency,
     this.categoryId,
+    this.department = '',
     this.subcategory = '',
     this.descriptionEn = '',
     this.latitude,
@@ -265,6 +266,7 @@ class GrievanceDraft {
   final String? categoryId;
   final String category;
   final String subcategory;
+  final String department;
   final String description;
   final String descriptionEn;
   final String location;
@@ -298,6 +300,7 @@ class GrievanceDraft {
     String? categoryId,
     String? category,
     String? subcategory,
+    String? department,
     String? description,
     String? descriptionEn,
     String? location,
@@ -323,6 +326,7 @@ class GrievanceDraft {
       categoryId: categoryId ?? this.categoryId,
       category: category ?? this.category,
       subcategory: subcategory ?? this.subcategory,
+      department: department ?? (categoryId == null || categoryId == this.categoryId ? this.department : ''),
       description: description ?? this.description,
       descriptionEn: descriptionEn ?? this.descriptionEn,
       location: location ?? this.location,
@@ -347,6 +351,8 @@ class GrievanceDraft {
   factory GrievanceDraft.fromJson(
     Map<String, dynamic> json, {
     GrievanceDraft? previous,
+    Map<String, dynamic>? analysis,
+    List<CategoryOption> catalog = const [],
   }) {
     final payload = (json['payload'] is Map<String, dynamic>)
         ? json['payload'] as Map<String, dynamic>
@@ -424,9 +430,31 @@ class GrievanceDraft {
         ? (json['version'] as num).toInt()
         : (previous?.version ?? 1);
     final newLocation = extractLocation();
+    final newCategoryId = (json['category_id'] ?? payload['category_id'])?.toString();
+    final validLeaf = newCategoryId != null &&
+        newCategoryId.isNotEmpty &&
+        newCategoryId != 'UNMAPPED';
+    final sameLeaf = validLeaf &&
+        previous != null &&
+        previous.categoryId == newCategoryId &&
+        previous.draftId == json['draft_id'];
+    // Older servers put the resolved department only on the enclosing turn.
+    final turnDepartment = validLeaf && analysis != null && analysis['category_id'] == newCategoryId
+        ? (analysis['department']?.toString().trim() ?? '')
+        : '';
+    final matchingDepartment = validLeaf
+        ? catalog.where((entry) => entry.categoryId == newCategoryId)
+            .firstOrNull?.responsibleDepartment
+        : null;
+    final department = json.containsKey('department')
+        ? json['department']?.toString().trim() ?? ''
+        : turnDepartment.isNotEmpty
+            ? turnDepartment
+            : pickStr(['responsible_department', 'department'],
+                matchingDepartment ?? (sameLeaf ? previous.department : ''));
     final newCategory = pickStr(
       <String>['category', 'suggested_category'],
-      previous?.category ?? 'General',
+      sameLeaf ? previous.category : '',
     );
     final newUrgency = DraftUrgencyX.fromRaw(
       pickStr(<String>['urgency'], previous?.urgency.apiValue ?? 'MEDIUM'),
@@ -476,10 +504,11 @@ class GrievanceDraft {
       status: pickStr(<String>['status'], previous?.status ?? 'DRAFT'),
       language: pickStr(<String>['language', 'detected_language'],
           previous?.language ?? 'en'),
-      categoryId: (json['category_id'] ?? payload['category_id'])?.toString(),
+      categoryId: newCategoryId,
+      department: department,
       category: newCategory,
       subcategory: pickStr(<String>['subcategory', 'suggested_subcategory'],
-          previous?.subcategory ?? ''),
+          sameLeaf ? previous.subcategory : ''),
       description: newDesc,
       descriptionEn: pickStr(
           <String>['description_en', 'normalized_english_translation'],

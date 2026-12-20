@@ -91,7 +91,7 @@ export const Card: React.FC<CardProps> = ({
   return (
     <div
       style={style}
-      className={`bg-surface border border-line rounded-[12px] ${padClass} ${className}`}
+      className={`workspace-card bg-surface border border-line rounded-[12px] ${padClass} ${className}`}
       {...rest}
     >
       {children}

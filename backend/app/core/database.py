@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
 from app.db.models import Base
+from app.db import intake  # noqa: F401 - register intake tables for CLI migrations
 
 logger = logging.getLogger(__name__)
 

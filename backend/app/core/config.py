@@ -18,10 +18,6 @@ DEFAULT_DATA_DIR = BACKEND_ROOT / "data"
 DEFAULT_SQLITE_PATH = DEFAULT_DATA_DIR / "voice2fix.db"
 DEFAULT_QDRANT_PATH = DEFAULT_DATA_DIR / "qdrant_local"
 DEFAULT_UPLOADS_DIR = DEFAULT_DATA_DIR / "uploads"
-DEFAULT_TTS_CACHE_DIR = DEFAULT_DATA_DIR / "tts_cache"
-DEFAULT_OMNIVOICE_MODEL_DIR = BACKEND_ROOT / "models" / "OmniVoice"
-DEFAULT_OMNIVOICE_REF_AUDIO = BACKEND_ROOT / "assets" / "voice_reference" / "reference_voice.wav"
-DEFAULT_OMNIVOICE_PROMPT_CACHE = BACKEND_ROOT / "assets" / "voice_reference" / "voice_prompt.pt"
 DEFAULT_DATASETS_DIR = PROJECT_ROOT / "docs" / "datasets"
 
 
@@ -48,6 +44,11 @@ class Settings(BaseSettings):
     mongodb_db_name: str = Field(default="voice2fix")
 
     # Vector store (Qdrant Cloud with local Qdrant fallback)
+    intake_encryption_key: str | None = None
+    intake_routing_enabled: bool = False
+    intake_embedding_model: str | None = None
+    intake_embedding_key: str | None = None
+    max_clarification_turns: int = Field(default=3, ge=1, le=8)
     vector_db: str = Field(default="qdrant")
     qdrant_url: str | None = Field(default=None)
     qdrant_api_key: str | None = Field(default=None)
@@ -125,16 +126,8 @@ class Settings(BaseSettings):
     agent_token_predictive: str | None = Field(default=None)
     agent_token_action: str | None = Field(default=None)
 
-    # Datasets & Voice Cloning TTS (k2-fsa/OmniVoice)
+    # Datasets
     datasets_dir: Path = Field(default=DEFAULT_DATASETS_DIR)
-    omnivoice_enabled: bool = Field(default=False)
-    omnivoice_model_path: str = Field(default=str(DEFAULT_OMNIVOICE_MODEL_DIR))
-    omnivoice_ref_audio_path: Path = Field(default=DEFAULT_OMNIVOICE_REF_AUDIO)
-    omnivoice_ref_text: str = Field(default="")
-    omnivoice_prompt_cache_path: Path = Field(default=DEFAULT_OMNIVOICE_PROMPT_CACHE)
-    omnivoice_num_step: int = Field(default=8)
-    omnivoice_device: str = Field(default="cpu")
-    tts_cache_dir: Path = Field(default=DEFAULT_TTS_CACHE_DIR)
 
     @model_validator(mode="after")
     def _normalize_derived(self) -> "Settings":
@@ -161,13 +154,9 @@ class Settings(BaseSettings):
         self.sqlite_path = Path(self.sqlite_path)
         self.qdrant_local_path = Path(self.qdrant_local_path)
         self.uploads_dir = Path(self.uploads_dir)
-        self.tts_cache_dir = Path(self.tts_cache_dir)
-        self.omnivoice_ref_audio_path = Path(self.omnivoice_ref_audio_path)
-        self.omnivoice_prompt_cache_path = Path(self.omnivoice_prompt_cache_path)
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self.qdrant_local_path.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
-        self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
 
         if not self.database_url:
             db_posix = self.sqlite_path.resolve().as_posix()

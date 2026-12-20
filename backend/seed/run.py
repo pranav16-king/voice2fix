@@ -8,7 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import csv
+from seed.audit import load_datasets
 import hashlib
 import logging
 import math
@@ -66,15 +66,6 @@ def _parse_mdy_date(val: Any) -> date | None:
     raise ValueError(f"Unrecognized date format: {txt!r}")
 
 
-def _read_csv_rows(path: Path) -> list[dict[str, str]]:
-    with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        return [
-            {str(k): (v if v is not None else "") for k, v in row.items() if k is not None}
-            for row in reader
-        ]
-
-
 def _parse_jurisdictions(mapping: str) -> list[str]:
     if not mapping:
         return []
@@ -125,39 +116,10 @@ def _build_category_doc(row: dict[str, str]) -> dict[str, Any]:
     }
 
 
-def _validate_master_csvs(
-    rows_dept: list[dict[str, str]],
-    rows_cat: list[dict[str, str]],
-) -> None:
-    dept_ids = {r["department_id"].strip() for r in rows_dept}
-    missing_dept_refs = {r["responsible_department_id"].strip() for r in rows_cat} - dept_ids
-    if missing_dept_refs:
-        raise ValueError(f"Category master references unknown departments: {missing_dept_refs}")
-
-    seen_pairs: set[tuple[str, str]] = set()
-    for r in rows_cat:
-        pair = (r["category"], r["subcategory"])
-        if pair in seen_pairs:
-            raise ValueError("Duplicate (category, subcategory) pair found in grievance_category_master.csv")
-        seen_pairs.add(pair)
-        if int(r["sla_days"]) <= 0:
-            raise ValueError("Category master contains non-positive sla_days")
-
-
 def sync_datasets_to_mongo(*, raise_on_unavailable: bool = True) -> dict[str, Any]:
     """Check MongoDB Atlas status and idempotently upsert departments, category_master, and all 800 CSV grievances."""
     settings = get_settings()
-    dept_csv = settings.datasets_dir / "department_directory.csv"
-    cat_csv = settings.datasets_dir / "grievance_category_master.csv"
-    hist_csv = settings.datasets_dir / "mock_grievance_history.csv"
-    for p in (dept_csv, cat_csv):
-        if not p.is_file():
-            raise FileNotFoundError(f"Required dataset CSV not found: {p}")
-
-    rows_dept = _read_csv_rows(dept_csv)
-    rows_cat = _read_csv_rows(cat_csv)
-    rows_hist = _read_csv_rows(hist_csv) if hist_csv.is_file() else []
-    _validate_master_csvs(rows_dept, rows_cat)
+    rows_dept, rows_cat, rows_hist = load_datasets(settings.datasets_dir, optional_history=True)
 
     status_info = mongo_status()
     mdb = get_mongo_db()
@@ -212,7 +174,7 @@ def sync_datasets_to_mongo(*, raise_on_unavailable: bool = True) -> dict[str, An
                     "identity_hiding": _parse_bool(r["identity_hiding"]),
                     "resolution_actor": r["resolution_actor"].strip(),
                     "ai_auto_closed": _parse_bool(r["ai_auto_closed"]),
-                    "data_origin": r["data_origin"].strip() or "SYNTHETIC_ARCHIVE",
+                    "data_origin": r["data_origin"].strip(),
                 }
             )
         hist_res = bulk_mirror_to_mongo("grievance_history", "grievance_id", hist_docs)
@@ -280,13 +242,7 @@ def run_seed(
     dept_csv = datasets_dir / "department_directory.csv"
     hist_csv = datasets_dir / "mock_grievance_history.csv"
 
-    for p in (cat_csv, dept_csv, hist_csv):
-        if not p.is_file():
-            raise FileNotFoundError(f"Required dataset CSV not found: {p}")
-
-    rows_dept = _read_csv_rows(dept_csv)
-    rows_cat = _read_csv_rows(cat_csv)
-    rows_hist = _read_csv_rows(hist_csv)
+    rows_dept, rows_cat, rows_hist = load_datasets(datasets_dir)
 
     dept_sha = _file_sha256(dept_csv)
     cat_sha = _file_sha256(cat_csv)
@@ -295,7 +251,6 @@ def run_seed(
     # Cross-asset validation
     dept_ids = {r["department_id"].strip() for r in rows_dept}
     cat_ids = {r["category_id"].strip() for r in rows_cat}
-    _validate_master_csvs(rows_dept, rows_cat)
 
     factory = get_session_factory()
     db = factory()
@@ -454,7 +409,7 @@ def run_seed(
                 "identity_hiding": _parse_bool(row["identity_hiding"]),
                 "resolution_actor": row["resolution_actor"].strip(),
                 "ai_auto_closed": _parse_bool(row["ai_auto_closed"]),
-                "data_origin": row["data_origin"].strip() or "SYNTHETIC_ARCHIVE",
+                "data_origin": row["data_origin"].strip(),
                 "unmapped": is_unmapped,
             }
 

@@ -43,7 +43,7 @@ export const AuditTracesPage: React.FC = () => {
   const [agentFilter, setAgentFilter] = useState('');
   const [inspectTrace, setInspectTrace] = useState<TraceDirectoryItem | null>(null);
 
-  const trTitle = useTr('Audit & Traces');
+  const trTitle = useTr('Observability & audit');
   const trSub = useTr('Append-only hash-chained actor audit log and Langfuse observability spans');
   const trAuditTitle = useTr('Immutable Audit Log');
   const trTracesTitle = useTr('Langfuse Traces Directory');
@@ -140,6 +140,13 @@ export const AuditTracesPage: React.FC = () => {
           }}
         />
       ) : null}
+
+      {tracesQuery.data && auditQuery.data && <div className="workspace-metrics">
+        {[
+          ['Traces',traces.length],['Linked cases',new Set(traces.map(t=>t.ticket_id).filter(Boolean)).size],
+          ['Audit entries',logs.length],['Agents in log',distinctAgents.length]
+        ].map(([label,n])=><div key={label}><Tr text={String(label)}/><strong>{n}</strong></div>)}
+      </div>}
 
       {/* Filter Bar */}
       <Card padding="sm">

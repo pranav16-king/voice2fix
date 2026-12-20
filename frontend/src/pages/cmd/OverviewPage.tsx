@@ -2,38 +2,49 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
+  ArrowDownRight,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight,
+  Clock3,
+  FileText,
+  Megaphone,
   Radio,
   RefreshCw,
+  Target,
+  Users,
   X,
 } from 'lucide-react';
+import { Categories, District, Queue, Trend } from './OverviewPanels';
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+  atRisk,
+  automatic,
+  day,
+  midnight,
+  overdue,
+  reviewing,
+  timestamp,
+} from './overviewData';
+import type { ReviewQueueItem as Ticket } from '../../api/types';
+import './overview.css';
 import { toast } from 'sonner';
 import {
   fetchAlerts,
   fetchAuditLogs,
   fetchBackendHealth,
   fetchIncidents,
-  fetchPredictiveRisk,
-  fetchReviewQueue,
+  fetchOverviewTickets,
 } from '../../api/commandCentre';
 import { getApiErrorMessage } from '../../api/client';
 import { useAuthStore } from '../../store/auth';
-import { useThemeColors } from '../../theme/useThemeColors';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
-import { ErrorBanner, PageHeader } from '../../components/cmd/CommandPrimitives';
-import { ActorBadge, Button, Card, SkeletonCard, StatusChip } from '../../components/ui/Primitives';
+import { ErrorBanner } from '../../components/cmd/CommandPrimitives';
+import { ActorBadge, Button, SkeletonCard } from '../../components/ui/Primitives';
 import type { ActorType } from '../../api/types';
 
 interface LiveFeedEvent {
@@ -47,36 +58,27 @@ interface LiveFeedEvent {
 
 export const OverviewPage: React.FC = () => {
   const queryClient = useQueryClient();
-  const { sseState, user } = useAuthStore();
-  const themeColors = useThemeColors();
+  const { user } = useAuthStore();
+
   const [liveEvents, setLiveEvents] = useState<LiveFeedEvent[]>([]);
   const [drawerEvent, setDrawerEvent] = useState<LiveFeedEvent | null>(null);
 
-  const trTitle = useTr('Overview');
-  const trSub = useTr('Civic grievance triage, SLA compliance, and live operational telemetry');
+  const [days, setDays] = useState(7);
+  const [now, setNow] = useState(Date.now);
   const trRefresh = useTr('Refresh');
-  const trKpiReview = useTr('Pending Human Review');
-  const trKpiSla = useTr('SLA At-Risk / Breached');
-  const trKpiDup = useTr('Active Duplicate Clusters');
-  const trKpiDisp = useTr('Disputed / Reopened');
-  const trKpiQueue = useTr('Total Queue');
-  const trKpiRestricted = useTr('Restricted Access');
-  const trChartTitle = useTr('SLA Compliance by Department');
-  const trFeedTitle = useTr('Live Activity Feed');
-  const trOnTrack = useTr('On-track');
-  const trAtRisk = useTr('At-risk / Disputed');
-  const trNoChartData = useTr('No active department tickets available to chart');
-  const trNoEvents = useTr('Listening for live SSE events and audit telemetry');
-  const trLive = useTr('Live');
-  const trConnecting = useTr('Reconnecting');
-  const trOffline = useTr('Offline');
-
-  const isPrivileged = user?.role === 'sensitive_cell' || user?.role === 'admin';
-
+  const trRange = useTr('Date range');
+  const trDays = [useTr('Last 7 days'), useTr('Last 14 days'), useTr('Last 30 days')];
+  const isPrivileged = ['admin', 'sensitive_cell', 'supervisor'].includes(user?.role ?? '');
+  const start = midnight(now) - (days - 1) * day;
+  const previous = start - days * day;
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
   const queueQuery = useQuery({
-    queryKey: ['cmd', 'review-queue'],
-    queryFn: () => fetchReviewQueue(),
-    staleTime: 20_000,
+    queryKey: ['cmd', 'overview', user?.id, user?.role, previous],
+    queryFn: () => fetchOverviewTickets(new Date(previous).toISOString()),
+    staleTime: 20000,
     retry: 1,
   });
 
@@ -94,15 +96,8 @@ export const OverviewPage: React.FC = () => {
     retry: 1,
   });
 
-  const riskQuery = useQuery({
-    queryKey: ['cmd', 'predictive-risk'],
-    queryFn: () => fetchPredictiveRisk(),
-    staleTime: 25_000,
-    retry: 1,
-  });
-
   const auditQuery = useQuery({
-    queryKey: ['cmd', 'audit', 'recent'],
+    queryKey: ['cmd', 'audit', 'recent', user?.id, user?.role],
     queryFn: () => fetchAuditLogs({ limit: 12 }),
     staleTime: 20_000,
     retry: 1,
@@ -127,7 +122,10 @@ export const OverviewPage: React.FC = () => {
       );
       const actorRaw = String(obj.actor ?? 'SYSTEM').toUpperCase();
       const actor: ActorType =
-        actorRaw === 'AI_SYSTEM' || actorRaw === 'HUMAN' || actorRaw === 'CITIZEN' || actorRaw === 'DEPARTMENT'
+        actorRaw === 'AI_SYSTEM' ||
+        actorRaw === 'HUMAN' ||
+        actorRaw === 'CITIZEN' ||
+        actorRaw === 'DEPARTMENT'
           ? actorRaw
           : 'SYSTEM';
 
@@ -145,7 +143,11 @@ export const OverviewPage: React.FC = () => {
       const lowerType = eventType.toLowerCase();
       if (lowerType.includes('escalat') || lowerType.includes('breach') || lowerType.includes('disput')) {
         toast.warning(summary);
-      } else if (lowerType.includes('created') || lowerType.includes('ticket') || lowerType.includes('grievance')) {
+      } else if (
+        lowerType.includes('created') ||
+        lowerType.includes('ticket') ||
+        lowerType.includes('grievance')
+      ) {
         toast.info(summary);
       }
 
@@ -165,85 +167,53 @@ export const OverviewPage: React.FC = () => {
     return () => window.removeEventListener('keydown', onEsc);
   }, [drawerEvent]);
 
-  const queueItems = queueQuery.data ?? [];
-  const alerts = alertsQuery.data ?? [];
-  const incidents = incidentsQuery.data ?? [];
-  const risks = riskQuery.data?.risks ?? [];
-
-  const metrics = useMemo(() => {
-    const pendingReview = queueItems.filter(
-      (q) => q.decision.includes('HUMAN_REVIEW') || q.status === 'IN_REVIEW' || q.status === 'OPEN',
-    ).length;
-    const restrictedCount = queueItems.filter((q) => q.restricted).length;
-    const openAlerts = alerts.filter((a) => a.state === 'OPEN' || a.state === 'ESCALATED').length;
-    const highRiskCount = risks.filter((r) => r.band === 'HIGH' || r.band === 'CRITICAL').length;
-    const disputedCount = queueItems.filter(
-      (q) => q.was_disputed || q.status === 'DISPUTED' || q.status === 'REOPENED',
-    ).length;
-    const multiClusters = incidents.filter((i) => i.member_count > 1);
-    const linkedCitizens = incidents.reduce((sum, i) => sum + (i.member_count || 1), 0);
-
-    return {
-      totalQueue: queueItems.length,
-      pendingReview,
-      restrictedCount,
-      slaAtRisk: Math.max(highRiskCount, openAlerts),
-      openAlerts,
-      clusterCount: multiClusters.length > 0 ? multiClusters.length : incidents.length,
-      linkedCitizens,
-      disputedCount,
-    };
-  }, [queueItems, alerts, incidents, risks]);
-
-  const departmentChartData = useMemo(() => {
-    const byDept = new Map<
-      string,
-      { department: string; fullDepartment: string; onTrack: number; atRisk: number }
-    >();
-    const riskSet = new Set(
-      risks.filter((r) => r.band === 'HIGH' || r.band === 'CRITICAL' || r.band === 'WATCH').map((r) => r.ticket_id),
-    );
-
-    for (const item of queueItems) {
-      const cleaned = item.department.replace(/\s+Department$/i, '').trim() || 'General';
-      const words = cleaned.split(/\s+/);
-      const shortLabel =
-        cleaned.length <= 20
-          ? cleaned
-          : words.length >= 2
-            ? `${words[0]} ${words[1]}`
-            : cleaned.slice(0, 18);
-      const entry = byDept.get(cleaned) ?? {
-        department: shortLabel,
-        fullDepartment: item.department,
-        onTrack: 0,
-        atRisk: 0,
-      };
-      const isRisky =
-        riskSet.has(item.ticket_id) ||
-        item.risk_band === 'HIGH' ||
-        item.risk_band === 'CRITICAL' ||
-        item.was_disputed ||
-        item.status === 'DISPUTED' ||
-        item.status === 'REOPENED' ||
-        Boolean(item.alert_level);
-
-      if (isRisky) {
-        entry.atRisk += 1;
-      } else {
-        entry.onTrack += 1;
-      }
-      byDept.set(cleaned, entry);
-    }
-
-    return Array.from(byDept.values())
-      .sort((a, b) => b.onTrack + b.atRisk - (a.onTrack + a.atRisk))
-      .slice(0, 8);
-  }, [queueItems, risks]);
-
+  const tickets = queueQuery.data?.tickets ?? [];
+  const rows = tickets.filter(
+    (t) => timestamp(t.created_at) >= start && timestamp(t.created_at) < midnight(now) + day,
+  );
+  const prior = tickets.filter((t) => timestamp(t.created_at) >= previous && timestamp(t.created_at) < start);
+  const ids = new Set(rows.map((t) => t.ticket_id));
+  const clusters = new Set(rows.map((t) => t.incident_id).filter(Boolean));
+  const incidents = (incidentsQuery.data ?? []).filter((i) => clusters.has(i.incident_id));
+  const openAlerts = (alertsQuery.data ?? []).filter(
+    (a) =>
+      ['OPEN', 'ESCALATED'].includes(a.state) &&
+      ((a.ticket_id && ids.has(a.ticket_id)) || (a.incident_id && clusters.has(a.incident_id))),
+  );
+  const late = (t: Ticket) => overdue(t, now);
+  const risk = (t: Ticket) => !late(t) && atRisk(t);
+  const metrics = [
+    { label: 'Total grievances', icon: FileText, tone: 'brand', include: () => true },
+    { label: 'Auto-resolved', icon: CheckCircle2, tone: 'green', include: automatic },
+    { label: 'In human review', icon: Users, tone: 'info', include: reviewing },
+    { label: 'At risk (SLA)', icon: Clock3, tone: 'gold', include: risk },
+    { label: 'Overdue', icon: AlertTriangle, tone: 'red', include: late },
+  ];
+  const alerts = [
+    {
+      icon: AlertTriangle,
+      tone: 'red',
+      count: rows.filter(late).length,
+      text: 'Overdue cases',
+      href: '/cmd/sla',
+    },
+    {
+      icon: Clock3,
+      tone: 'gold',
+      count: openAlerts.length,
+      text: 'Open escalation alerts',
+      href: '/cmd/sla',
+    },
+    {
+      icon: Target,
+      tone: 'info',
+      count: incidents.filter((i) => i.is_chronic).length,
+      text: 'Recurring hotspots',
+      href: '/cmd/duplicates',
+    },
+  ];
   const combinedFeed = useMemo<LiveFeedEvent[]>(() => {
-    if (liveEvents.length > 0) return liveEvents.slice(0, 8);
-    return (auditQuery.data ?? []).slice(0, 8).map((a) => ({
+    const recent = (auditQuery.data ?? []).map((a) => ({
       id: a.audit_id,
       eventType: a.action,
       ticketId: a.ticket_id ?? undefined,
@@ -251,255 +221,201 @@ export const OverviewPage: React.FC = () => {
       actor: a.actor,
       timestamp: a.timestamp,
     }));
+    return [...liveEvents, ...recent]
+      .sort((a, b) => timestamp(b.timestamp) - timestamp(a.timestamp))
+      .slice(0, 4);
   }, [liveEvents, auditQuery.data]);
 
-  const anyError = queueQuery.error || alertsQuery.error || incidentsQuery.error;
-  const isInitialLoading = queueQuery.isLoading && alertsQuery.isLoading;
-
+  const anyError = queueQuery.error || alertsQuery.error || incidentsQuery.error || auditQuery.error;
   const handleRefresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['cmd'] });
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <PageHeader
-        title={trTitle}
-        subtitle={trSub}
-        actions={
-          <>
-            <StatusChip
-              label={sseState === 'connected' ? trLive : sseState === 'connecting' ? trConnecting : trOffline}
-              tone={sseState === 'connected' ? 'success' : sseState === 'connecting' ? 'warning' : 'danger'}
-              icon={<Radio className="w-3.5 h-3.5" strokeWidth={1.75} />}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handleRefresh}
-              loading={queueQuery.isFetching}
-              icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
-            >
-              {trRefresh}
-            </Button>
-          </>
-        }
-      />
-
-      {healthQuery.data?.data_provenance?.is_synthetic ||
-      healthQuery.data?.data_provenance?.provenance_verified === false ? (
-        <div
-          className="flex items-start gap-3 rounded-[12px] border border-ask/30 bg-ask-bg text-ink p-4"
-          role="status"
-        >
-          <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0 text-ask" strokeWidth={1.75} aria-hidden="true" />
-          <div className="text-[13px] leading-5">
-            {healthQuery.data?.data_provenance?.is_synthetic
-              ? 'Synthetic HackFusion evaluation data is loaded. These records, routing details, SLAs, and contacts are illustrative and are not official civic information.'
-              : 'The active dataset source has not been verified. Treat its records and derived analyses as unverified until an operator reviews the provenance.'}
+    <div className="cc">
+      <div className="cc-top">
+        <div className="cc-title">
+          <div className="cc-mark">
+            <Target />
+          </div>
+          <div>
+            <h1>
+              <Tr text="Command Centre Dashboard" />
+            </h1>
+            <p>
+              <Tr text="Grievance activity, service deadlines and agent decisions" />
+            </p>
           </div>
         </div>
-      ) : null}
-
-      {anyError ? (
-        <ErrorBanner
-          message={getApiErrorMessage(anyError, 'Unable to load command centre overview')}
-          onRetry={handleRefresh}
-        />
-      ) : null}
-
-      {/* Row 1: 6-Card KPI Strip (88px min-height, 6 cols on 1280+) */}
-      {isInitialLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <SkeletonCard key={i} lines={2} />
-          ))}
+        <div className="cc-tools">
+          <time>
+            <CalendarDays />
+            {new Intl.DateTimeFormat('en-IN', {
+              timeZone: 'Asia/Kolkata',
+              weekday: 'short',
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            }).format(now)}{' '}
+            IST
+          </time>
+          <select aria-label={trRange} value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            {[7, 14, 30].map((d, i) => (
+              <option key={d} value={d}>
+                {trDays[i]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            title={trRefresh}
+            aria-label={trRefresh}
+            disabled={queueQuery.isFetching}
+            onClick={handleRefresh}
+          >
+            <RefreshCw className={queueQuery.isFetching ? 'animate-spin' : ''} />
+          </button>
         </div>
-      ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
-          <Card className="min-h-[88px] flex flex-col justify-between p-4">
-            <div className="text-[12px] font-semibold text-muted truncate">{trKpiReview}</div>
-            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.pendingReview > 0 ? 'text-ask' : 'text-ink'}`}>
-              {metrics.pendingReview}
-            </div>
-            <div className="text-[11px] text-muted tabular-nums">
-              {metrics.totalQueue} <Tr text="in active queue" />
-            </div>
-          </Card>
-
-          <Card className={`min-h-[88px] flex flex-col justify-between p-4 ${metrics.slaAtRisk > 0 ? 'bg-block-bg border-block/30' : ''}`}>
-            <div className="text-[12px] font-semibold text-muted truncate">{trKpiSla}</div>
-            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.slaAtRisk > 0 ? 'text-block' : 'text-ink'}`}>
-              {metrics.slaAtRisk}
-            </div>
-            <div className="text-[11px] text-muted tabular-nums">
-              {metrics.openAlerts} <Tr text="open alerts" />
-            </div>
-          </Card>
-
-          <Card className="min-h-[88px] flex flex-col justify-between p-4">
-            <div className="text-[12px] font-semibold text-muted truncate">{trKpiDup}</div>
-            <div className="text-[28px] font-bold leading-8 tabular-nums text-ink">
-              {metrics.clusterCount}
-            </div>
-            <div className="text-[11px] text-muted tabular-nums">
-              {metrics.linkedCitizens} <Tr text="linked tickets" />
-            </div>
-          </Card>
-
-          <Card className="min-h-[88px] flex flex-col justify-between p-4">
-            <div className="text-[12px] font-semibold text-muted truncate">{trKpiDisp}</div>
-            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.disputedCount > 0 ? 'text-ask' : 'text-ink'}`}>
-              {metrics.disputedCount}
-            </div>
-            <div className="text-[11px] text-muted">
-              <Tr text="Human review required" />
-            </div>
-          </Card>
-
-          <Card className="min-h-[88px] flex flex-col justify-between p-4">
-            <div className="text-[12px] font-semibold text-muted truncate">{trKpiQueue}</div>
-            <div className="text-[28px] font-bold leading-8 tabular-nums text-ink">
-              {metrics.totalQueue}
-            </div>
-            <div className="text-[11px] text-muted">
-              <Tr text="Policy-gated workflow" />
-            </div>
-          </Card>
-
-          <Card className="min-h-[88px] flex flex-col justify-between p-4">
-            <div className="text-[12px] font-semibold text-muted truncate">{trKpiRestricted}</div>
-            <div className={`text-[28px] font-bold leading-8 tabular-nums ${metrics.restrictedCount > 0 ? 'text-block' : 'text-allow'}`}>
-              {isPrivileged ? metrics.restrictedCount : '—'}
-            </div>
-            <div className="text-[11px] text-muted truncate">
-              {isPrivileged ? (
-                <Tr text={metrics.restrictedCount === 1 ? 'Sensitive case active' : 'Sensitive cases active'} />
-              ) : (
-                <Tr text="Access-gated" />
-              )}
-            </div>
-          </Card>
+      </div>
+      {(healthQuery.data?.data_provenance?.is_synthetic ||
+        healthQuery.data?.data_provenance?.provenance_verified === false) && (
+        <div role="status" className="cc-notice">
+          <AlertTriangle />
+          <Tr
+            text={
+              healthQuery.data?.data_provenance?.is_synthetic
+                ? 'Synthetic HackFusion evaluation data. Records, routing, SLAs and contacts are illustrative, not official civic information.'
+                : 'Unverified data source. Verify the records before taking action.'
+            }
+          />
         </div>
       )}
-
-      {/* Row 2: 12-Col Chart (8) + Live Activity Feed (4) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <Card className="xl:col-span-8">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-            <div>
-              <h2 className="text-[15px] font-semibold text-ink">{trChartTitle}</h2>
-              <p className="text-[12px] mt-0.5 text-muted">
-                <Tr text="Active ticket volume split by SLA risk status across departments" />
-              </p>
-            </div>
-            <Link
-              to="/cmd/sla"
-              className="text-[13px] font-semibold inline-flex items-center gap-1 text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
-            >
-              <Tr text="Predictive SLA" />
-              <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
-            </Link>
-          </div>
-
-          {departmentChartData.length === 0 ? (
-            <div className="h-[280px] rounded-[8px] flex items-center justify-center text-[13px] bg-raised text-muted border border-line">
-              {trNoChartData}
-            </div>
-          ) : (
-            <div className="w-full h-[300px] min-w-0">
-              <ResponsiveContainer width="100%" height={300} minWidth={0} minHeight={280}>
-                <BarChart data={departmentChartData} margin={{ top: 8, right: 12, left: -12, bottom: 8 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={themeColors.border} vertical={false} />
-                  <XAxis
-                    dataKey="department"
-                    tick={{ fill: themeColors.muted, fontSize: 11 }}
-                    axisLine={{ stroke: themeColors.border }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    allowDecimals={false}
-                    tick={{ fill: themeColors.muted, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    labelFormatter={(_label, payload) => {
-                      const row = payload?.[0]?.payload as { fullDepartment?: string } | undefined;
-                      return row?.fullDepartment ?? String(_label);
-                    }}
-                    contentStyle={{
-                      backgroundColor: themeColors.surface,
-                      border: `1px solid ${themeColors.border}`,
-                      borderRadius: '8px',
-                      color: themeColors.text,
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: '12px', color: themeColors.muted }} />
-                  <Bar dataKey="onTrack" name={trOnTrack} stackId="a" fill={themeColors.allow} radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="atRisk" name={trAtRisk} stackId="a" fill={themeColors.block} radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </Card>
-
-        {/* Live SSE Activity Feed (click row -> 480px Right Drawer) */}
-        <Card className="xl:col-span-4">
-          <div className="flex items-center justify-between gap-2 mb-4">
-            <h2 className="text-[15px] font-semibold text-ink">{trFeedTitle}</h2>
-            <Link
-              to="/cmd/audit"
-              className="text-[12px] font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:opacity-80"
-            >
-              <Tr text="Audit & Traces" />
-            </Link>
-          </div>
-
-          {combinedFeed.length === 0 ? (
-            <div className="rounded-[8px] p-4 text-[13px] bg-raised text-muted border border-line">
-              {trNoEvents}
-            </div>
-          ) : (
-            <ul className="flex flex-col gap-1.5" aria-live="polite">
-              {combinedFeed.map((ev) => {
-                const lower = ev.eventType.toLowerCase();
-                const rowTint =
-                  lower.includes('escalat') || lower.includes('breach') || lower.includes('disput')
-                    ? 'bg-block-bg border-block/20'
-                    : lower.includes('review') || lower.includes('pending')
-                      ? 'bg-ask-bg border-ask/20'
-                      : 'bg-surface border-line hover:bg-raised';
+      {anyError && (
+        <ErrorBanner
+          message={getApiErrorMessage(anyError, 'Unable to load the dashboard')}
+          onRetry={handleRefresh}
+        />
+      )}
+      {queueQuery.data?.limited && (
+        <div className="cc-notice">
+          <Tr text="This server returned a limited queue. Counts and comparisons may be incomplete." />
+        </div>
+      )}
+      {queueQuery.isLoading ? (
+        <SkeletonCard lines={8} />
+      ) : (
+        queueQuery.data && (
+          <>
+            <div className="cc-stats">
+              {metrics.map(({ label, icon: Icon, tone, include }) => {
+                const count = rows.filter(include).length;
+                const before = prior.filter(include).length;
+                const diff = before ? Math.round((100 * (count - before)) / before) : null;
                 return (
-                  <li key={ev.id}>
-                    <button
-                      type="button"
-                      onClick={() => setDrawerEvent(ev)}
-                      className={`w-full text-left rounded-[8px] border p-2.5 flex flex-col gap-1.5 transition-colors duration-120 cursor-pointer ${rowTint}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <ActorBadge actor={ev.actor} />
-                        <span className="font-mono-code text-[11px] tabular-nums text-muted">
-                          {formatIstShort(ev.timestamp)}
+                  <div
+                    key={tone}
+                    className="cc-stat"
+                    style={{ '--tint': 'var(--cc-' + tone + ')' } as React.CSSProperties}
+                  >
+                    <span className="cc-stat-icon">
+                      <Icon />
+                    </span>
+                    <div>
+                      <h3>
+                        <Tr text={label} />
+                      </h3>
+                      <div className="cc-count">
+                        <strong>{count.toLocaleString('en-IN')}</strong>
+                        <span
+                          title={before + ' in the previous ' + days + ' days'}
+                          className={!diff ? '' : diff > 0 ? 'rise' : 'fall'}
+                        >
+                          {!!diff && (diff > 0 ? <ArrowUpRight /> : <ArrowDownRight />)}
+                          {diff === null ? '—' : Math.abs(diff) + '%'}
                         </span>
                       </div>
-                      <div className="text-[13px] leading-5 line-clamp-2 text-ink">
-                        {ev.summary}
-                      </div>
-                      {ev.ticketId ? (
-                        <span className="font-mono-code text-[11px] font-semibold text-ink underline decoration-accent underline-offset-2">
-                          {ev.ticketId}
-                        </span>
-                      ) : null}
-                    </button>
-                  </li>
+                      <small>
+                        <Tr text="Previous" /> {days}d · {before}
+                      </small>
+                    </div>
+                  </div>
                 );
               })}
-            </ul>
-          )}
-        </Card>
-      </div>
-
+            </div>
+            <div className="cc-grid">
+              <Trend rows={rows} days={days} start={start} />
+              <Categories rows={rows} />
+              <District rows={rows} now={now} days={days} />
+              <Queue key={days} rows={rows} now={now} privileged={isPrivileged} />
+              <div className="cc-side">
+                <section className="cc-panel">
+                  <div className="cc-head">
+                    <h2>
+                      <Megaphone />
+                      <Tr text="SLA & escalation alerts" />
+                    </h2>
+                    <Link to="/cmd/sla">
+                      <Tr text="View all" />
+                      <ArrowUpRight />
+                    </Link>
+                  </div>
+                  {alerts.map(({ icon: Icon, tone, count, text, href }, i) => (
+                    <Link
+                      to={href}
+                      className="cc-alert"
+                      key={tone}
+                      style={{ '--tint': 'var(--cc-' + tone + ')' } as React.CSSProperties}
+                    >
+                      <Icon />
+                      <b>
+                        {(i === 1 && !alertsQuery.data) || (i === 2 && !incidentsQuery.data) ? '—' : count}
+                      </b>
+                      <Tr text={text} />
+                      <ChevronRight />
+                    </Link>
+                  ))}
+                </section>
+                <section className="cc-panel">
+                  <div className="cc-head">
+                    <h2>
+                      <Activity />
+                      <Tr text="Recent agent traces" />
+                    </h2>
+                    <Link to="/cmd/audit">
+                      <Tr text="Audit" />
+                      <ArrowUpRight />
+                    </Link>
+                  </div>
+                  <div aria-live="polite">
+                    {combinedFeed.length === 0 && (
+                      <p className="cc-quiet">
+                        <Tr text="No recent activity" />
+                      </p>
+                    )}
+                    {combinedFeed.map((ev) => (
+                      <button
+                        className="cc-event"
+                        type="button"
+                        key={ev.id}
+                        onClick={() => setDrawerEvent(ev)}
+                      >
+                        <Radio />
+                        <span>
+                          {ev.ticketId && <b>{ev.ticketId} · </b>}
+                          {ev.summary || ev.eventType}
+                        </span>
+                        <time>{formatIstShort(ev.timestamp)}</time>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            </div>
+          </>
+        )
+      )}
       {/* 480px Right Detail Drawer (agentgauntlet-design §5) */}
       {drawerEvent ? (
         <div

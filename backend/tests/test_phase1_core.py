@@ -47,6 +47,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     qdrant_dir = tmp_path / "qdrant_local"
     uploads_dir = tmp_path / "uploads"
 
+    monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
     monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
@@ -461,7 +462,7 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
         return_value=httpx.Response(201, json={"messageId": "<brevo-dept-1@brevo.test>"})
     )
 
-    summary1 = run_seed(skip_vectors=False)
+    summary1 = run_seed(skip_vectors=False, include_test_fixtures=True)
     assert summary1["departments"] == 20
     assert summary1["categories"] == 30
     assert summary1["grievance_history"] == 800
@@ -469,7 +470,7 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     assert summary1["users_total"] == 25
 
     # Re-run seed to prove idempotency
-    summary2 = run_seed(skip_vectors=False)
+    summary2 = run_seed(skip_vectors=False, include_test_fixtures=True)
     assert summary2["users_created_now"] == 0
     assert summary2["users_total"] == 25
     assert summary2["qdrant_total_points"] == 800

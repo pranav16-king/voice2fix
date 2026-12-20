@@ -2,6 +2,7 @@
 !backend/Dockerfile
 !backend/requirements.txt
 !backend/app/**
+!backend/assets/3d/**
 !backend/seed/**
 !docs/datasets/*.csv
 **/__pycache__/

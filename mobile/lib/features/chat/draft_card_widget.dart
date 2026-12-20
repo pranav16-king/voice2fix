@@ -92,7 +92,9 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
     final locationChanged = draft.changedFields.contains('location');
     final urgencyChanged = draft.changedFields.contains('urgency');
     final descChanged = draft.changedFields.contains('description');
-    final categoryChanged = draft.changedFields.contains('category');
+    final categoryChanged = draft.changedFields.any(
+      const {'category', 'department', 'category_id', 'subcategory'}.contains,
+    );
 
     return Container(
       width: double.infinity,
@@ -228,40 +230,21 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                     borderRadius: BorderRadius.circular(AppRadius.sm),
                   )
                 : null,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        strings.categoryField,
-                        style: context.appText.bodySmall,
-                      ),
-                      const SizedBox(height: 2),
-                      TranslatedText(
-                        draft.categoryDisplay,
-                        sourceLang: 'en',
-                        style: context.appText.titleMedium,
-                      ),
-                    ],
-                  ),
+            child: DraftRoutingDetails(
+              draft: draft,
+              strings: strings,
+              urgency: Container(
+                decoration: urgencyChanged
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.full),
+                        border: Border.all(color: colors.warning, width: 1.5),
+                      )
+                    : null,
+                child: StatusChip(
+                  label: _urgencyLabel(draft.urgency, strings),
+                  variant: _urgencyVariant(draft.urgency),
                 ),
-                const SizedBox(width: AppSpacing.s8),
-                Container(
-                  decoration: urgencyChanged
-                      ? BoxDecoration(
-                          borderRadius: BorderRadius.circular(AppRadius.full),
-                          border: Border.all(color: colors.warning, width: 1.5),
-                        )
-                      : null,
-                  child: StatusChip(
-                    label: _urgencyLabel(draft.urgency, strings),
-                    variant: _urgencyVariant(draft.urgency),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
 
@@ -613,36 +596,30 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                 borderRadius: BorderRadius.circular(AppRadius.md),
                 border: Border.all(color: colors.border),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(LucideIcons.camera,
-                      size: 15, color: colors.textSecondary),
-                  const SizedBox(width: AppSpacing.s8),
-                  Expanded(
-                    child: Text(
-                      strings.optionalPhotoPrompt,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.appText.bodySmall?.copyWith(
-                        color: colors.textPrimary,
-                        fontSize: 12,
+                  Text(strings.optionalPhotoPrompt, style: context.appText.bodySmall),
+                  const SizedBox(height: AppSpacing.s8),
+                  Wrap(
+                    spacing: AppSpacing.s8,
+                    runSpacing: AppSpacing.s8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      HealthOsChip(
+                        leadingIcon: LucideIcons.camera,
+                        label: strings.addPhotoLabel,
+                        variant: HealthOsChipVariant.softAccent,
+                        onTap: widget.onAddPhoto,
                       ),
-                    ),
+                      if (widget.onContinueWithoutPhoto != null)
+                        HealthOsChip(
+                          label: strings.continueWithoutPhotoLabel,
+                          variant: HealthOsChipVariant.outline,
+                          onTap: widget.onContinueWithoutPhoto,
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: AppSpacing.s8),
-                  HealthOsChip(
-                    label: strings.addPhotoLabel,
-                    variant: HealthOsChipVariant.softAccent,
-                    onTap: widget.onAddPhoto,
-                  ),
-                  if (widget.onContinueWithoutPhoto != null) ...[
-                    const SizedBox(width: 4),
-                    HealthOsChip(
-                      label: strings.continueWithoutPhotoLabel,
-                      variant: HealthOsChipVariant.outline,
-                      onTap: widget.onContinueWithoutPhoto,
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -651,7 +628,7 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
           const SizedBox(height: AppSpacing.s12),
           AiDraftDisclaimerPill(
             label: strings.aiDraftBadge,
-            confidence: draft.confidence > 0 ? draft.confidence : null,
+            confidence: null,
             confidenceLabel: strings.aiConfidenceLabel,
           ),
 
@@ -825,6 +802,54 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
           ],
         ],
       ),
+    );
+  }
+}
+
+class DraftRoutingDetails extends StatelessWidget {
+  const DraftRoutingDetails({
+    super.key,
+    required this.draft,
+    required this.strings,
+    this.urgency,
+  });
+
+  final GrievanceDraft draft;
+  final AppStrings strings;
+  final Widget? urgency;
+
+  @override
+  Widget build(BuildContext context) {
+    final fields = [
+      (strings.departmentLabel, draft.department),
+      (strings.mainCategoryField, draft.category),
+      (strings.subcategoryField, draft.subcategory),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (index, field) in fields.indexed) ...[
+          if (index > 0) const SizedBox(height: AppSpacing.s12),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: AppSpacing.s8,
+            children: [
+              Text(field.$1, style: context.appText.bodySmall),
+              if (index == 0 && urgency != null) urgency!,
+            ],
+          ),
+          const SizedBox(height: 2),
+          if (field.$2.trim().isEmpty)
+            Text(strings.pendingReviewField, style: context.appText.bodyMedium)
+          else
+            TranslatedText(
+              field.$2,
+              sourceLang: 'en',
+              style: context.appText.titleMedium,
+            ),
+        ],
+      ],
     );
   }
 }

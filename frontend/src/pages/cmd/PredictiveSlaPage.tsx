@@ -145,6 +145,13 @@ export const PredictiveSlaPage: React.FC = () => {
         />
       ) : null}
 
+      {riskQuery.data && alertsQuery.data && <div className="workspace-metrics">
+        {[
+          ['Risk assessments',risks.length],['Baselines',baselines.length],
+          ['Open alerts',alerts.filter(a=>['OPEN','ESCALATED'].includes(a.state)).length],
+          ['High risk',risks.filter(r=>r.band==='HIGH').length],['Critical risk',risks.filter(r=>r.band==='CRITICAL').length]
+        ].map(([label,n])=><div key={label}><Tr text={String(label)}/><strong>{n}</strong></div>)}
+      </div>}
       {/* Pre-breach Escalation Alerts + LLM Bottleneck Insights */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <Card className="xl:col-span-7">

@@ -1,0 +1,152 @@
+{
+  "C001": [
+    "M001",
+    "Roads and Infrastructure",
+    "D001"
+  ],
+  "C002": [
+    "M001",
+    "Roads and Infrastructure",
+    "D001"
+  ],
+  "C003": [
+    "M002",
+    "Water Supply",
+    "D002"
+  ],
+  "C004": [
+    "M002",
+    "Water Supply",
+    "D002"
+  ],
+  "C005": [
+    "M002",
+    "Water Supply",
+    "D002"
+  ],
+  "C006": [
+    "M003",
+    "Sanitation and Waste",
+    "D003"
+  ],
+  "C007": [
+    "M003",
+    "Sanitation and Waste",
+    "D003"
+  ],
+  "C008": [
+    "M004",
+    "Drainage and Flooding",
+    "D003"
+  ],
+  "C009": [
+    "M005",
+    "Street Lighting and Electricity",
+    "D005"
+  ],
+  "C010": [
+    "M005",
+    "Street Lighting and Electricity",
+    "D005"
+  ],
+  "C011": [
+    "M006",
+    "Public Health Services",
+    "D004"
+  ],
+  "C012": [
+    "M006",
+    "Public Health Services",
+    "D004"
+  ],
+  "C013": [
+    "M007",
+    "Revenue and Land Records",
+    "D006"
+  ],
+  "C014": [
+    "M007",
+    "Revenue and Land Records",
+    "D006"
+  ],
+  "C015": [
+    "M008",
+    "Rural Civic Services",
+    "D007"
+  ],
+  "C016": [
+    "M009",
+    "Municipal Civic Services",
+    "D008"
+  ],
+  "C017": [
+    "M010",
+    "Women and Child Welfare",
+    "D017"
+  ],
+  "C018": [
+    "M010",
+    "Women and Child Welfare",
+    "D018"
+  ],
+  "C019": [
+    "M011",
+    "Social Welfare",
+    "D010"
+  ],
+  "C020": [
+    "M012",
+    "Education",
+    "D011"
+  ],
+  "C021": [
+    "M013",
+    "Transport",
+    "D012"
+  ],
+  "C022": [
+    "M014",
+    "Agriculture",
+    "D013"
+  ],
+  "C023": [
+    "M014",
+    "Agriculture",
+    "D013"
+  ],
+  "C024": [
+    "M015",
+    "Animal Husbandry",
+    "D014"
+  ],
+  "C025": [
+    "M016",
+    "Food and Civil Supplies",
+    "D015"
+  ],
+  "C026": [
+    "M017",
+    "Public Safety",
+    "D016"
+  ],
+  "C027": [
+    "M018",
+    "Disaster Management",
+    "D019"
+  ],
+  "C028": [
+    "M019",
+    "District Coordination",
+    "D020"
+  ],
+  "C029": [
+    "M019",
+    "District Coordination",
+    "D020"
+  ],
+  "C030": [
+    "M006",
+    "Public Health Services",
+    "D004"
+  ]
+}

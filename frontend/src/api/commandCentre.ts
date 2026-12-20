@@ -128,6 +128,12 @@ function normReviewItem(raw: unknown): ReviewQueueItem {
 
   return {
     ticket_id: asStr(r.ticket_id ?? r.id),
+    locality: asStr(r.locality ?? r.broad_location_locality),
+    taluka: asStr(r.taluka ?? r.broad_location_taluka),
+    sla_paused: asBool(r.sla_paused),
+    resolved_at: asStr(r.resolved_at),
+    closed_at: asStr(r.closed_at),
+    has_policy_decision: r.has_policy_decision == null ? undefined : asBool(r.has_policy_decision) && confRaw != null,
     incident_id: r.incident_id ? asStr(r.incident_id) : null,
     category_id: asStr(r.category_id),
     category: asStr(r.category, 'Unclassified'),
@@ -209,6 +215,24 @@ export async function fetchReviewQueue(params?: {
   const { data } = await apiClient.get<unknown>('/review/queue', { params });
   const list = extractList<unknown>(data, ['queue', 'items', 'tickets', 'cases', 'results']);
   return list.map(normReviewItem);
+}
+
+export async function fetchOverviewTickets(since?: string) {
+  const tickets = new Map<string, ReviewQueueItem>();
+  let offset = 0;
+  const limit = 500;
+  while (true) {
+    const { data } = await apiClient.get('/review/queue', {
+      params: { created_since: since, offset, limit },
+    });
+    const rows = extractList<unknown>(data, ['queue', 'items', 'tickets']);
+    for (const row of rows.map(normReviewItem)) tickets.set(row.ticket_id, row);
+    const next = data?.next_offset;
+    if (typeof next !== 'number' || next <= offset) {
+      return { tickets: [...tickets.values()], limited: next === undefined && rows.length === limit };
+    }
+    offset = next;
+  }
 }
 
 export async function fetchCaseDetail(ticketId: string): Promise<CaseDetail> {

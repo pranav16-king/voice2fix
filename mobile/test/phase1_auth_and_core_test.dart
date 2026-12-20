@@ -165,7 +165,7 @@ void main() {
         final texts = (body['texts'] as List<dynamic>).cast<String>();
         final target = body['lang']?.toString() ?? 'en';
         final translated = texts.map((s) {
-          if (s == 'Sign in to continue') {
+          if (s == 'Welcome back') {
             return target == 'mr'
                 ? 'पुढे जाण्यासाठी साइन इन करा'
                 : 'आगे बढ़ने के लिए साइन इन करें';
@@ -216,7 +216,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1600));
       await tester.pumpAndSettle();
 
-      expect(find.text('Sign in to continue'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
     });
 
     testWidgets(
@@ -243,7 +243,7 @@ void main() {
         final texts = (body['texts'] as List<dynamic>).cast<String>();
         final target = body['lang']?.toString() ?? 'en';
         final translated = texts.map((s) {
-          if (s == 'Sign in to continue') {
+          if (s == 'Welcome back') {
             return target == 'mr'
                 ? 'पुढे जाण्यासाठी साइन इन करा'
                 : 'आगे बढ़ने के लिए साइन इन करें';
@@ -343,7 +343,7 @@ void main() {
         final texts = (body['texts'] as List<dynamic>).cast<String>();
         final target = body['lang']?.toString() ?? 'en';
         final translated = texts.map((s) {
-          if (s == 'Sign in to continue') {
+          if (s == 'Welcome back') {
             return target == 'mr'
                 ? 'पुढे जाण्यासाठी साइन इन करा'
                 : 'आगे बढ़ने के लिए साइन इन करें';
@@ -394,7 +394,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Sign in to continue'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
 
       final marathiBtn = find.text('मराठी');
       await tester.ensureVisible(marathiBtn);
@@ -432,7 +432,7 @@ void main() {
         final texts = (body['texts'] as List<dynamic>).cast<String>();
         final target = body['lang']?.toString() ?? 'en';
         final translated = texts.map((s) {
-          if (s == 'Sign in to continue') {
+          if (s == 'Welcome back') {
             return target == 'mr'
                 ? 'पुढे जाण्यासाठी साइन इन करा'
                 : 'आगे बढ़ने के लिए साइन इन करें';
@@ -572,7 +572,7 @@ void main() {
         final texts = (body['texts'] as List<dynamic>).cast<String>();
         final target = body['lang']?.toString() ?? 'en';
         final translated = texts.map((s) {
-          if (s == 'Sign in to continue') {
+          if (s == 'Welcome back') {
             return target == 'mr'
                 ? 'पुढे जाण्यासाठी साइन इन करा'
                 : 'आगे बढ़ने के लिए साइन इन करें';

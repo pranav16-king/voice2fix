@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<link rel="icon" href="data:," />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    touch-action: none;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+  }
+</style>
+<script type="importmap">
+  {
+    "imports": {
+      "three": "./three.module.min.js"
+    }
+  }
+</script>
+</head>
+<body>
+<script type="module">
+  import * as THREE from 'three';
+  import { GLTFLoader } from './GLTFLoader.js';
+
+  const params = new URLSearchParams(window.location.search);
+  const isDark = (params.get('theme') || '').trim().toLowerCase() === 'dark';
+
+  function normalizeVoiceState(raw) {
+    const s = String(raw || 'idle').trim().toLowerCase();
+    if (s === 'analyzing' || s === 'searching' || s === 'research' || s === 'researching') return 'researching';
+    if (s === 'sorry' || s === 'error' || s === 'not_found' || s === 'sad') return 'sad';
+    if (s === 'success' || s === 'done' || s === 'happy') return 'happy';
+    if (s === 'listening' || s === 'listen') return 'listening';
+    if (s === 'thinking' || s === 'think') return 'thinking';
+    if (s === 'speaking' || s === 'speak') return 'speaking';
+    return 'idle';
+  }
+
+  let voiceState = normalizeVoiceState(params.get('state'));
+  const isTransparent = ['1', 'true', 'yes'].includes(
+    (params.get('transparent') || '').trim().toLowerCase()
+  );
+
+  document.documentElement.style.background = isTransparent
+    ? 'transparent'
+    : (isDark
+        ? 'radial-gradient(circle at 50% 42%, #15233D 0%, #0B1220 75%)'
+        : 'radial-gradient(circle at 50% 42%, #FFFEFC 0%, #F3F0EA 78%)');
+
+  const scene = new THREE.Scene();
+  const initW = Math.max(window.innerWidth || document.documentElement.clientWidth || 160, 1);
+  const initH = Math.max(window.innerHeight || document.documentElement.clientHeight || 160, 1);
+  const camera = new THREE.PerspectiveCamera(32, initW / initH, 0.1, 100);
+  camera.position.set(0, 0.08, 4.75);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(initW, initH);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.18;
+  document.body.appendChild(renderer.domElement);
+
+  function syncRendererSize() {
+    const w = Math.max(window.innerWidth || document.documentElement.clientWidth || 160, 1);
+    const h = Math.max(window.innerHeight || document.documentElement.clientHeight || 160, 1);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => syncRendererSize()).observe(document.body);
+  }
+  setTimeout(syncRendererSize, 80);
+  setTimeout(syncRendererSize, 260);
+
+  const hemi = new THREE.HemisphereLight(0xeef6ff, isDark ? 0x1e293b : 0x94a3b8, 1.9);
+  scene.add(hemi);
+
+  const keyLight = new THREE.DirectionalLight(0xffffff, 2.35);
+  keyLight.position.set(2.4, 4.0, 5.2);
+  scene.add(keyLight);
+
+  const faceFill = new THREE.DirectionalLight(0xf5f9ff, 1.05);
+  faceFill.position.set(0, 0.4, 5.0);
+  scene.add(faceFill);
+
+  const rimLight = new THREE.DirectionalLight(isDark ? 0xb8a1eb : 0x9a7be0, 1.45);
+  rimLight.position.set(-3.2, 2.2, -2.5);
+  scene.add(rimLight);
+
+  const warmFill = new THREE.PointLight(0xf97316, 0.95, 9);
+  warmFill.position.set(2.0, -0.4, 2.8);
+  scene.add(warmFill);
+
+  const rootGroup = new THREE.Group();
+  scene.add(rootGroup);
+
+  const ringColor = isDark ? 0xB8A1EB : 0x7C9BEA;
+  const outerRingColor = isDark ? 0x8CC7A5 : 0xC9B4F3;
+
+  const haloGeo = new THREE.TorusGeometry(0.88, 0.022, 16, 72);
+  const haloMat = new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: 0.62 });
+  const haloRing = new THREE.Mesh(haloGeo, haloMat);
+  haloRing.rotation.x = Math.PI * 0.47;
+  haloRing.position.y = -0.90;
+  scene.add(haloRing);
+
+  const outerHaloGeo = new THREE.TorusGeometry(1.10, 0.013, 16, 72);
+  const outerHaloMat = new THREE.MeshBasicMaterial({ color: outerRingColor, transparent: true, opacity: 0.30 });
+  const outerHaloRing = new THREE.Mesh(outerHaloGeo, outerHaloMat);
+  outerHaloRing.rotation.x = Math.PI * 0.47;
+  outerHaloRing.position.y = -0.91;
+  scene.add(outerHaloRing);
+
+  // Soft HealthOS orbital indicator ring + 3 floating telemetry motes around waist
+  const rippleGeo = new THREE.TorusGeometry(0.95, 0.014, 12, 64);
+  const rippleMat = new THREE.MeshBasicMaterial({ color: 0x2F9E6B, transparent: true, opacity: 0.0 });
+  const rippleRing = new THREE.Mesh(rippleGeo, rippleMat);
+  rippleRing.rotation.x = Math.PI * 0.47;
+  rippleRing.position.y = -0.88;
+  scene.add(rippleRing);
+
+  const orbitGroup = new THREE.Group();
+  orbitGroup.rotation.x = 0.28;
+  scene.add(orbitGroup);
+  const moteGeo = new THREE.SphereGeometry(0.036, 14, 14);
+  const moteMat = new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: 0.85 });
+  const orbitMotes = [];
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Mesh(moteGeo, moteMat);
+    orbitGroup.add(m);
+    orbitMotes.push(m);
+  }
+  const currStateColor = new THREE.Color(ringColor);
+  const currOuterColor = new THREE.Color(outerRingColor);
+  const tgtStateColor = new THREE.Color(ringColor);
+  const tgtOuterColor = new THREE.Color(outerRingColor);
+  let introProgress = 0.0;
+
+  let mixer = null;
+  let actions = {};
+  let activeLoopAction = null;
+  let activeLoopName = 'idle';
+  let waveAction = null;
+  let isWaving = false;
+
+  let headNode = null;
+  let mouthSmileNode = null;
+  let mouthSadNode = null;
+  let armLNode = null;
+  let armRNode = null;
+  let elbowLNode = null;
+  let elbowRNode = null;
+  let eyeGazeL = null;
+  let eyeGazeR = null;
+  let eyelidTopL = null;
+  let eyelidTopR = null;
+  let eyelidBottomL = null;
+  let eyelidBottomR = null;
+  let eyebrowL = null;
+  let eyebrowR = null;
+  let eyePupilL = null;
+  let eyePupilR = null;
+  let faceEmissiveMat = null;
+  let accentEmissiveMat = null;
+  let irisMat = null;
+  let sparkleMat = null;
+
+  let audioLevel = 0.0;
+  let sadBlend = voiceState === 'sad' ? 1.0 : 0.0;
+  let dragYaw = 0.0;
+  let dragPitch = 0.0;
+  let panX = 0.0;
+  let panY = 0.0;
+  let targetZoom = 4.75;
+  let autoRotate = false;
+  let dragMode = 'rotate';
+  let isDragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  let pointerLookX = 0.0;
+  let pointerLookY = 0.0;
+
+  let nextBlinkAt = 1.9;
+  let blinkElapsed = -1.0;
+  let doubleBlinkQueued = false;
+  let nextSaccadeAt = 0.7;
+  let saccadeTargetX = 0.0;
+  let saccadeTargetY = 0.0;
+  let saccadeCurrX = 0.0;
+  let saccadeCurrY = 0.0;
+  let thinkingOrbAngle = 0.0;
+
+  function resolveStateClipKey(state) {
+    if (state === 'listening') return 'listening';
+    if (state === 'thinking') return 'thinking';
+    if (state === 'researching') return 'researching';
+    if (state === 'speaking') return 'speaking';
+    if (state === 'happy') return 'happy';
+    if (state === 'sad') return 'sad';
+    return 'idle';
+  }
+
+  function transitionLoopClip(nextKey, fadeSec = 0.28, fromAction = null) {
+    if (!mixer) return;
+    const nextAction = actions[nextKey] || actions.idle;
+    if (!nextAction) return;
+    const prevAction = fromAction || activeLoopAction;
+    if (prevAction === nextAction && nextAction.isRunning() && !isWaving) return;
+
+    nextAction.enabled = true;
+    nextAction.reset();
+    nextAction.setEffectiveTimeScale(1);
+    nextAction.setEffectiveWeight(1);
+    nextAction.play();
+
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.crossFadeTo(nextAction, fadeSec, false);
+    }
+    activeLoopAction = nextAction;
+    activeLoopName = nextKey;
+  }
+
+  function triggerGreetingWave() {
+    if (!mixer || !waveAction || isWaving) return;
+    isWaving = true;
+    waveAction.enabled = true;
+    waveAction.reset();
+    waveAction.setLoop(THREE.LoopOnce, 1);
+    waveAction.clampWhenFinished = false;
+    waveAction.setEffectiveTimeScale(1.08);
+    waveAction.setEffectiveWeight(1);
+    waveAction.play();
+    if (activeLoopAction && activeLoopAction !== waveAction) {
+      activeLoopAction.crossFadeTo(waveAction, 0.18, false);
+    }
+  }
+
+  window.setVoiceState = function(nextState, level) {
+    const prev = voiceState;
+    voiceState = normalizeVoiceState(nextState);
+    if (typeof level === 'number' && !Number.isNaN(level)) {
+      audioLevel = Math.max(0, Math.min(1, level));
+    }
+    if (voiceState !== prev && mixer) {
+      const targetKey = resolveStateClipKey(voiceState);
+      if (isWaving && voiceState !== 'idle') {
+        isWaving = false;
+        transitionLoopClip(targetKey, 0.22, waveAction);
+      } else if (!isWaving) {
+        transitionLoopClip(targetKey, 0.26);
+      }
+    }
+  };
+
+  window.robotAction = function(cmd) {
+    const c = String(cmd || '').trim().toLowerCase();
+    if (c === 'wave' || c === 'greet' || c === 'tap') {
+      triggerGreetingWave();
+    } else if (c === 'happy' || c === 'sad' || c === 'researching' || c === 'thinking' || c === 'listening' || c === 'speaking' || c === 'idle') {
+      window.setVoiceState(c, audioLevel);
+    } else if (c === 'rotate') {
+      autoRotate = !autoRotate;
+    } else if (c === 'zoom') {
+      if (targetZoom > 4.2) targetZoom = 3.65;
+      else if (targetZoom < 4.0) targetZoom = 5.65;
+      else targetZoom = 4.75;
+    } else if (c === 'move') {
+      dragMode = dragMode === 'move' ? 'rotate' : 'move';
+      if (dragMode === 'move' && Math.abs(panX) < 0.02) {
+        panX = 0.14;
+      } else if (dragMode === 'rotate') {
+        panX = 0.0;
+        panY = 0.0;
+      }
+    } else if (c === 'reset') {
+      autoRotate = false;
+      dragMode = 'rotate';
+      dragYaw = 0.0;
+      dragPitch = 0.0;
+      panX = 0.0;
+      panY = 0.0;
+      targetZoom = 4.75;
+    }
+  };
+
+  window.addEventListener('message', (event) => {
+    const data = event && event.data;
+    if (!data) return;
+    if (data.type === 'voiceState') {
+      window.setVoiceState(data.state, data.level);
+    } else if (data.type === 'robotCmd') {
+      window.robotAction(data.cmd);
+    }
+  });
+
+  window.addEventListener('pointerdown', (e) => {
+    isDragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+  window.addEventListener('pointermove', (e) => {
+    const nx = (e.clientX / Math.max(window.innerWidth, 1)) * 2 - 1;
+    const ny = -((e.clientY / Math.max(window.innerHeight, 1)) * 2 - 1);
+    pointerLookX = THREE.MathUtils.clamp(nx, -1, 1);
+    pointerLookY = THREE.MathUtils.clamp(ny, -1, 1);
+    if (!isDragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    if (dragMode === 'move') {
+      panX = Math.max(-0.85, Math.min(0.85, panX + dx * 0.004));
+      panY = Math.max(-0.55, Math.min(0.55, panY - dy * 0.004));
+    } else {
+      dragYaw += dx * 0.011;
+      dragPitch = Math.max(-0.48, Math.min(0.48, dragPitch + dy * 0.007));
+    }
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+  window.addEventListener('pointerup', () => { isDragging = false; });
+  window.addEventListener('pointercancel', () => { isDragging = false; });
+  window.addEventListener('pointerleave', () => { pointerLookX = 0; pointerLookY = 0; });
+
+  const loader = new GLTFLoader();
+  loader.load(
+    './genkub-greeting-robot.glb',
+    (gltf) => {
+      const model = gltf.scene;
+      model.updateMatrixWorld(true);
+
+      model.traverse((obj) => {
+        const lower = (obj.name || '').toLowerCase();
+        if (lower === 'head') headNode = obj;
+        else if (lower === 'mouth_smile') mouthSmileNode = obj;
+        else if (lower === 'mouth_sad') mouthSadNode = obj;
+        else if (lower === 'arm_l') armLNode = obj;
+        else if (lower === 'arm_r') armRNode = obj;
+        else if (lower === 'elbow_l') elbowLNode = obj;
+        else if (lower === 'elbow_r') elbowRNode = obj;
+        else if (lower === 'eyegaze_l') eyeGazeL = obj;
+        else if (lower === 'eyegaze_r') eyeGazeR = obj;
+        else if (lower === 'eyelid_top_l') eyelidTopL = obj;
+        else if (lower === 'eyelid_top_r') eyelidTopR = obj;
+        else if (lower === 'eyelid_bottom_l') eyelidBottomL = obj;
+        else if (lower === 'eyelid_bottom_r') eyelidBottomR = obj;
+        else if (lower === 'eyebrow_l') eyebrowL = obj;
+        else if (lower === 'eyebrow_r') eyebrowR = obj;
+        else if (lower === 'eye_pupil_l') eyePupilL = obj;
+        else if (lower === 'eye_pupil_r') eyePupilR = obj;
+
+        if (obj.isMesh && obj.material) {
+          if (obj.material.name === 'Face Emissive') {
+            faceEmissiveMat = obj.material;
+          } else if (obj.material.name === 'Accent Emissive') {
+            accentEmissiveMat = obj.material;
+          } else if (obj.material.name === 'Eye Iris') {
+            irisMat = obj.material;
+            irisMat.emissive = new THREE.Color(0x1688ff);
+            irisMat.emissiveIntensity = 0.55;
+          } else if (obj.material.name === 'Eye Sparkle') {
+            sparkleMat = obj.material;
+            sparkleMat.emissive = new THREE.Color(0xffffff);
+            sparkleMat.emissiveIntensity = 1.05;
+          }
+        }
+      });
+
+      const pivot = new THREE.Group();
+      pivot.add(model);
+      const box = new THREE.Box3().setFromObject(pivot);
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const scale = 1.66 / maxDim;
+      pivot.scale.setScalar(scale);
+      pivot.position.sub(center.multiplyScalar(scale));
+      pivot.position.y += 0.02;
+      rootGroup.scale.setScalar(0.72);
+      introProgress = 0.0;
+      rootGroup.add(pivot);
+
+      mixer = new THREE.AnimationMixer(model);
+      (gltf.animations || []).forEach((clip) => {
+        const key = (clip.name || '').trim().toLowerCase();
+        if (key) {
+          actions[key] = mixer.clipAction(clip);
+        }
+      });
+      waveAction = actions.greetingwave || null;
+
+      mixer.addEventListener('finished', (ev) => {
+        if (ev && ev.action === waveAction) {
+          isWaving = false;
+          activeLoopAction = null;
+          transitionLoopClip(resolveStateClipKey(voiceState), 0.30, waveAction);
+        }
+      });
+
+      const initialKey = resolveStateClipKey(voiceState);
+      activeLoopAction = actions[initialKey] || actions.idle || null;
+      activeLoopName = initialKey;
+      if (activeLoopAction) {
+        activeLoopAction.enabled = true;
+        activeLoopAction.play();
+      }
+      if (voiceState === 'idle' && waveAction) {
+        triggerGreetingWave();
+      }
+
+      if (window.VoiceBridge && window.VoiceBridge.postMessage) {
+        window.VoiceBridge.postMessage('ready');
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'robotReady' }, '*');
+      }
+    },
+    undefined,
+    (err) => {
+      if (window.VoiceBridge && window.VoiceBridge.postMessage) {
+        window.VoiceBridge.postMessage('error:' + (err && err.message ? err.message : 'load_failed'));
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'robotError' }, '*');
+      }
+    }
+  );
+
+  const clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const t = clock.elapsedTime;
+
+    const isListening = voiceState === 'listening';
+    const isThinking = voiceState === 'thinking';
+    const isResearching = voiceState === 'researching';
+    const isSpeaking = voiceState === 'speaking';
+    const isHappy = voiceState === 'happy';
+    const isSad = voiceState === 'sad';
+
+    if (mixer) {
+      mixer.update(dt);
+    }
+
+    if (autoRotate && !isDragging) {
+      dragYaw += dt * 1.15;
+    } else if (!isDragging && dragMode === 'rotate') {
+      dragYaw *= 0.96;
+      dragPitch *= 0.96;
+    }
+
+    camera.position.z += (targetZoom - camera.position.z) * 0.12;
+
+    const bobAmp = isHappy
+      ? 0.085
+      : (isSpeaking ? 0.070 : (isResearching ? 0.045 : (isListening ? 0.050 : (isSad ? 0.018 : 0.032))));
+    const bobSpeed = isHappy ? 6.0 : (isSpeaking ? 5.2 : (isResearching ? 4.4 : (isListening ? 3.4 : (isSad ? 1.1 : 1.6))));
+    const sadDropY = isSad ? -0.055 : 0.0;
+    rootGroup.position.x += (panX - rootGroup.position.x) * 0.14;
+    rootGroup.position.y = panY + sadDropY + Math.sin(t * bobSpeed) * bobAmp;
+
+    const targetYaw = isResearching
+      ? Math.sin(t * 3.1) * 0.22
+      : (isThinking
+          ? Math.sin(t * 1.5) * 0.24
+          : (isListening
+              ? Math.sin(t * 2.0) * 0.09 + pointerLookX * 0.10
+              : (isSad
+                  ? Math.sin(t * 1.1) * 0.08
+                  : (autoRotate ? 0 : Math.sin(t * 0.85) * 0.08 + pointerLookX * 0.14))));
+    const targetPitch = isListening ? 0.06 : (isResearching ? 0.07 : (isThinking ? -0.05 : (isSad ? 0.14 : pointerLookY * -0.06)));
+    rootGroup.rotation.y = dragYaw + targetYaw;
+    rootGroup.rotation.x += ((dragPitch + targetPitch) - rootGroup.rotation.x) * 0.12;
+
+    // Settle elbows & passive arm when clip does not track them
+    const trackElbowL = isResearching;
+    const trackElbowR = isWaving || isListening || isThinking || isResearching;
+    if (!trackElbowR && elbowRNode) {
+      elbowRNode.rotation.x *= 0.85;
+      elbowRNode.rotation.y *= 0.85;
+      elbowRNode.rotation.z *= 0.85;
+    }
+    if (!trackElbowL && elbowLNode) {
+      elbowLNode.rotation.x *= 0.85;
+      elbowLNode.rotation.y *= 0.85;
+      elbowLNode.rotation.z *= 0.85;
+    }
+    if (!isWaving && isListening && armLNode) {
+      armLNode.rotation.z += (0.12 - armLNode.rotation.z) * 0.14;
+      armLNode.rotation.x += (-0.08 - armLNode.rotation.x) * 0.14;
+    } else if (!isWaving && isThinking && armLNode) {
+      armLNode.rotation.z += (0.14 - armLNode.rotation.z) * 0.14;
+      armLNode.rotation.x += (0.04 - armLNode.rotation.x) * 0.14;
+    }
+
+    // Natural blinking & double-blinking across all moods
+    if (t >= nextBlinkAt && blinkElapsed < 0.0) {
+      blinkElapsed = 0.0;
+      doubleBlinkQueued = !isThinking && !isSad && Math.random() < 0.24;
+      nextBlinkAt = t + (isResearching ? 2.4 : (isSad ? 3.8 : 2.9)) + Math.random() * 1.6;
+    }
+    let blinkAmt = 0.0;
+    if (blinkElapsed >= 0.0) {
+      blinkElapsed += dt;
+      const dur = isSad ? 0.24 : 0.16;
+      if (blinkElapsed < dur) {
+        blinkAmt = Math.sin((blinkElapsed / dur) * Math.PI);
+      } else if (doubleBlinkQueued && blinkElapsed < dur * 2.2) {
+        if (blinkElapsed >= dur * 1.2) {
+          blinkAmt = Math.sin(((blinkElapsed - dur * 1.2) / dur) * Math.PI);
+        }
+      } else {
+        blinkElapsed = -1.0;
+        doubleBlinkQueued = false;
+      }
+    }
+
+    const baseTopScale = isSad
+      ? 0.44
+      : (isListening || isHappy ? 0.04 : (isResearching ? 0.12 : (isThinking ? 0.18 : 0.05)));
+    const clipControlsTopLid = !isWaving && (activeLoopName === 'idle' || activeLoopName === 'sad');
+    if (eyelidTopL && eyelidTopR) {
+      const procTop = THREE.MathUtils.lerp(baseTopScale, 1.06, blinkAmt);
+      if (clipControlsTopLid) {
+        eyelidTopL.scale.y = Math.max(eyelidTopL.scale.y, procTop);
+        eyelidTopR.scale.y = Math.max(eyelidTopR.scale.y, procTop);
+      } else {
+        eyelidTopL.scale.y += (procTop - eyelidTopL.scale.y) * 0.45;
+        eyelidTopR.scale.y += (procTop - eyelidTopR.scale.y) * 0.45;
+      }
+      eyelidTopL.visible = eyelidTopL.scale.y > 0.15;
+      eyelidTopR.visible = eyelidTopR.scale.y > 0.15;
+    }
+
+    const clipControlsBotLid = isWaving || activeLoopName === 'happy';
+    if (eyelidBottomL && eyelidBottomR) {
+      if (!clipControlsBotLid) {
+        const smileSquint = isSpeaking
+          ? (0.12 + audioLevel * 0.10)
+          : (isResearching ? 0.16 : 0.04);
+        const blinkBot = blinkAmt > 0.55 ? THREE.MathUtils.lerp(smileSquint, 0.88, (blinkAmt - 0.55) / 0.45) : smileSquint;
+        eyelidBottomL.scale.y += (blinkBot - eyelidBottomL.scale.y) * 0.35;
+        eyelidBottomR.scale.y += (blinkBot - eyelidBottomR.scale.y) * 0.35;
+      }
+      eyelidBottomL.visible = eyelidBottomL.scale.y > 0.14;
+      eyelidBottomR.visible = eyelidBottomR.scale.y > 0.14;
+    }
+
+    // Settle eyebrow position & rotation cleanly when clip doesn't drive them
+    const clipDrivesBrowRot = !isWaving && (activeLoopName === 'thinking' || activeLoopName === 'researching' || activeLoopName === 'sad');
+    const clipDrivesBrowPos = !isWaving && (activeLoopName === 'listening' || activeLoopName === 'researching' || activeLoopName === 'sad');
+    if (eyebrowL && eyebrowR) {
+      if (!clipDrivesBrowPos) {
+        const targetBrowY = isHappy ? 0.091 : (isSpeaking ? 0.084 + Math.sin(t * 4.2) * 0.004 : 0.080);
+        eyebrowL.position.y += (targetBrowY - eyebrowL.position.y) * 0.22;
+        eyebrowR.position.y += (targetBrowY - eyebrowR.position.y) * 0.22;
+      }
+      if (!clipDrivesBrowRot) {
+        const targetLRot = isHappy ? 0.06 : 0.0;
+        const targetRRot = isHappy ? -0.06 : 0.0;
+        eyebrowL.rotation.z += (targetLRot - eyebrowL.rotation.z) * 0.22;
+        eyebrowR.rotation.z += (targetRRot - eyebrowR.rotation.z) * 0.22;
+      }
+    }
+
+    // Natural eye gaze saccades + gentle pointer look
+    if (t >= nextSaccadeAt) {
+      if (isResearching) {
+        saccadeTargetX = (Math.random() - 0.5) * 0.026;
+        saccadeTargetY = -0.004 + (Math.random() - 0.5) * 0.005;
+        nextSaccadeAt = t + 0.35 + Math.random() * 0.45;
+      } else if (isThinking) {
+        saccadeTargetX = (Math.random() > 0.35 ? 0.009 : -0.008) + (Math.random() - 0.5) * 0.005;
+        saccadeTargetY = 0.010 + Math.random() * 0.004;
+        nextSaccadeAt = t + 0.85 + Math.random() * 0.85;
+      } else if (isSad) {
+        saccadeTargetX = (Math.random() - 0.5) * 0.008;
+        saccadeTargetY = -0.011 + Math.random() * 0.003;
+        nextSaccadeAt = t + 1.5 + Math.random() * 1.4;
+      } else if (isSpeaking || isHappy) {
+        saccadeTargetX = (Math.random() - 0.5) * 0.010;
+        saccadeTargetY = 0.002 + (Math.random() - 0.5) * 0.006;
+        nextSaccadeAt = t + 0.7 + Math.random() * 1.0;
+      } else if (isListening) {
+        saccadeTargetX = (Math.random() - 0.5) * 0.005;
+        saccadeTargetY = 0.003 + (Math.random() - 0.5) * 0.003;
+        nextSaccadeAt = t + 1.1 + Math.random() * 1.0;
+      } else {
+        saccadeTargetX = (Math.random() - 0.5) * 0.014;
+        saccadeTargetY = (Math.random() - 0.5) * 0.008;
+        nextSaccadeAt = t + 1.3 + Math.random() * 1.4;
+      }
+    }
+    const saccadeSpeed = isResearching ? 18.0 : 11.0;
+    saccadeCurrX += (saccadeTargetX - saccadeCurrX) * Math.min(1, dt * saccadeSpeed);
+    saccadeCurrY += (saccadeTargetY - saccadeCurrY) * Math.min(1, dt * saccadeSpeed);
+
+    const gazeClipActive = !isWaving && (activeLoopName === 'idle' || activeLoopName === 'listening' || activeLoopName === 'thinking' || activeLoopName === 'researching' || activeLoopName === 'sad');
+    const lookBiasX = isSad ? pointerLookX * 0.002 : pointerLookX * 0.006;
+    const lookBiasY = isSad ? pointerLookY * 0.002 : pointerLookY * 0.005;
+    if (eyeGazeL && eyeGazeR) {
+      if (gazeClipActive) {
+        eyeGazeL.position.x = THREE.MathUtils.clamp(eyeGazeL.position.x + lookBiasX, -0.015, 0.015);
+        eyeGazeL.position.y = THREE.MathUtils.clamp(eyeGazeL.position.y + lookBiasY, -0.015, 0.015);
+        eyeGazeR.position.x = THREE.MathUtils.clamp(eyeGazeR.position.x + lookBiasX, -0.015, 0.015);
+        eyeGazeR.position.y = THREE.MathUtils.clamp(eyeGazeR.position.y + lookBiasY, -0.015, 0.015);
+      } else {
+        const gx = THREE.MathUtils.clamp(saccadeCurrX + lookBiasX, -0.015, 0.015);
+        const gy = THREE.MathUtils.clamp(saccadeCurrY + lookBiasY, -0.015, 0.015);
+        eyeGazeL.position.x = gx;
+        eyeGazeL.position.y = gy;
+        eyeGazeR.position.x = gx;
+        eyeGazeR.position.y = gy;
+      }
+    }
+
+    if (eyePupilL && eyePupilR) {
+      const pupilScale = isListening ? (1.08 + audioLevel * 0.12) : (isHappy || isWaving ? 1.14 : (isSad ? 0.94 : 1.0));
+      eyePupilL.scale.setScalar(pupilScale);
+      eyePupilR.scale.setScalar(pupilScale);
+    }
+
+    // Smoothly blend Mouth_Smile <-> Mouth_Sad so happy & sad emotions never get stuck!
+    sadBlend += ((isSad ? 1.0 : 0.0) - sadBlend) * Math.min(1, dt * 11.0);
+    if (mouthSmileNode) {
+      const smileAlpha = Math.max(0.0, 1.0 - sadBlend);
+      mouthSmileNode.visible = smileAlpha > 0.03;
+      if (mouthSmileNode.visible) {
+        if (isSpeaking) {
+          const speechY = 1.0 + audioLevel * 0.65 + Math.abs(Math.sin(t * 14.0)) * 0.35;
+          mouthSmileNode.scale.set(
+            mouthSmileNode.scale.x * 0.6 + (1.05 + audioLevel * 0.1) * 0.4,
+            THREE.MathUtils.clamp(mouthSmileNode.scale.y * 0.55 + speechY * 0.45, 0.85, 2.25) * smileAlpha,
+            1.0
+          );
+        } else if (isHappy || isWaving) {
+          mouthSmileNode.scale.set(1.16 * smileAlpha, 1.32 * smileAlpha, 1.0);
+        } else if (isListening) {
+          mouthSmileNode.scale.set(1.04 * smileAlpha, (1.02 + audioLevel * 0.34) * smileAlpha, 1.0);
+        } else if (isResearching) {
+          mouthSmileNode.scale.set(0.88 * smileAlpha, 0.82 * smileAlpha, 1.0);
+        } else if (isThinking) {
+          mouthSmileNode.scale.set(0.92 * smileAlpha, 0.86 * smileAlpha, 1.0);
+        } else {
+          mouthSmileNode.scale.set(1.05 * smileAlpha, 1.05 * smileAlpha, 1.0);
+        }
+      }
+    }
+    if (mouthSadNode) {
+      mouthSadNode.visible = sadBlend > 0.03;
+      if (mouthSadNode.visible) {
+        const sadPulse = audioLevel > 0.06 ? (1.06 + audioLevel * 0.28) : 1.08;
+        mouthSadNode.scale.set(1.08 * sadBlend, sadPulse * sadBlend, 1.0);
+      }
+    }
+
+    // Dynamic HealthOS accent glow colors per mood/activity with silky lerp
+    let stateHex = 0x7C9BEA; // HealthOS Blue glow default
+    let stateOuterHex = 0xC9B4F3; // HealthOS Lav 300
+    let stateIntensity = 1.25 + Math.sin(t * 2.0) * 0.15;
+    if (isListening) {
+      stateHex = 0x2F9E6B; // HealthOS Green 500
+      stateOuterHex = 0x8CC7A5;
+      stateIntensity = 1.80 + audioLevel * 1.6 + Math.sin(t * 5.5) * 0.25;
+    } else if (isSpeaking) {
+      stateHex = 0x3F63C8; // HealthOS Blue 600
+      stateOuterHex = 0x7C9BEA;
+      stateIntensity = 1.90 + Math.abs(Math.sin(t * 10.5)) * 1.1 + audioLevel * 0.8;
+    } else if (isHappy) {
+      stateHex = 0x2F9E6B; // HealthOS Green 500
+      stateOuterHex = 0x8CC7A5;
+      stateIntensity = 2.15 + Math.sin(t * 6.0) * 0.4;
+    } else if (isResearching) {
+      const mix = 0.5 + 0.5 * Math.sin(t * 7.5);
+      stateHex = mix > 0.5 ? 0x3F63C8 : 0xB79CF2; // HealthOS Blue 600 <-> Lav 400 scan
+      stateOuterHex = 0xA9BDF5;
+      stateIntensity = 1.95 + Math.sin(t * 8.0) * 0.5;
+    } else if (isThinking) {
+      const mix = 0.5 + 0.5 * Math.sin(t * 4.8);
+      stateHex = mix > 0.5 ? 0xB79CF2 : 0xF28A2E; // HealthOS Lav 400 <-> Orange 500
+      stateOuterHex = 0xC9B4F3;
+      stateIntensity = 1.65 + Math.sin(t * 6.5) * 0.55;
+    } else if (isSad) {
+      stateHex = 0xF28A2E; // HealthOS Orange 500 warm empathy
+      stateOuterHex = 0xF4DDB8;
+      stateIntensity = 1.35 + Math.sin(t * 2.2) * 0.2;
+    }
+
+    // Smooth elastic entrance pop on load
+    if (introProgress < 1.0) {
+      introProgress = Math.min(1.0, introProgress + dt * 2.6);
+      const easeOut = 1.0 - Math.pow(1.0 - introProgress, 3);
+      const pop = THREE.MathUtils.lerp(0.72, 1.0, easeOut) + Math.sin(easeOut * Math.PI) * 0.05;
+      rootGroup.scale.setScalar(pop);
+    }
+
+    tgtStateColor.setHex(stateHex);
+    tgtOuterColor.setHex(stateOuterHex);
+    const colorLerp = Math.min(1.0, dt * 8.0);
+    currStateColor.lerp(tgtStateColor, colorLerp);
+    currOuterColor.lerp(tgtOuterColor, colorLerp);
+
+    haloMat.color.copy(currStateColor);
+    outerHaloMat.color.copy(currOuterColor);
+    moteMat.color.copy(currStateColor);
+    rippleMat.color.copy(currStateColor);
+    if (faceEmissiveMat) {
+      faceEmissiveMat.emissive.copy(currStateColor);
+      faceEmissiveMat.emissiveIntensity = stateIntensity;
+    }
+    if (accentEmissiveMat) {
+      accentEmissiveMat.emissive.copy(currStateColor);
+      accentEmissiveMat.emissiveIntensity = stateIntensity * 0.95;
+    }
+    if (irisMat) {
+      irisMat.emissive.setHex(isSad ? 0x3b82f6 : (isHappy ? 0x0ea5e9 : 0x1688ff));
+      irisMat.emissiveIntensity = isSad ? 0.35 : (isHappy ? 0.78 : 0.58);
+    }
+    if (sparkleMat) {
+      sparkleMat.emissiveIntensity = isSad ? 0.7 : (isHappy || isListening ? 1.3 : 1.05);
+    }
+
+    const ringScale = isResearching
+      ? (1.0 + 0.11 * Math.sin(t * 6.5))
+      : (isThinking
+          ? (1.0 + 0.08 * Math.sin(t * 4.0))
+          : (1.0 + (isListening || isSpeaking || isHappy ? (0.08 + audioLevel * 0.20) * Math.sin(t * 5.2) : 0.025 * Math.sin(t * 1.6))));
+    thinkingOrbAngle += dt * (isResearching ? 4.4 : (isThinking ? 2.6 : (isListening ? 1.5 : (isSad ? 0.18 : 0.38))));
+    haloRing.position.x = rootGroup.position.x;
+    outerHaloRing.position.x = rootGroup.position.x;
+    haloRing.rotation.z = thinkingOrbAngle;
+    outerHaloRing.rotation.z = -thinkingOrbAngle * 0.85;
+    haloRing.scale.setScalar(ringScale);
+    outerHaloRing.scale.setScalar(1.0 + (ringScale - 1.0) * 1.45);
+
+    // HealthOS orbital telemetry motes + rising wave ripple during Listening/Researching/Happy
+    orbitGroup.position.x = rootGroup.position.x;
+    orbitGroup.position.y = rootGroup.position.y + (isSad ? -0.15 : -0.10);
+    const orbitSpeed = isResearching ? 3.8 : (isThinking ? 2.1 : (isHappy ? 3.0 : (isListening ? 1.6 : (isSad ? 0.35 : 0.65))));
+    const orbitRadius = isResearching ? 1.14 : (isHappy ? 1.08 : (isSad ? 0.82 : 0.96));
+    moteMat.opacity = isSad ? 0.35 : (isThinking || isResearching || isHappy || isListening ? 0.88 : 0.52);
+    for (let i = 0; i < orbitMotes.length; i++) {
+      const ang = t * orbitSpeed + (i * Math.PI * 2) / 3;
+      const mote = orbitMotes[i];
+      mote.position.set(
+        Math.cos(ang) * orbitRadius,
+        Math.sin(ang * 2.0 + i) * (isHappy ? 0.16 : 0.07),
+        Math.sin(ang) * orbitRadius * 0.55
+      );
+      const ms = isHappy ? (1.25 + 0.3 * Math.sin(t * 9 + i)) : (isResearching ? 1.12 : (isSad ? 0.72 : 0.95));
+      mote.scale.setScalar(ms);
+    }
+
+    if (isListening || isSpeaking || isHappy || isResearching) {
+      const cyc = (t * (isResearching ? 1.35 : 0.95)) % 1.0;
+      rippleRing.position.x = rootGroup.position.x;
+      rippleRing.position.y = -0.88 + cyc * 1.18;
+      rippleRing.scale.setScalar(0.88 + cyc * 0.48);
+      rippleMat.opacity = (1.0 - cyc) * (isListening ? (0.36 + audioLevel * 0.28) : 0.32);
+    } else {
+      rippleMat.opacity *= 0.85;
+    }
+
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  window.addEventListener('resize', syncRendererSize);
+</script>
+</body>
+</html>

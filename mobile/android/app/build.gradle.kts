@@ -13,6 +13,13 @@ android {
     }
     ndkVersion = flutter.ndkVersion
 
+    // Smaller direct-download APKs. Android extracts the libraries at install time.
+    if (providers.gradleProperty("compressApkLibs").orNull.toBoolean()) {
+        packaging {
+            jniLibs.useLegacyPackaging = true
+        }
+    }
+
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17

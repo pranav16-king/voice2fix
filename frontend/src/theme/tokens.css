@@ -150,35 +150,25 @@ html[data-lang='hi'] * {
   border-top: 1px solid rgb(var(--border));
 }
 
-/* Dark theme tile treatment for OpenStreetMap tiles without blue hues */
-.v2f-map-dark .leaflet-tile-pane {
-  filter: grayscale(100%) invert(94%) contrast(92%);
-}
-
 /* Accessible focus ring strictly in --accent */
 *:focus-visible {
   outline: 2px solid rgb(var(--accent));
   outline-offset: 2px;
 }
 
-@keyframes v2f-shimmer {
-  0% {
-    background-position: -200% 0;
-  }
+@keyframes v2f-skeleton-pulse {
+  0%,
   100% {
-    background-position: 200% 0;
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.9;
   }
 }
 
 .v2f-skeleton {
-  background: linear-gradient(
-    90deg,
-    rgb(var(--raised)) 25%,
-    rgb(var(--border)) 50%,
-    rgb(var(--raised)) 75%
-  );
-  background-size: 200% 100%;
-  animation: v2f-shimmer 1.2s linear infinite;
+  background: rgb(var(--raised));
+  animation: v2f-skeleton-pulse 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -58,7 +58,7 @@ export const ActionsOutboxPage: React.FC = () => {
     'workorder.created,ticket.resolved,alert.escalated,ticket.reopened',
   );
 
-  const trTitle = useTr('Actions & Outbox');
+  const trTitle = useTr('Workflows & actions');
   const trSub = useTr('Tool Gateway ledger, HIGH-risk human approvals, HMAC outbox, and channel console');
   const trTabTools = useTr('Tool Calls Ledger');
   const trTabApprovals = useTr('Approval Requests');
@@ -225,6 +225,13 @@ export const ActionsOutboxPage: React.FC = () => {
           onRetry={() => void queryClient.invalidateQueries({ queryKey: ['cmd'] })}
         />
       ) : null}
+
+      <nav aria-label="Grievance workflow" className="workspace-flow">
+        {[['Intake','Grievance queue','/cmd/queue'],['Policy check','Safety rules','/cmd/policy'],
+          ['Duplicate check','Incident groups','/cmd/duplicates'],['Decision','Case review','/cmd/cases'],
+          ['Execution','Audit trail','/cmd/audit']].map(([title,description,path],index)=>
+          <Link key={path} to={path}><b>0{index+1}</b><span><Tr text={title}/><small><Tr text={description}/></small></span></Link>)}
+      </nav>
 
       {/* Tab Navigation */}
       <div className="flex flex-wrap items-center gap-2" role="tablist">

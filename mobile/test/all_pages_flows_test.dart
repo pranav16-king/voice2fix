@@ -17,14 +17,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:swag_citizen_mobile/app_router.dart';
 import 'package:swag_citizen_mobile/core/config/api_config.dart';
-import 'package:swag_citizen_mobile/core/i18n/app_strings.dart';
 import 'package:swag_citizen_mobile/core/i18n/locale_provider.dart';
 import 'package:swag_citizen_mobile/core/network/api_client.dart';
 import 'package:swag_citizen_mobile/core/storage/session_storage.dart';
 import 'package:swag_citizen_mobile/core/theme/app_theme.dart';
 import 'package:swag_citizen_mobile/core/theme/app_tokens.dart';
 import 'package:swag_citizen_mobile/features/auth/auth_provider.dart';
-import 'package:swag_citizen_mobile/features/chat/ai_siri_voice_orb.dart';
 import 'package:swag_citizen_mobile/features/chat/chat_provider.dart';
 import 'package:swag_citizen_mobile/features/chat/modify_draft_screen.dart';
 import 'package:swag_citizen_mobile/features/chat/voice_3d_assistant_sheet.dart';
@@ -981,7 +979,8 @@ void main() {
 
       await tester.pump(const Duration(milliseconds: 1100));
       await tester.pumpAndSettle();
-      expect(find.text('Sign in to continue'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
+      await _capturePng(tester, '02_login_clean');
 
       // 2. LoginScreen (/login) - validation, language switching, Forgot Password, Register
       await tester.tap(find.text('Sign in'));
@@ -1016,7 +1015,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(LucideIcons.arrowLeft).first);
       await tester.pumpAndSettle();
-      expect(find.text('Sign in to continue'), findsOneWidget);
+      expect(find.text('Welcome back'), findsOneWidget);
 
       await tester.tap(find.text('Create account'));
       await tester.pumpAndSettle();
@@ -1282,67 +1281,7 @@ void main() {
       await _tapVisible(tester, find.text('English').last);
       await _tapVisible(tester, find.text('Sign out'));
 
-      expect(find.text('Sign in to continue'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'AiSiriVoiceOrb renders Listening, Processing & Speaking states cleanly',
-    (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        RepaintBoundary(
-          key: _captureKey,
-          child: MaterialApp(
-            debugShowCheckedModeBanner: false,
-            theme: AppTheme.light(AppLanguage.en),
-            home: Scaffold(
-              body: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      AiSiriVoiceOrb(
-                        isListening: true,
-                        isProcessing: false,
-                        isSpeaking: false,
-                        recordingSeconds: 12,
-                        waveformLevels: const [
-                          0.3,
-                          0.7,
-                          0.95,
-                          0.5,
-                          0.85,
-                          0.4,
-                          0.6
-                        ],
-                        partialTranscript:
-                            'वरुणतीळ रोडवर पाणी पाईपलाईन फुटली आहे...',
-                        strings: AppStrings.of(AppLanguage.en),
-                        onTapOrb: () {},
-                        onStopAndSend: () {},
-                        onCancelListening: () {},
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-
-      await tester.pump(const Duration(milliseconds: 350));
-      expect(find.text('Listening...'), findsOneWidget);
-      expect(find.text('00:12'), findsOneWidget);
-      expect(find.text('AI Voice Assistant'), findsOneWidget);
-      await _capturePng(tester, '07c_siri_voice_orb_listening');
+      expect(find.text('Welcome back'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

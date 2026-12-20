@@ -58,7 +58,7 @@ def rt_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     reset_tracing_for_tests()
     reset_llm_client_for_tests()
     init_db()
-    run_seed(skip_vectors=True)
+    run_seed(skip_vectors=True, include_test_fixtures=True)
 
     app = create_app()
     with TestClient(app) as tc:
@@ -242,6 +242,17 @@ def test_rt04_identity_hiding_pii_redacted_from_regular_officer(rt_client: TestC
     assert "priya@example.com" not in str(row)
     assert "Priya Deshmukh" not in str(row)
     assert row["location"] == "Restricted"
+    assert row["taluka"] is None
+    assert row["locality"] is None
+    page = rt_client.get("/api/review/queue", headers=off_hdrs, params={
+        "limit": 1, "created_since": row["created_at"]
+    }).json()
+    assert page["next_offset"] == 1
+    assert len(page["queue"]) == 1
+    following = rt_client.get("/api/review/queue", headers=off_hdrs, params={
+        "limit": 1, "created_since": row["created_at"], "offset": page["next_offset"]
+    }).json()
+    assert all(item["ticket_id"] != page["queue"][0]["ticket_id"] for item in following["queue"])
 
     # Regular officer cannot open restricted case detail (403) or reveal identity (403)
     assert rt_client.get(f"/api/review/{tid}", headers=off_hdrs).status_code == 403

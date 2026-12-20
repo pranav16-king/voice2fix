@@ -1,0 +1,736 @@
+{
+  "rules": {
+    "C001": {
+      "description": "Potholes / damaged roads",
+      "includes": [
+        "Road surface is broken"
+      ],
+      "aliases": [
+        "खड्डे",
+        "सड़क में गड्ढे"
+      ],
+      "examples": [
+        "Road surface is broken"
+      ],
+      "excludes": [
+        "Footpath / sidewalk damage"
+      ],
+      "hard_negatives": [
+        "Pedestrian paving has cracked"
+      ],
+      "confusable": [
+        "C002"
+      ],
+      "question": "Which best describes the issue, Potholes / damaged roads or Footpath / sidewalk damage?"
+    },
+    "C002": {
+      "description": "Footpath / sidewalk damage",
+      "includes": [
+        "Pedestrian paving has cracked"
+      ],
+      "aliases": [
+        "पदपथ",
+        "फुटपाथ टूटा"
+      ],
+      "examples": [
+        "Pedestrian paving has cracked"
+      ],
+      "excludes": [
+        "Potholes / damaged roads"
+      ],
+      "hard_negatives": [
+        "Road surface is broken"
+      ],
+      "confusable": [
+        "C001"
+      ],
+      "question": "Which best describes the issue, Footpath / sidewalk damage or Potholes / damaged roads?"
+    },
+    "C003": {
+      "description": "Pipeline leakage",
+      "includes": [
+        "Water is escaping from a supply pipe"
+      ],
+      "aliases": [
+        "जलवाहिनी गळती",
+        "पाइप से रिसाव"
+      ],
+      "examples": [
+        "Water is escaping from a supply pipe"
+      ],
+      "excludes": [
+        "Blocked drainage",
+        "Localised flooding / storm damage"
+      ],
+      "hard_negatives": [
+        "The drain is clogged and overflowing",
+        "Storm runoff has flooded the neighbourhood"
+      ],
+      "confusable": [
+        "C008",
+        "C027"
+      ],
+      "question": "Which best describes the issue, Pipeline leakage or Blocked drainage or Localised flooding / storm damage?"
+    },
+    "C004": {
+      "description": "Irregular water supply",
+      "includes": [
+        "Tap supply stops unexpectedly"
+      ],
+      "aliases": [
+        "पाणी येत नाही",
+        "पानी नहीं आता"
+      ],
+      "examples": [
+        "Tap supply stops unexpectedly"
+      ],
+      "excludes": [
+        "Pipeline leakage",
+        "Water quality concern"
+      ],
+      "hard_negatives": [
+        "Water is escaping from a supply pipe",
+        "Drinking water smells bad"
+      ],
+      "confusable": [
+        "C003",
+        "C005"
+      ],
+      "question": "Which best describes the issue, Irregular water supply or Pipeline leakage or Water quality concern?"
+    },
+    "C005": {
+      "description": "Water quality concern",
+      "includes": [
+        "Drinking water smells bad"
+      ],
+      "aliases": [
+        "दूषित पाणी",
+        "गंदा पानी"
+      ],
+      "examples": [
+        "Drinking water smells bad"
+      ],
+      "excludes": [
+        "Irregular water supply",
+        "Blocked drainage"
+      ],
+      "hard_negatives": [
+        "Tap supply stops unexpectedly",
+        "The drain is clogged and overflowing"
+      ],
+      "confusable": [
+        "C004",
+        "C008"
+      ],
+      "question": "Which best describes the issue, Water quality concern or Irregular water supply or Blocked drainage?"
+    },
+    "C006": {
+      "description": "Missed waste collection",
+      "includes": [
+        "Scheduled garbage pickup was skipped"
+      ],
+      "aliases": [
+        "कचरा उचलला नाही",
+        "कूड़ा नहीं उठाया"
+      ],
+      "examples": [
+        "Scheduled garbage pickup was skipped"
+      ],
+      "excludes": [
+        "Open dumping / litter"
+      ],
+      "hard_negatives": [
+        "Waste is being dumped in the open"
+      ],
+      "confusable": [
+        "C007"
+      ],
+      "question": "Which best describes the issue, Missed waste collection or Open dumping / litter?"
+    },
+    "C007": {
+      "description": "Open dumping / litter",
+      "includes": [
+        "Waste is being dumped in the open"
+      ],
+      "aliases": [
+        "उघड्यावर कचरा",
+        "खुले में कूड़ा"
+      ],
+      "examples": [
+        "Waste is being dumped in the open"
+      ],
+      "excludes": [
+        "Missed waste collection",
+        "Unsafe public sanitation condition"
+      ],
+      "hard_negatives": [
+        "Scheduled garbage pickup was skipped",
+        "Public toilets are unhygienic"
+      ],
+      "confusable": [
+        "C006",
+        "C012"
+      ],
+      "question": "Which best describes the issue, Open dumping / litter or Missed waste collection or Unsafe public sanitation condition?"
+    },
+    "C008": {
+      "description": "Blocked drainage",
+      "includes": [
+        "The drain is clogged and overflowing"
+      ],
+      "aliases": [
+        "नाला तुंबला",
+        "नाली बंद"
+      ],
+      "examples": [
+        "The drain is clogged and overflowing"
+      ],
+      "excludes": [
+        "Pipeline leakage",
+        "Localised flooding / storm damage"
+      ],
+      "hard_negatives": [
+        "Water is escaping from a supply pipe",
+        "Storm runoff has flooded the neighbourhood"
+      ],
+      "confusable": [
+        "C003",
+        "C027"
+      ],
+      "question": "Which best describes the issue, Blocked drainage or Pipeline leakage or Localised flooding / storm damage?"
+    },
+    "C009": {
+      "description": "Streetlight not working",
+      "includes": [
+        "A street lamp is dark"
+      ],
+      "aliases": [
+        "पथदिवा बंद",
+        "स्ट्रीट लाइट बंद"
+      ],
+      "examples": [
+        "A street lamp is dark"
+      ],
+      "excludes": [
+        "Exposed wire / electrical hazard"
+      ],
+      "hard_negatives": [
+        "An exposed electrical cable is dangerous"
+      ],
+      "confusable": [
+        "C010"
+      ],
+      "question": "Which best describes the issue, Streetlight not working or Exposed wire / electrical hazard?"
+    },
+    "C010": {
+      "description": "Exposed wire / electrical hazard",
+      "includes": [
+        "An exposed electrical cable is dangerous"
+      ],
+      "aliases": [
+        "उघडी तार",
+        "खुला बिजली तार"
+      ],
+      "examples": [
+        "An exposed electrical cable is dangerous"
+      ],
+      "excludes": [
+        "Streetlight not working",
+        "Threat / immediate public safety concern"
+      ],
+      "hard_negatives": [
+        "A street lamp is dark",
+        "People face an immediate safety threat"
+      ],
+      "confusable": [
+        "C009",
+        "C026"
+      ],
+      "question": "Which best describes the issue, Exposed wire / electrical hazard or Streetlight not working or Threat / immediate public safety concern?"
+    },
+    "C011": {
+      "description": "Public health centre facility issue",
+      "includes": [
+        "The public clinic has broken facilities"
+      ],
+      "aliases": [
+        "आरोग्य केंद्र",
+        "स्वास्थ्य केंद्र"
+      ],
+      "examples": [
+        "The public clinic has broken facilities"
+      ],
+      "excludes": [
+        "Confidential medical-service access concern"
+      ],
+      "hard_negatives": [
+        "There is a confidential barrier to accessing medical care"
+      ],
+      "confusable": [
+        "C030"
+      ],
+      "question": "Which best describes the issue, Public health centre facility issue or Confidential medical-service access concern?"
+    },
+    "C012": {
+      "description": "Unsafe public sanitation condition",
+      "includes": [
+        "Public toilets are unhygienic"
+      ],
+      "aliases": [
+        "अस्वच्छ सार्वजनिक शौचालय",
+        "गंदा सार्वजनिक शौचालय"
+      ],
+      "examples": [
+        "Public toilets are unhygienic"
+      ],
+      "excludes": [
+        "Open dumping / litter",
+        "Public health centre facility issue"
+      ],
+      "hard_negatives": [
+        "Waste is being dumped in the open",
+        "The public clinic has broken facilities"
+      ],
+      "confusable": [
+        "C007",
+        "C011"
+      ],
+      "question": "Which best describes the issue, Unsafe public sanitation condition or Open dumping / litter or Public health centre facility issue?"
+    },
+    "C013": {
+      "description": "Delayed certificate / record service",
+      "includes": [
+        "A requested official certificate is overdue"
+      ],
+      "aliases": [
+        "दाखला प्रलंबित",
+        "प्रमाणपत्र लंबित"
+      ],
+      "examples": [
+        "A requested official certificate is overdue"
+      ],
+      "excludes": [
+        "Land record correction request",
+        "Welfare scheme application delay"
+      ],
+      "hard_negatives": [
+        "A land register entry needs correction",
+        "A welfare benefit application has stalled"
+      ],
+      "confusable": [
+        "C014",
+        "C019"
+      ],
+      "question": "Which best describes the issue, Delayed certificate / record service or Land record correction request or Welfare scheme application delay?"
+    },
+    "C014": {
+      "description": "Land record correction request",
+      "includes": [
+        "A land register entry needs correction"
+      ],
+      "aliases": [
+        "सातबारा दुरुस्ती",
+        "जमीन के रिकॉर्ड में गलती"
+      ],
+      "examples": [
+        "A land register entry needs correction"
+      ],
+      "excludes": [
+        "Delayed certificate / record service"
+      ],
+      "hard_negatives": [
+        "A requested official certificate is overdue"
+      ],
+      "confusable": [
+        "C013"
+      ],
+      "question": "Which best describes the issue, Land record correction request or Delayed certificate / record service?"
+    },
+    "C015": {
+      "description": "Gram panchayat service issue",
+      "includes": [
+        "The local village council is failing to provide a service"
+      ],
+      "aliases": [
+        "ग्रामपंचायत सेवा",
+        "ग्राम पंचायत सेवा"
+      ],
+      "examples": [
+        "The local village council is failing to provide a service"
+      ],
+      "excludes": [
+        "Public park / public space maintenance"
+      ],
+      "hard_negatives": [
+        "Public garden equipment needs repairs"
+      ],
+      "confusable": [
+        "C016"
+      ],
+      "question": "Which best describes the issue, Gram panchayat service issue or Public park / public space maintenance?"
+    },
+    "C016": {
+      "description": "Public park / public space maintenance",
+      "includes": [
+        "Public garden equipment needs repairs"
+      ],
+      "aliases": [
+        "उद्यान देखभाल",
+        "पार्क की मरम्मत"
+      ],
+      "examples": [
+        "Public garden equipment needs repairs"
+      ],
+      "excludes": [
+        "Gram panchayat service issue"
+      ],
+      "hard_negatives": [
+        "The local village council is failing to provide a service"
+      ],
+      "confusable": [
+        "C015"
+      ],
+      "question": "Which best describes the issue, Public park / public space maintenance or Gram panchayat service issue?"
+    },
+    "C017": {
+      "description": "Women safety / harassment concern",
+      "includes": [
+        "A woman reports harassment"
+      ],
+      "aliases": [
+        "महिला छळ",
+        "महिला उत्पीड़न"
+      ],
+      "examples": [
+        "A woman reports harassment"
+      ],
+      "excludes": [
+        "Child safety / protection concern",
+        "Threat / immediate public safety concern"
+      ],
+      "hard_negatives": [
+        "A child is at risk",
+        "People face an immediate safety threat"
+      ],
+      "confusable": [
+        "C018",
+        "C026"
+      ],
+      "question": "Which best describes the issue, Women safety / harassment concern or Child safety / protection concern or Threat / immediate public safety concern?"
+    },
+    "C018": {
+      "description": "Child safety / protection concern",
+      "includes": [
+        "A child is at risk"
+      ],
+      "aliases": [
+        "बाल संरक्षण",
+        "बाल सुरक्षा"
+      ],
+      "examples": [
+        "A child is at risk"
+      ],
+      "excludes": [
+        "Women safety / harassment concern",
+        "Threat / immediate public safety concern"
+      ],
+      "hard_negatives": [
+        "A woman reports harassment",
+        "People face an immediate safety threat"
+      ],
+      "confusable": [
+        "C017",
+        "C026"
+      ],
+      "question": "Which best describes the issue, Child safety / protection concern or Women safety / harassment concern or Threat / immediate public safety concern?"
+    },
+    "C019": {
+      "description": "Welfare scheme application delay",
+      "includes": [
+        "A welfare benefit application has stalled"
+      ],
+      "aliases": [
+        "योजना अर्ज प्रलंबित",
+        "योजना का आवेदन लंबित"
+      ],
+      "examples": [
+        "A welfare benefit application has stalled"
+      ],
+      "excludes": [
+        "Delayed certificate / record service"
+      ],
+      "hard_negatives": [
+        "A requested official certificate is overdue"
+      ],
+      "confusable": [
+        "C013"
+      ],
+      "question": "Which best describes the issue, Welfare scheme application delay or Delayed certificate / record service?"
+    },
+    "C020": {
+      "description": "Government school infrastructure issue",
+      "includes": [
+        "A government school needs building repairs"
+      ],
+      "aliases": [
+        "शाळा इमारत",
+        "सरकारी स्कूल की इमारत"
+      ],
+      "examples": [
+        "A government school needs building repairs"
+      ],
+      "excludes": [
+        "Public health centre facility issue"
+      ],
+      "hard_negatives": [
+        "The public clinic has broken facilities"
+      ],
+      "confusable": [
+        "C011"
+      ],
+      "question": "Which best describes the issue, Government school infrastructure issue or Public health centre facility issue?"
+    },
+    "C021": {
+      "description": "Bus stop / public transport facility issue",
+      "includes": [
+        "The public bus shelter is damaged"
+      ],
+      "aliases": [
+        "बस थांबा",
+        "बस स्टॉप"
+      ],
+      "examples": [
+        "The public bus shelter is damaged"
+      ],
+      "excludes": [
+        "Footpath / sidewalk damage"
+      ],
+      "hard_negatives": [
+        "Pedestrian paving has cracked"
+      ],
+      "confusable": [
+        "C002"
+      ],
+      "question": "Which best describes the issue, Bus stop / public transport facility issue or Footpath / sidewalk damage?"
+    },
+    "C022": {
+      "description": "Agricultural extension service request",
+      "includes": [
+        "A grower needs extension advice"
+      ],
+      "aliases": [
+        "कृषी सल्ला",
+        "कृषि सलाह"
+      ],
+      "examples": [
+        "A grower needs extension advice"
+      ],
+      "excludes": [
+        "Irrigation support / canal maintenance"
+      ],
+      "hard_negatives": [
+        "An irrigation channel needs maintenance"
+      ],
+      "confusable": [
+        "C023"
+      ],
+      "question": "Which best describes the issue, Agricultural extension service request or Irrigation support / canal maintenance?"
+    },
+    "C023": {
+      "description": "Irrigation support / canal maintenance",
+      "includes": [
+        "An irrigation channel needs maintenance"
+      ],
+      "aliases": [
+        "कालवा दुरुस्ती",
+        "सिंचाई नहर"
+      ],
+      "examples": [
+        "An irrigation channel needs maintenance"
+      ],
+      "excludes": [
+        "Pipeline leakage",
+        "Agricultural extension service request"
+      ],
+      "hard_negatives": [
+        "A grower needs extension advice",
+        "Water is escaping from a supply pipe"
+      ],
+      "confusable": [
+        "C022",
+        "C003"
+      ],
+      "question": "Which best describes the issue, Irrigation support / canal maintenance or Pipeline leakage or Agricultural extension service request?"
+    },
+    "C024": {
+      "description": "Veterinary service access issue",
+      "includes": [
+        "Veterinary care is unavailable"
+      ],
+      "aliases": [
+        "पशुवैद्यकीय सेवा",
+        "पशु चिकित्सा"
+      ],
+      "examples": [
+        "Veterinary care is unavailable"
+      ],
+      "excludes": [
+        "Public health centre facility issue"
+      ],
+      "hard_negatives": [
+        "The public clinic has broken facilities"
+      ],
+      "confusable": [
+        "C011"
+      ],
+      "question": "Which best describes the issue, Veterinary service access issue or Public health centre facility issue?"
+    },
+    "C025": {
+      "description": "Ration shop service grievance",
+      "includes": [
+        "The ration outlet refused distribution"
+      ],
+      "aliases": [
+        "रेशन दुकान",
+        "राशन की दुकान"
+      ],
+      "examples": [
+        "The ration outlet refused distribution"
+      ],
+      "excludes": [
+        "Welfare scheme application delay"
+      ],
+      "hard_negatives": [
+        "A welfare benefit application has stalled"
+      ],
+      "confusable": [
+        "C019"
+      ],
+      "question": "Which best describes the issue, Ration shop service grievance or Welfare scheme application delay?"
+    },
+    "C026": {
+      "description": "Threat / immediate public safety concern",
+      "includes": [
+        "People face an immediate safety threat"
+      ],
+      "aliases": [
+        "तातडीची धमकी",
+        "तत्काल खतरा"
+      ],
+      "examples": [
+        "People face an immediate safety threat"
+      ],
+      "excludes": [
+        "Exposed wire / electrical hazard",
+        "Women safety / harassment concern",
+        "Child safety / protection concern"
+      ],
+      "hard_negatives": [
+        "A woman reports harassment",
+        "A child is at risk",
+        "An exposed electrical cable is dangerous"
+      ],
+      "confusable": [
+        "C017",
+        "C018",
+        "C010"
+      ],
+      "question": "Which best describes the issue, Threat / immediate public safety concern or Exposed wire / electrical hazard or Women safety / harassment concern or Child safety / protection concern?"
+    },
+    "C027": {
+      "description": "Localised flooding / storm damage",
+      "includes": [
+        "Storm runoff has flooded the neighbourhood"
+      ],
+      "aliases": [
+        "पूर वादळ",
+        "बाढ़ तूफान"
+      ],
+      "examples": [
+        "Storm runoff has flooded the neighbourhood"
+      ],
+      "excludes": [
+        "Pipeline leakage",
+        "Blocked drainage"
+      ],
+      "hard_negatives": [
+        "Water is escaping from a supply pipe",
+        "The drain is clogged and overflowing"
+      ],
+      "confusable": [
+        "C003",
+        "C008"
+      ],
+      "question": "Which best describes the issue, Localised flooding / storm damage or Pipeline leakage or Blocked drainage?"
+    },
+    "C028": {
+      "description": "Complaint routed to wrong department",
+      "includes": [
+        "An existing complaint went to the wrong office"
+      ],
+      "aliases": [
+        "चुकीचा विभाग",
+        "गलत विभाग"
+      ],
+      "examples": [
+        "An existing complaint went to the wrong office"
+      ],
+      "excludes": [
+        "Repeated unresolved civic issue"
+      ],
+      "hard_negatives": [
+        "Repeated reports of the same problem remain unresolved"
+      ],
+      "confusable": [
+        "C029"
+      ],
+      "question": "Which best describes the issue, Complaint routed to wrong department or Repeated unresolved civic issue?"
+    },
+    "C029": {
+      "description": "Repeated unresolved civic issue",
+      "includes": [
+        "Repeated reports of the same problem remain unresolved"
+      ],
+      "aliases": [
+        "वारंवार प्रलंबित तक्रार",
+        "बार बार अनसुलझी शिकायत"
+      ],
+      "examples": [
+        "Repeated reports of the same problem remain unresolved"
+      ],
+      "excludes": [
+        "Complaint routed to wrong department"
+      ],
+      "hard_negatives": [
+        "An existing complaint went to the wrong office"
+      ],
+      "confusable": [
+        "C028"
+      ],
+      "question": "Which best describes the issue, Repeated unresolved civic issue or Complaint routed to wrong department?"
+    },
+    "C030": {
+      "description": "Confidential medical-service access concern",
+      "includes": [
+        "There is a confidential barrier to accessing medical care"
+      ],
+      "aliases": [
+        "गोपनीय वैद्यकीय सेवा",
+        "गोपनीय चिकित्सा"
+      ],
+      "examples": [
+        "There is a confidential barrier to accessing medical care"
+      ],
+      "excludes": [
+        "Public health centre facility issue"
+      ],
+      "hard_negatives": [
+        "The public clinic has broken facilities"
+      ],
+      "confusable": [
+        "C011"
+      ],
+      "question": "Which best describes the issue, Confidential medical-service access concern or Public health centre facility issue?"
+    }
+  }
+}

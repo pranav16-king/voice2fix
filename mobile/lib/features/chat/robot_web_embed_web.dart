@@ -119,9 +119,7 @@ class _RobotWebGLHostState extends State<_RobotWebGLHost> {
     });
 
     _iframe.onLoad.listen((_) {
-      if (!mounted || _readySignaled) return;
-      _readySignaled = true;
-      widget.onReady?.call();
+      if (!mounted) return;
       _handle.postVoiceState(widget.initialState, widget.initialAmplitude);
     });
     _iframe.onError.listen((_) {
@@ -138,6 +136,15 @@ class _RobotWebGLHostState extends State<_RobotWebGLHost> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onHandleCreated(_handle);
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant _RobotWebGLHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.viewerUrl != widget.viewerUrl) {
+      _readySignaled = false;
+      _iframe.src = widget.viewerUrl;
+    }
   }
 
   @override

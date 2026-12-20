@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,9 +11,9 @@ import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../auth/auth_provider.dart';
 
-/// Civic AI splash screen anchored on Voice2Fix's clean white-and-royal-blue
-/// brand identity, AI robot hero illustration, 4 floating capability cards,
-/// and live session verification progress indicator.
+/// Civic AI Splash screen pairing the studio-rendered 3D Voice2Fix assistant &
+/// domed civic building artwork with a synchronized 4-stage Citizen-to-Resolution
+/// animated pipeline visualization.
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
 
@@ -42,7 +41,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     );
     _fadeAnim = CurvedAnimation(
       parent: _progressController,
-      curve: const Interval(0.0, 0.45, curve: Curves.easeOut),
+      curve: const Interval(0.0, 0.40, curve: Curves.easeOut),
     );
     _progressController.forward();
     unawaited(_bootstrap());
@@ -72,30 +71,36 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
+    const colors = AppColors.blue;
     final strings = ref.watch(stringsProvider);
     final disableAnim = MediaQuery.disableAnimationsOf(context);
-    final isDark = colors.isDark;
+
+    final stages = <({IconData icon, String label})>[
+      (icon: LucideIcons.mic, label: strings.splashCardSpeak),
+      (icon: LucideIcons.fileCheck, label: strings.splashCardTrack),
+      (icon: LucideIcons.bellRing, label: strings.splashCardUpdates),
+      (icon: LucideIcons.circleCheck, label: strings.splashCardResolve),
+    ];
 
     return Scaffold(
-      backgroundColor: colors.background,
+      backgroundColor: HealthOsTokens.bgScreen,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Full-bleed civic AI hero illustration (robot + civic dome + blue ribbons)
+          // Seamless cream-white & sky-blue hero artwork (3D robot + civic dome)
           Positioned.fill(
             child: Image.asset(
               'assets/images/splash_bg.jpg',
               fit: BoxFit.cover,
-              alignment: const Alignment(0, 0.08),
-              errorBuilder: (_, __, ___) => DecoratedBox(
+              alignment: const Alignment(0, -0.06),
+              errorBuilder: (_, __, ___) => const DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      colors.primaryLight,
-                      colors.background,
+                      HealthOsTokens.blue50,
+                      HealthOsTokens.bgScreen,
                     ],
                   ),
                 ),
@@ -103,353 +108,265 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             ),
           ),
 
-          // Warm soft HealthOS atmospheric scrim framing top header & bottom dock
+          // Subtle top & bottom warm-cream atmospheric fade for effortless contrast
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  stops: const [0.0, 0.24, 0.52, 0.80, 1.0],
+                  stops: const [0.0, 0.22, 0.45, 0.72, 1.0],
                   colors: [
-                    HealthOsTokens.bgScreen.withValues(alpha: 0.92),
-                    HealthOsTokens.blue50.withValues(alpha: 0.62),
-                    HealthOsTokens.bgScreen.withValues(alpha: 0.25),
-                    HealthOsTokens.bgScreen.withValues(alpha: 0.65),
-                    HealthOsTokens.bgScreen.withValues(alpha: 0.96),
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.90),
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.15),
+                    Colors.transparent,
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.20),
+                    HealthOsTokens.bgScreen.withValues(alpha: 0.95),
                   ],
                 ),
               ),
             ),
           ),
 
-          // 3D depth ribbons, dotted tech grids, and animated orbital halo rings
+          // Live acoustic pulse ripple emanating behind the hologram card
           Positioned.fill(
             child: IgnorePointer(
               child: AnimatedBuilder(
                 animation: _progressAnim,
                 builder: (context, _) => CustomPaint(
-                  painter: _Splash3dAtmospherePainter(
-                    colors: colors,
-                    progress: disableAnim ? 0.75 : _progressAnim.value,
+                  painter: _AcousticHaloPainter(
+                    progress: disableAnim ? 0.65 : _progressAnim.value,
                   ),
                 ),
               ),
             ),
           ),
 
-          // Foreground safe typography, glassmorphic feature badges, & progress dock
           SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppSpacing.maxTabletContentWidth,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.s16,
-                    AppSpacing.s12,
-                    AppSpacing.s16,
-                    AppSpacing.s16,
-                  ),
-                  child: Column(
-                    children: [
-                      FadeTransition(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxHeight < 580;
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: AppSpacing.maxMobileWidth,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpacing.s20,
+                        AppSpacing.s12,
+                        AppSpacing.s20,
+                        AppSpacing.s12,
+                      ),
+                      child: FadeTransition(
                         opacity: disableAnim
                             ? const AlwaysStoppedAnimation<double>(1.0)
                             : _fadeAnim,
                         child: Column(
-                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? colors.surface.withValues(alpha: 0.92)
-                                    : Colors.white.withValues(alpha: 0.92),
-                                borderRadius: BorderRadius.circular(24),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color:
-                                        colors.primary.withValues(alpha: 0.16),
-                                    blurRadius: 24,
-                                    offset: const Offset(0, 8),
-                                  ),
-                                ],
-                              ),
-                              child: const Voice2FixLogoMark(
-                                size: 78,
-                                radius: 39,
-                              ),
-                            ),
-                            const SizedBox(height: AppSpacing.s12),
-                            const Voice2FixWordmark(fontSize: 30),
-                            const SizedBox(height: 2),
-                            Text(
-                              strings.tagline,
-                              textAlign: TextAlign.center,
-                              style: context.appText.bodySmall?.copyWith(
-                                color: colors.textSecondary,
-                                fontWeight: FontWeight.w500,
-                                fontSize: 13.5,
-                              ),
-                            ),
-                            const SizedBox(height: AppSpacing.s8),
-                            Container(
-                              width: 112,
-                              height: 1.5,
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [
-                                    Colors.transparent,
-                                    colors.primary.withValues(alpha: 0.45),
-                                    Colors.transparent,
+                            // Crisp Top Brand & System Header
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 44,
+                                      height: 44,
+                                      padding: const EdgeInsets.all(5),
+                                      decoration: BoxDecoration(
+                                        color: HealthOsTokens.bgSurface,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: HealthOsTokens.blue100,
+                                        ),
+                                        boxShadow: AppShadows.shadow1,
+                                      ),
+                                      child: const Voice2FixLogoMark(
+                                        size: 32,
+                                        radius: 16,
+                                      ),
+                                    ),
+                                    const SizedBox(width: AppSpacing.s12),
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Voice2FixWordmark(fontSize: 28),
+                                        Text(
+                                          strings.tagline,
+                                          style: context.appText.bodySmall
+                                              ?.copyWith(
+                                            color: colors.textSecondary,
+                                            fontWeight: FontWeight.w500,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ],
                                 ),
-                              ),
+                                const SizedBox(height: AppSpacing.s12),
+                                Text(
+                                  strings.splashSystemTitle,
+                                  textAlign: TextAlign.center,
+                                  style: context.appText.titleLarge?.copyWith(
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 17,
+                                  ),
+                                ),
+                                const SizedBox(height: AppSpacing.s4),
+                                HealthOsChip(
+                                  label: strings.splashSystemSubtitle,
+                                  variant: HealthOsChipVariant.softAccent,
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: AppSpacing.s8),
-                            Text(
-                              strings.splashSystemTitle,
-                              textAlign: TextAlign.center,
-                              style: context.appText.titleLarge?.copyWith(
-                                color: colors.textPrimary,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 19,
-                                letterSpacing: -0.3,
-                              ),
+
+                            // Clean unobstructed center hero (Robot + Voice Card + Civic Dome)
+                            const Expanded(child: SizedBox.shrink()),
+
+                            // Unified Architectural 4-Stage Pipeline & Bootstrap Card
+                            AnimatedBuilder(
+                              animation: _progressAnim,
+                              builder: (context, _) {
+                                final factor = disableAnim
+                                    ? 0.72
+                                    : _progressAnim.value.clamp(0.08, 1.0);
+                                final pct =
+                                    (factor * 100).round().clamp(1, 100);
+
+                                return Container(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    AppSpacing.s16,
+                                    AppSpacing.s16,
+                                    AppSpacing.s16,
+                                    AppSpacing.s12,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: HealthOsTokens.bgSurface
+                                        .withValues(alpha: 0.96),
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.lg),
+                                    border: Border.all(
+                                      color: HealthOsTokens.blue100,
+                                    ),
+                                    boxShadow: AppShadows.shadow2,
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (!compact) ...[
+                                        _FourStagePipelineRow(
+                                          stages: stages,
+                                          progress: factor,
+                                        ),
+                                        const SizedBox(height: AppSpacing.s12),
+                                        const Divider(
+                                          color: HealthOsTokens.borderHairline,
+                                          height: 1,
+                                          indent: 0,
+                                          endIndent: 0,
+                                        ),
+                                        const SizedBox(height: AppSpacing.s12),
+                                      ],
+
+                                      // Clean inline status + tabular % + smooth progress rail
+                                      Row(
+                                        children: [
+                                          Container(
+                                            width: 8,
+                                            height: 8,
+                                            decoration: const BoxDecoration(
+                                              color: HealthOsTokens.blue600,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: AppSpacing.s8),
+                                          Expanded(
+                                            child: Text(
+                                              strings.splashInitializingAi,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: context.appText.bodySmall
+                                                  ?.copyWith(
+                                                color: colors.textPrimary,
+                                                fontWeight: FontWeight.w500,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: AppSpacing.s8),
+                                          Text(
+                                            '$pct%',
+                                            style: context.appText.labelMedium
+                                                ?.copyWith(
+                                              color: HealthOsTokens.blue800,
+                                              fontWeight: FontWeight.w600,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: AppSpacing.s8),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.full,
+                                        ),
+                                        child: Container(
+                                          height: 5,
+                                          width: double.infinity,
+                                          color: HealthOsTokens.progressTrack,
+                                          child: FractionallySizedBox(
+                                            alignment: Alignment.centerLeft,
+                                            widthFactor: factor,
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                color: HealthOsTokens.blue600,
+                                                borderRadius:
+                                                    BorderRadius.circular(
+                                                  AppRadius.full,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
                             ),
-                            const SizedBox(height: 2),
+
+                            const SizedBox(height: AppSpacing.s12),
+
+                            // Clean Footer Motto
                             Text(
-                              strings.splashSystemSubtitle,
+                              strings.splashFooterMotto,
                               textAlign: TextAlign.center,
-                              style: context.appText.bodyMedium?.copyWith(
-                                color: colors.primary,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13.5,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.appText.bodySmall?.copyWith(
+                                color: colors.textSecondary,
+                                fontSize: 11.5,
                               ),
                             ),
                           ],
                         ),
                       ),
-
-                      // Center hero window framing the 3D AI assistant & dome cleanly
-                      // with 4 perspective-tilted 3D glassmorphic capability cards.
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final cardWidth = (constraints.maxWidth * 0.268)
-                                .clamp(86.0, 104.0);
-                            final showCards = constraints.maxHeight >= 210;
-                            if (!showCards) {
-                              return const SizedBox.shrink();
-                            }
-
-                            return FadeTransition(
-                              opacity: disableAnim
-                                  ? const AlwaysStoppedAnimation<double>(1.0)
-                                  : _fadeAnim,
-                              child: AnimatedBuilder(
-                                animation: _progressAnim,
-                                builder: (context, _) {
-                                  final t =
-                                      disableAnim ? 0.5 : _progressAnim.value;
-                                  final floatA = math.sin(t * math.pi) * -4.0;
-                                  final floatB =
-                                      math.sin((t + 0.35) * math.pi) * -4.0;
-                                  return Stack(
-                                    children: [
-                                      Positioned(
-                                        left: 0,
-                                        top: constraints.maxHeight * 0.03 +
-                                            floatA,
-                                        width: cardWidth,
-                                        child: _SplashGlassFeatureCard(
-                                          icon: LucideIcons.messageSquare,
-                                          label: strings.splashCardSpeak,
-                                          accentColor: colors.primary,
-                                          tiltY: -0.22,
-                                          tiltX: 0.06,
-                                        ),
-                                      ),
-                                      Positioned(
-                                        left: 0,
-                                        bottom: constraints.maxHeight * 0.23 -
-                                            floatB,
-                                        width: cardWidth,
-                                        child: _SplashGlassFeatureCard(
-                                          icon: LucideIcons.fileCheck,
-                                          label: strings.splashCardTrack,
-                                          accentColor: colors.primaryStrong,
-                                          tiltY: -0.22,
-                                          tiltX: -0.05,
-                                        ),
-                                      ),
-                                      Positioned(
-                                        right: 0,
-                                        top: constraints.maxHeight * 0.03 +
-                                            floatB,
-                                        width: cardWidth,
-                                        child: _SplashGlassFeatureCard(
-                                          icon: LucideIcons.circleCheck,
-                                          label: strings.splashCardResolve,
-                                          accentColor: colors.primary,
-                                          tiltY: 0.22,
-                                          tiltX: 0.06,
-                                        ),
-                                      ),
-                                      Positioned(
-                                        right: 0,
-                                        bottom: constraints.maxHeight * 0.23 -
-                                            floatA,
-                                        width: cardWidth,
-                                        child: _SplashGlassFeatureCard(
-                                          icon: LucideIcons.clock,
-                                          label: strings.splashCardUpdates,
-                                          accentColor: colors.primaryStrong,
-                                          tiltY: 0.22,
-                                          tiltX: -0.05,
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-
-                      // Glowing progress bar & live completion % matching mockup
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.s16,
-                          vertical: AppSpacing.s12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? colors.surface.withValues(alpha: 0.90)
-                              : Colors.white.withValues(alpha: 0.90),
-                          borderRadius: BorderRadius.circular(AppRadius.lg),
-                          border: Border.all(
-                            color: isDark
-                                ? colors.border.withValues(alpha: 0.85)
-                                : colors.primary.withValues(alpha: 0.35),
-                          ),
-                          boxShadow: AppShadows.card(colors),
-                        ),
-                        child: AnimatedBuilder(
-                          animation: _progressAnim,
-                          builder: (context, _) {
-                            final factor = disableAnim
-                                ? 0.75
-                                : _progressAnim.value.clamp(0.08, 1.0);
-                            final pct = (factor * 100).round().clamp(1, 100);
-                            return Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  strings.splashInitializingAi,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: context.appText.bodySmall?.copyWith(
-                                    color: colors.textPrimary,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                const SizedBox(height: AppSpacing.s8),
-                                ClipRRect(
-                                  borderRadius:
-                                      BorderRadius.circular(AppRadius.full),
-                                  child: Container(
-                                    height: 8,
-                                    width: double.infinity,
-                                    color: colors.surfaceAlt,
-                                    child: FractionallySizedBox(
-                                      alignment: Alignment.centerLeft,
-                                      widthFactor: factor,
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              colors.primaryBright,
-                                              colors.primaryDark,
-                                            ],
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            AppRadius.full,
-                                          ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: colors.primary
-                                                  .withValues(alpha: 0.45),
-                                              blurRadius: 10,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  '$pct%',
-                                  style: context.appText.labelLarge?.copyWith(
-                                    color: colors.primaryDark,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 15,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.s12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Divider(
-                              color: colors.border.withValues(alpha: 0.9),
-                              thickness: 1,
-                            ),
-                          ),
-                          Flexible(
-                            flex: 5,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.s8,
-                              ),
-                              child: Text(
-                                strings.splashFooterMotto,
-                                textAlign: TextAlign.center,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.appText.bodySmall?.copyWith(
-                                  color: colors.textSecondary,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Divider(
-                              color: colors.border.withValues(alpha: 0.9),
-                              thickness: 1,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         ],
@@ -458,252 +375,177 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
   }
 }
 
-class _SplashGlassFeatureCard extends StatelessWidget {
-  const _SplashGlassFeatureCard({
-    required this.icon,
-    required this.label,
-    required this.accentColor,
-    this.tiltY = 0.0,
-    this.tiltX = 0.0,
+/// Horizontal 4-node flow connecting Speak -> Track -> Real-Time -> Resolve
+/// synchronized cleanly with live initialization progress.
+class _FourStagePipelineRow extends StatelessWidget {
+  const _FourStagePipelineRow({
+    required this.stages,
+    required this.progress,
   });
 
-  final IconData icon;
-  final String label;
-  final Color accentColor;
-  final double tiltY;
-  final double tiltX;
+  final List<({IconData icon, String label})> stages;
+  final double progress;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final isDark = colors.isDark;
+    final activeStep = (progress * stages.length).clamp(0.0, stages.length * 1.0);
 
-    final matrix = Matrix4.identity()
-      ..setEntry(3, 2, 0.0024)
-      ..rotateY(tiltY)
-      ..rotateX(tiltX);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
+          child: SizedBox(
+            height: 36,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                // Connecting progress track behind milestone circles
+                Positioned.fill(
+                  child: Center(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final trackW = constraints.maxWidth - 36;
+                        if (trackW <= 0) return const SizedBox.shrink();
+                        final railFill =
+                            ((progress - 0.1) / 0.85).clamp(0.0, 1.0);
+                        return SizedBox(
+                          width: trackW,
+                          height: 2.5,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(2),
+                            child: Stack(
+                              children: [
+                                Container(
+                                  color: HealthOsTokens.progressTrack,
+                                ),
+                                FractionallySizedBox(
+                                  widthFactor: railFill,
+                                  child: Container(
+                                    color: HealthOsTokens.blue600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
 
-    return Transform(
-      alignment: Alignment.center,
-      transform: matrix,
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          boxShadow: [
-            BoxShadow(
-              color:
-                  colors.primaryBright.withValues(alpha: isDark ? 0.22 : 0.16),
-              blurRadius: 18,
-              offset: Offset(tiltY < 0 ? 6 : -6, 10),
-            ),
-            BoxShadow(
-              color: colors.primary.withValues(alpha: isDark ? 0.14 : 0.08),
-              blurRadius: 6,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s8,
-                vertical: 9,
-              ),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: isDark
-                      ? [
-                          colors.surfaceAlt.withValues(alpha: 0.86),
-                          colors.surface.withValues(alpha: 0.72),
-                        ]
-                      : [
-                          Colors.white.withValues(alpha: 0.90),
-                          colors.primaryLight.withValues(alpha: 0.74),
-                        ],
-                ),
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(
-                  color: isDark
-                      ? colors.primaryBright.withValues(alpha: 0.35)
-                      : colors.primary.withValues(alpha: 0.52),
-                  width: 1.3,
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: const Alignment(-0.3, -0.35),
-                        colors: [
-                          Color.lerp(accentColor, Colors.white, 0.35)!,
-                          accentColor,
-                        ],
+                // 4 Stage Milestone Nodes
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    for (int i = 0; i < stages.length; i++)
+                      _PipelineNodeCircle(
+                        icon: stages[i].icon,
+                        active: activeStep >= i + 0.35,
+                        current:
+                            activeStep >= i + 0.1 && activeStep < i + 1.15,
                       ),
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: accentColor.withValues(alpha: 0.38),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: Icon(icon, size: 16, color: Colors.white),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.appText.labelSmall?.copyWith(
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 10,
-                      height: 1.18,
-                    ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
+        const SizedBox(height: AppSpacing.s8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (int i = 0; i < stages.length; i++)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Text(
+                    stages[i].label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.appText.bodySmall?.copyWith(
+                      fontSize: 10.5,
+                      height: 1.22,
+                      fontWeight: activeStep >= i + 0.35
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: activeStep >= i + 0.35
+                          ? HealthOsTokens.ink900
+                          : HealthOsTokens.ink500,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _PipelineNodeCircle extends StatelessWidget {
+  const _PipelineNodeCircle({
+    required this.icon,
+    required this.active,
+    required this.current,
+  });
+
+  final IconData icon;
+  final bool active;
+  final bool current;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        color: active ? HealthOsTokens.blue600 : HealthOsTokens.blue50,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: current ? HealthOsTokens.blue300 : HealthOsTokens.bgSurface,
+          width: current ? 2.5 : 1.5,
+        ),
+        boxShadow: active ? AppShadows.shadow1 : null,
+      ),
+      child: Icon(
+        icon,
+        size: 15,
+        color: active ? HealthOsTokens.onDark : HealthOsTokens.blue800,
       ),
     );
   }
 }
 
-/// Paints 3D orbital energy rings, luminous corner ribbons, and micro tech grids
-/// giving depth around the civic AI assistant illustration.
-class _Splash3dAtmospherePainter extends CustomPainter {
-  const _Splash3dAtmospherePainter({
-    required this.colors,
-    required this.progress,
-  });
+/// Subtle, precise circular acoustic wave pulse emanating around the AI microphone.
+class _AcousticHaloPainter extends CustomPainter {
+  const _AcousticHaloPainter({required this.progress});
 
-  final AppColors colors;
   final double progress;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
+    final center = Offset(size.width * 0.67, size.height * 0.41);
+    final maxR = math.min(size.width, size.height) * 0.14;
 
-    final topRibbon = Path()
-      ..moveTo(0, 0)
-      ..lineTo(w * 0.42, 0)
-      ..quadraticBezierTo(w * 0.14, h * 0.08, 0, h * 0.22)
-      ..close();
-    canvas.drawPath(
-      topRibbon,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            colors.primary.withValues(alpha: colors.isDark ? 0.22 : 0.18),
-            colors.primaryBright.withValues(alpha: 0.04),
-          ],
-        ).createShader(Rect.fromLTWH(0, 0, w * 0.45, h * 0.25)),
-    );
-
-    final bottomRibbon = Path()
-      ..moveTo(w, h)
-      ..lineTo(w * 0.56, h)
-      ..quadraticBezierTo(w * 0.86, h * 0.90, w, h * 0.76)
-      ..close();
-    canvas.drawPath(
-      bottomRibbon,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.bottomRight,
-          end: Alignment.topLeft,
-          colors: [
-            colors.primary.withValues(alpha: colors.isDark ? 0.24 : 0.20),
-            colors.primaryBright.withValues(alpha: 0.04),
-          ],
-        ).createShader(Rect.fromLTWH(w * 0.55, h * 0.75, w * 0.45, h * 0.25)),
-    );
-
-    final dotPaint = Paint()
-      ..color = colors.primary.withValues(alpha: colors.isDark ? 0.18 : 0.14);
-    for (var r = 0; r < 5; r++) {
-      for (var c = 0; c < 4; c++) {
-        canvas.drawCircle(
-          Offset(w - 18 - c * 10.0, 26 + r * 10.0),
-          1.4,
-          dotPaint,
-        );
-        canvas.drawCircle(
-          Offset(18 + c * 10.0, h - 28 - r * 10.0),
-          1.4,
-          dotPaint,
-        );
-      }
-    }
-
-    final center = Offset(w * 0.5, h * 0.49);
-    for (final spec in <(double rx, double ry, double rot, double phase)>[
-      (w * 0.46, h * 0.105, -0.14, 0.0),
-      (w * 0.40, h * 0.085, 0.10, 0.45),
-    ]) {
-      canvas.save();
-      canvas.translate(center.dx, center.dy);
-      canvas.rotate(spec.$3);
-
-      final rect = Rect.fromCenter(
-        center: Offset.zero,
-        width: spec.$1 * 2,
-        height: spec.$2 * 2,
-      );
-      canvas.drawOval(
-        rect,
+    for (var i = 0; i < 2; i++) {
+      final phase = (progress + i * 0.5) % 1.0;
+      final radius = maxR * (0.55 + phase * 0.65);
+      final alpha = (1.0 - phase) * 0.16;
+      canvas.drawCircle(
+        center,
+        radius,
         Paint()
+          ..color = HealthOsTokens.blue400.withValues(alpha: alpha)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6
-          ..shader = LinearGradient(
-            colors: [
-              colors.primaryBright.withValues(alpha: 0.05),
-              colors.primary.withValues(alpha: 0.48),
-              Colors.white.withValues(alpha: 0.55),
-              colors.primaryDark.withValues(alpha: 0.10),
-            ],
-          ).createShader(rect),
+          ..strokeWidth = 1.2,
       );
-
-      final angle = (progress + spec.$4) * math.pi * 2;
-      final orbPos = Offset(
-        math.cos(angle) * spec.$1,
-        math.sin(angle) * spec.$2,
-      );
-      canvas.drawCircle(
-        orbPos,
-        5.5,
-        Paint()
-          ..color = colors.primaryBright.withValues(alpha: 0.35)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-      );
-      canvas.drawCircle(
-        orbPos,
-        2.6,
-        Paint()..color = Colors.white.withValues(alpha: 0.92),
-      );
-
-      canvas.restore();
     }
   }
 
   @override
-  bool shouldRepaint(covariant _Splash3dAtmospherePainter oldDelegate) {
-    return oldDelegate.progress != progress || oldDelegate.colors != colors;
+  bool shouldRepaint(covariant _AcousticHaloPainter oldDelegate) {
+    return oldDelegate.progress != progress;
   }
 }

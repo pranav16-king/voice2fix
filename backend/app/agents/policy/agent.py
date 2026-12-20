@@ -353,7 +353,16 @@ def evaluate_policy(
 
         sensitive_flag = bool(master_row.sensitive) if master_row else bool(ticket.sensitive)
         identity_flag = bool(master_row.identity_hiding) if master_row else bool(ticket.identity_hiding)
-        restricted_flag = bool(sensitive_flag or identity_flag)
+        restricted_flag = bool(sensitive_flag or identity_flag or is_possibly_sensitive or ticket.restricted)
+        if master_row:
+            bands = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+            default = master_row.default_priority.upper()
+            if default in bands and priority_info["band"] in bands:
+                priority_info["band"] = max(default, priority_info["band"], key=bands.index)
+            if (not master_row.auto_resolution_allowed or default == "CRITICAL") and decision_str.startswith("AUTO"):
+                decision_str = "HUMAN_REVIEW"
+                rule_applied = "R-06"
+                reasoning = "Master policy requires human review for critical or non-automatable cases."
 
         conf_breakdown = {
             "intake": round(intake_confidence, 4),

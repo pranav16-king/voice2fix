@@ -9,12 +9,16 @@ import { useAuthStore } from '../store/auth';
 import { apiClient } from '../api/client';
 import { ReviewQueuePage } from '../pages/cmd/ReviewQueuePage';
 import { DepartmentsAssetsPage } from '../pages/cmd/DepartmentsAssetsPage';
+import { TaxonomyReview } from '../pages/cmd/TaxonomyReview';
 import { AuditTracesPage } from '../pages/cmd/AuditTracesPage';
 import { CaseDetailPage } from '../pages/cmd/CaseDetailPage';
 import { PolicyConfigPage } from '../pages/cmd/PolicyConfigPage';
 import { OverviewPage } from '../pages/cmd/OverviewPage';
 import { PredictiveSlaPage } from '../pages/cmd/PredictiveSlaPage';
 import { ActionsOutboxPage } from '../pages/cmd/ActionsOutboxPage';
+import InsightsPage from '../pages/cmd/InsightsPage';
+import { areaFor, district, midnight, day } from '../pages/cmd/overviewData';
+import { fetchOverviewTickets } from '../api/commandCentre';
 import { DuplicateGroupsMapPage } from '../pages/cmd/DuplicateGroupsMapPage';
 import { LoginPage } from '../pages/auth/LoginPage';
 import { resolveNandedCoords } from '../utils/nandedGeo';
@@ -38,6 +42,28 @@ function renderWithProviders(ui: React.ReactElement, initialRoute = '/') {
 }
 
 describe('Voice2Fix Command Centre Phase 2', () => {
+  it('only publishes the snapshot after explicit administrator approval', async () => {
+    const version = 'd'.repeat(64);
+    const rules = { C006: { aliases: ['कचरा उचलला नाही'] } };
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => ({
+      data: path.endsWith('/status')
+        ? { version: null, nonoperational_departments: ['D003'], routing_enabled: false }
+        : { version, model: 'local-hash-384', rules, examples: {}, leaves: {
+          C006: { category: 'Sanitation and Waste', subcategory: 'Missed waste collection',
+            department: 'Sanitation Department', department_id: 'D003', sla_days: 2 },
+        } },
+    }));
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: {version} });
+    renderWithProviders(<TaxonomyReview />);
+    const button = await screen.findByRole('button', { name: 'Publish reviewed version' });
+    expect(button).toBeDisabled();
+    expect(screen.getByText(/Sanitation Department/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/v1/admin/taxonomy/publish',
+      { approved: true, reviewed_version: version, rules }, expect.anything()));
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     useAuthStore.setState({
@@ -528,7 +554,7 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     });
   });
 
-  it('OverviewPage renders 4 KPI numbers, chart container, and live activity feed', async () => {
+  it('Overview keeps the queue and activity without the workflow, SLA breakdown or footer', async () => {
     vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url.includes('/review/queue')) {
         return {
@@ -536,6 +562,8 @@ describe('Voice2Fix Command Centre Phase 2', () => {
             queue: [
               {
                 ticket_id: 'GRV-001',
+                created_at: new Date().toISOString(),
+                taluka: 'Bhokar',
                 category: 'Water Supply',
                 department: 'Water Supply Department',
                 status: 'IN_REVIEW',
@@ -574,14 +602,53 @@ describe('Voice2Fix Command Centre Phase 2', () => {
 
     renderWithProviders(<OverviewPage />, '/cmd/overview');
 
-    await waitFor(() => {
-      expect(screen.getByText('Pending Human Review')).toBeInTheDocument();
-    });
-    expect(screen.getByText('SLA At-Risk / Breached')).toBeInTheDocument();
-    expect(screen.getByText('Active Duplicate Clusters')).toBeInTheDocument();
-    expect(screen.getByText('Disputed / Reopened')).toBeInTheDocument();
-    expect(screen.getByText('SLA Compliance by Department')).toBeInTheDocument();
-    expect(screen.getByText('Intake processed Marathi audio draft.')).toBeInTheDocument();
+    expect(await screen.findByText('Command Centre Dashboard')).toBeInTheDocument();
+    expect(await screen.findByText('Water main leak')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Duplicates (0)'}));
+    expect(screen.getByText('No grievances match this filter')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Human review (1)'}));
+    expect(screen.getByText('Water main leak')).toBeInTheDocument();
+    expect(screen.queryByText('Agent workflow')).not.toBeInTheDocument();
+    expect(screen.queryByText('SLA Compliance by Department')).not.toBeInTheDocument();
+    expect(screen.queryByRole('contentinfo')).not.toBeInTheDocument();
+    expect(screen.getByText(/Intake processed Marathi audio draft/)).toBeInTheDocument();
+  });
+
+  it('paginates district cases, excludes restricted locations and retains unmatched localities', async () => {
+    const get = vi.spyOn(apiClient, 'get')
+      .mockResolvedValueOnce({data:{queue:[
+        {ticket_id:'A',taluka:'Nanded',priority_score:67,locality:'Itwara'},
+        {ticket_id:'B',taluka:'Nanded',restricted:true,priority_score:98},
+        {ticket_id:'C',location:'Mudkhed, Nanded'},
+      ],next_offset:3}})
+      .mockResolvedValueOnce({data:{queue:[
+        {ticket_id:'D',taluka:'Degloor',status:'CLOSED_AUTO'},
+        {ticket_id:'A',taluka:'Nanded',priority_score:67,locality:'Itwara'},
+      ],next_offset:null}});
+    const {tickets}=await fetchOverviewTickets();
+    expect(get.mock.calls[1][1]).toMatchObject({params:{offset:3}});
+    expect(tickets).toHaveLength(4);
+    expect(tickets[0].locality).toBe('Itwara');
+    expect(areaFor(tickets[1])).toBeUndefined();
+    expect(areaFor(tickets[2])).toBeUndefined();
+    const open=district(tickets,Date.now());
+    expect(open).toHaveLength(16);
+    expect(open.find(a=>a.name==='Nanded')).toMatchObject({count:1,priority:67});
+    expect(open.reduce((n,a)=>n+a.count,0)).toBe(1);
+    expect(district(tickets,Date.now(),false).find(a=>a.name==='Deglur')?.count).toBe(1);
+  });
+
+  it('reports cases from the selected IST date range and groups by department', async () => {
+    const start=midnight(Date.now())-29*day;
+    vi.spyOn(apiClient,'get').mockImplementation(async url=>({data:url.includes('queue')?{queue:[
+      {ticket_id:'A',department:'Water team',created_at:new Date(start).toISOString()},
+      {ticket_id:'B',department:'Earlier team',created_at:new Date(start-1).toISOString()},
+    ]}:{}}));
+    renderWithProviders(<InsightsPage view="reports"/>,'/cmd/reports');
+    fireEvent.click(await screen.findByRole('button',{name:'Department'}));
+    expect(screen.getByRole('cell',{name:'Water team'})).toBeInTheDocument();
+    expect(screen.queryByText('Earlier team')).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'Export CSV'})).toBeEnabled();
   });
 
   it('PredictiveSlaPage triggers predictive scan and renders alerts & baselines', async () => {
@@ -753,7 +820,7 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     });
 
     renderWithProviders(<OverviewPage />, '/cmd/overview');
-    expect(await screen.findByText('Live Activity Feed')).toBeInTheDocument();
+    expect(await screen.findByText('Recent agent traces')).toBeInTheDocument();
     expect(screen.queryByText('6-Agent Intelligence Fleet & System Integrity')).not.toBeInTheDocument();
     expect(screen.queryByText('Quick Navigation')).not.toBeInTheDocument();
 

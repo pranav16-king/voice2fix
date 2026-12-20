@@ -25,6 +25,7 @@ RUN pip install --upgrade pip && pip install --no-cache-dir -r /app/requirements
 
 # Copy ONLY backend application, seeders, and required civic CSV datasets (never .env or local DBs)
 COPY backend/app /app/app
+COPY backend/assets/3d /app/assets/3d
 COPY backend/seed /app/seed
 COPY docs/datasets /app/datasets
 

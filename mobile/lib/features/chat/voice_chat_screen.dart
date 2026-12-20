@@ -27,6 +27,7 @@ import 'modify_draft_screen.dart';
 import 'voice_3d_assistant_sheet.dart';
 import 'voice_hardware_service.dart';
 import 'draft_location.dart';
+import 'classification_screen.dart';
 
 /// Default centre tab (index 1): Voice-first conversational grievance intake,
 /// AI Draft preview, Modify Draft launcher, and Citizen Confirmation Gate.
@@ -367,6 +368,7 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
 
     final approved = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
@@ -374,7 +376,7 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
       builder: (ctx) {
         final sheetColors = ctx.appColors;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               AppSpacing.s20,
               AppSpacing.s12,
@@ -420,10 +422,12 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                         ),
                       ),
                       const SizedBox(height: AppSpacing.s4),
-                      Text(
-                        '${draft.categoryDisplay} · ${draft.location}',
-                        style: ctx.appText.bodyLarge,
-                      ),
+                      DraftRoutingDetails(draft: draft, strings: strings),
+                      if (draft.location.isNotEmpty) ...[
+                        const SizedBox(height: AppSpacing.s8),
+                        Text(strings.locationField, style: ctx.appText.bodySmall),
+                        Text(draft.location, style: ctx.appText.bodyLarge),
+                      ],
                     ],
                   ),
                 ),
@@ -824,8 +828,8 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                                   'SUBMITTED' &&
                                               msg.analysis?.isQuery == false &&
                                               msg.agentSteps.any((step) =>
-                                                  step.id ==
-                                                  'intake_draft')) ...[
+                                                  step.id == 'intake_draft' ||
+                                                  step.id == 'intake')) ...[
                                             AiAgentPlanningCard(
                                               isGenerating: false,
                                               speechLangCode:
@@ -893,8 +897,9 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                             final fresh = await ref
                                                 .read(chatProvider.notifier)
                                                 .refreshTicketForChat(ticketId);
-                                            if (!mounted || !context.mounted)
+                                            if (!mounted || !context.mounted) {
                                               return;
+                                            }
                                             _showTicketStatusSheet(
                                               context,
                                               fresh ?? msg.liveTicket,
@@ -1081,6 +1086,15 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                           label: strings.manualReportButton,
                                           variant: HealthOsChipVariant.outline,
                                           onTap: _openManualReportForm,
+                                        ),
+                                        HealthOsChip(
+                                          label: classificationTitle(strings.language),
+                                          variant: HealthOsChipVariant.outline,
+                                          onTap: () => Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) => ClassificationScreen(initial: _composerController.text),
+                                            ),
+                                          ),
                                         ),
                                       ],
                                     ),

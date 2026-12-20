@@ -16,12 +16,11 @@ if str(_BACKEND_DIR) not in sys.path:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import assets, assets_3d, auth, chat, grievances, intelligence, media, operations, translate, tts
+from app.api import classification, assets, assets_3d, auth, chat, grievances, intelligence, media, operations, translate
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, mongo_status
 from app.core.llm import get_llm_client
 from app.core.tracing import langfuse_health
-from app.core.tts import schedule_tts_prewarm, tts_health
 from app.db.models import CategoryMaster, Incident, Ticket
 from app.services.vector import get_vector_store
 
@@ -30,9 +29,8 @@ logger = logging.getLogger("voice2fix.main")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize SQLite WAL schema cleanly and prewarm OmniVoice in background."""
+    """Initialize database schema cleanly on startup."""
     init_db()
-    schedule_tts_prewarm()
     yield
 
 
@@ -75,10 +73,10 @@ def create_app() -> FastAPI:
         translate.router,
         media.router,
         chat.router,
+        classification.router,
         grievances.router,
         intelligence.router,
         operations.router,
-        tts.router,
         assets_3d.router,
     ):
         application.include_router(r)
@@ -111,7 +109,7 @@ def create_app() -> FastAPI:
             "vector_store": get_vector_store().status(),
             "langfuse": langfuse_health(verify_live=False),
             "llm": get_llm_client().health(),
-            "tts": tts_health(),
+            "tts": {"provider": "client_tts", "mode": "normal_voice", "ready": True},
             "counts": counts,
             "data_provenance": {
                 "status": "synthetic_evaluation_data" if is_synthetic_dataset else "operator_source_unverified",

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlalchemy.orm import Session
 
 from app.agents import rag
@@ -148,51 +148,66 @@ def get_review_queue(
     status_filter: str | None = Query(default=None, alias="status"),
     q: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    created_since: datetime | None = Query(default=None),
     user: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return Command Centre Review Queue with strict RBAC/Identity-Hiding masking."""
-    tickets = (
-        db.query(Ticket)
-        .order_by(Ticket.priority_score.desc(), Ticket.created_at.desc())
-        .limit(limit)
-        .all()
-    )
+    query = db.query(Ticket)
+    if created_since is not None:
+        if created_since.tzinfo:
+            created_since = created_since.astimezone(timezone.utc)
+        query = query.filter(Ticket.created_at >= created_since)
+    tickets = query.order_by(
+        Ticket.priority_score.desc(), Ticket.created_at.desc(), Ticket.ticket_id
+    ).offset(offset).limit(limit).all()
     active_filter = (filter_mode or flag or "").strip().lower()
     search_term = (q or "").strip().lower()
 
+    # A district or report page can request hundreds of tickets. Fetch each
+    # related record type once, keeping only the latest row for each ticket.
+    if not tickets:
+        return {"queue": [], "total": 0, "next_offset": None}
+    ticket_ids = [ticket.ticket_id for ticket in tickets]
+
+    def latest_by_ticket(model: Any, key: Any, *criteria: Any) -> dict[str, Any]:
+        rank = func.row_number().over(
+            partition_by=model.ticket_id,
+            order_by=(model.created_at.desc(), key.desc()),
+        )
+        ranked = (
+            db.query(key.label("record_id"), rank.label("position"))
+            .filter(model.ticket_id.in_(ticket_ids), *criteria)
+            .subquery()
+        )
+        records = db.query(model).join(ranked, key == ranked.c.record_id).filter(ranked.c.position == 1)
+        return {record.ticket_id: record for record in records}
+
+    policies = latest_by_ticket(PolicyDecision, PolicyDecision.decision_id)
+    risks = latest_by_ticket(RiskAssessment, RiskAssessment.assessment_id)
+    alerts = latest_by_ticket(Alert, Alert.alert_id, Alert.state.in_(("OPEN", "ESCALATED")))
+    incident_ids = {ticket.incident_id for ticket in tickets if ticket.incident_id}
+    incidents = {
+        inc.incident_id: inc for inc in db.query(Incident).filter(Incident.incident_id.in_(incident_ids))
+    }
     items: list[dict[str, Any]] = []
     for t in tickets:
-        pol = (
-            db.query(PolicyDecision)
-            .filter(PolicyDecision.ticket_id == t.ticket_id)
-            .order_by(PolicyDecision.created_at.desc())
-            .first()
-        )
-        rsk = (
-            db.query(RiskAssessment)
-            .filter(RiskAssessment.ticket_id == t.ticket_id)
-            .order_by(RiskAssessment.created_at.desc())
-            .first()
-        )
-        alr = (
-            db.query(Alert)
-            .filter(Alert.ticket_id == t.ticket_id, Alert.state.in_(("OPEN", "ESCALATED")))
-            .order_by(Alert.created_at.desc())
-            .first()
-        )
-        inc = db.get(Incident, t.incident_id) if t.incident_id else None
+        pol = policies.get(t.ticket_id)
+        rsk = risks.get(t.ticket_id)
+        alr = alerts.get(t.ticket_id)
+        inc = incidents.get(t.incident_id)
 
         is_restricted = bool(t.restricted or t.sensitive or t.identity_hiding)
         is_privileged = user.role in SENSITIVE_ROLES
         decision = pol.decision if pol else ("HUMAN_REVIEW_RESTRICTED" if is_restricted else "HUMAN_REVIEW")
-        conf_final = pol.confidence_final if pol else 0.7
+        conf_final = pol.confidence_final if pol else None
 
         if status_filter and t.status.upper() != status_filter.upper():
             continue
         if active_filter == "restricted" and not is_restricted:
             continue
-        if active_filter in {"low_confidence", "low-confidence"} and conf_final >= 0.65:
+        if active_filter in {"low_confidence", "low-confidence"} and (conf_final is None or conf_final >= 0.65):
             continue
         if active_filter == "unmapped" and (not pol or pol.rule_applied != "R-07"):
             continue
@@ -234,9 +249,11 @@ def get_review_queue(
                 "description": desc,
                 "language": t.language,
                 "location": location,
+                "locality": None if is_restricted else t.broad_location_locality,
+                "taluka": None if is_restricted else t.broad_location_taluka,
                 "location_id": "RESTRICTED" if (is_restricted and not is_privileged) else t.location_id,
                 "sentiment": t.sentiment_json,
-                "confidence": pol.confidence_json if pol else {"final": conf_final},
+                "confidence": {**(pol.confidence_json or {}), "final": conf_final} if pol else None,
                 "decision": decision,
                 "rule_applied": pol.rule_applied if pol else ("R-01" if is_restricted else "R-05"),
                 "rule_text": pol.rule_text if pol else "",
@@ -246,6 +263,10 @@ def get_review_queue(
                 "restricted": is_restricted,
                 "duplicate_count": inc.member_count if inc else 1,
                 "sla_days": t.sla_days,
+                "sla_paused": t.sla_paused_at is not None,
+                "resolved_at": t.resolved_at.isoformat() if t.resolved_at else None,
+                "closed_at": t.closed_at.isoformat() if t.closed_at else None,
+                "has_policy_decision": pol is not None,
                 "sla_deadline": t.sla_deadline.isoformat() if t.sla_deadline else None,
                 "alert_level": None if (is_restricted and not is_privileged) else (alr.level if alr else None),
                 "risk_band": rsk.band if rsk else None,
@@ -259,7 +280,7 @@ def get_review_queue(
             }
         )
 
-    return {"queue": items, "total": len(items)}
+    return {"queue": items, "total": len(items), "next_offset": offset + limit if len(tickets) == limit else None}
 
 
 @router.get("/review/{ticket_id}")

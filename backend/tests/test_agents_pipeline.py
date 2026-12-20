@@ -57,7 +57,7 @@ def env_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     reset_tracing_for_tests()
     reset_llm_client_for_tests()
     init_db()
-    run_seed(skip_vectors=True)
+    run_seed(skip_vectors=True, include_test_fixtures=True)
 
     app = create_app()
     with TestClient(app) as tc:
@@ -104,6 +104,10 @@ def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient
     assert draft["version"] == 1
     assert draft["language"] == "mr"
     assert draft["category_id"] == "C001"
+    assert draft["category"] == "Roads and Infrastructure"
+    assert draft["subcategory"] == "Potholes / damaged roads"
+    assert draft["department_id"] == "D001"
+    assert draft["department"] == "Public Works Department"
     assert env_client.get("/api/grievances", headers=cit_hdrs).json()["total"] == 0
 
     # 2. Voice complaint endpoint works gracefully in offline STT fallback mode
@@ -348,7 +352,7 @@ def test_translation_frontend_target_lang_and_live_seed_cluster_predictive(
     q_data = q_res.json()
     assert q_data["intent"] == "query"
     assert q_data["draft"] is None
-    assert len(q_data["agent_steps"]) >= 2
+    assert q_data["agent_steps"] == []
     assert q_data["bot_message"]
     assert len(env_client.get("/api/drafts", headers=cit_hdrs).json()["drafts"]) == before_drafts
 

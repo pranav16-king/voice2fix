@@ -1,7 +1,8 @@
+import '../../theme/workspace.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity,
+  Activity, ChartColumn, ChartPie, Workflow,
   AlertTriangle,
   Building2,
   Check,
@@ -19,7 +20,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Send,
+
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -37,14 +38,16 @@ interface NavItem {
 
 const COMMAND_CENTRE_NAV: NavItem[] = [
   { to: '/cmd/overview', label: 'Overview', icon: LayoutDashboard },
-  { to: '/cmd/queue', label: 'Review Queue', icon: Inbox },
+  { to: '/cmd/queue', label: 'Grievances', icon: Inbox },
   { to: '/cmd/cases', label: 'Cases & Evidence', icon: FolderSearch },
-  { to: '/cmd/duplicates', label: 'Duplicate Groups & Map', icon: MapPin },
+  { to: '/cmd/duplicates', label: 'Map & duplicates', icon: MapPin },
+  { to: '/cmd/analytics', label: 'Analytics', icon: ChartColumn },
   { to: '/cmd/sla', label: 'Predictive SLA', icon: Activity },
-  { to: '/cmd/actions', label: 'Actions & Outbox', icon: Send },
+  { to: '/cmd/actions', label: 'Workflows', icon: Workflow },
   { to: '/cmd/assets', label: 'Departments & Assets', icon: Database },
-  { to: '/cmd/audit', label: 'Audit & Traces', icon: FileText },
-  { to: '/cmd/policy', label: 'Policy Config', icon: SlidersHorizontal },
+  { to: '/cmd/audit', label: 'Observability', icon: FileText },
+  { to: '/cmd/reports', label: 'Reports', icon: ChartPie },
+  { to: '/cmd/policy', label: 'Settings & policy', icon: SlidersHorizontal },
 ];
 
 const DEPARTMENT_NAV: NavItem[] = [
@@ -83,6 +86,7 @@ const SidebarLinkItem: React.FC<{
       to={item.to}
       end={item.to === '/dept'}
       onClick={onNavigate}
+      aria-label={translated}
       title={collapsed ? translated : undefined}
       className={({ isActive }) =>
         `group relative flex items-center h-9 px-3 rounded-[8px] text-[13px] font-semibold transition-colors duration-120 ${
@@ -182,7 +186,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const activeThemeObj = themes.find((t) => t.id === theme) ?? themes[0];
 
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-bg text-ink">
+    <div className="min-h-[100dvh] flex flex-col bg-bg text-ink" data-workspace={location.pathname.startsWith('/cmd') || undefined}>
       {/* 56px Sticky Top Bar (agentgauntlet-design §5) */}
       <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 flex items-center justify-between gap-3 bg-surface hairline-b">
         <div className="flex items-center gap-2.5 min-w-0">

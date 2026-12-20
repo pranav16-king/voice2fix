@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ChartColumn, ChartPie, Activity, Database, FileText, FolderSearch, Inbox, MapPinned, Send, SlidersHorizontal, LayoutDashboard,
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
@@ -11,6 +12,7 @@ import {
   ShieldAlert,
   Smile,
 } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import type { PriorityBand, PriorityFactors, SentimentInfo } from '../../api/types';
 import { useTr } from '../../i18n/TranslatorProvider';
 import { Button, Card } from '../ui/Primitives';
@@ -25,20 +27,26 @@ export interface PageHeaderProps {
 }
 
 export const PageHeader: React.FC<PageHeaderProps> = ({ title, subtitle, actions }) => {
+  const section = useLocation().pathname.split('/')[2];
+  const Icon = ({ analytics: ChartColumn, reports: ChartPie, queue: Inbox, cases: FolderSearch, duplicates: MapPinned, sla: Activity,
+    actions: Send, assets: Database, audit: FileText, policy: SlidersHorizontal } as Record<string, typeof Inbox>)[section] ?? LayoutDashboard;
   const trTitle = useTr(title);
   const trSubtitle = useTr(subtitle ?? '');
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-h-[56px]">
-      <div className="min-w-0">
-        <h1 className="text-[22px] lg:text-[24px] font-bold leading-8 truncate text-ink">
+    <div className="workspace-heading">
+      <div className="workspace-heading-main">
+        <span className="workspace-mark"><Icon aria-hidden="true" /></span>
+        <div className="min-w-0">
+        <h1 className="font-semibold text-ink">
           {trTitle}
         </h1>
         {subtitle ? (
           <p className="text-[13px] leading-5 mt-0.5 text-muted">{trSubtitle}</p>
         ) : null}
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div> : null}
+      </div>
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   );
 };

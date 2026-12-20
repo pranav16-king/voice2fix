@@ -365,7 +365,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[56px]">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-[22px] lg:text-[24px] font-bold leading-8 text-ink">
+            <h1 className="text-[22px] lg:text-[24px] font-semibold leading-8 text-ink">
               {trTitle}
             </h1>
             {effectiveDeptId ? (

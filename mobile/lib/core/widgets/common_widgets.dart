@@ -84,7 +84,7 @@ class _PrimaryButtonState extends State<PrimaryButton> {
               duration: AppMotion.fast,
               curve: AppMotion.ease,
               height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s20),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(AppRadius.full),
@@ -104,23 +104,25 @@ class _PrimaryButtonState extends State<PrimaryButton> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           if (widget.leadingIcon != null) ...[
-                            Icon(widget.leadingIcon, size: 18, color: fg),
-                            const SizedBox(width: AppSpacing.s8),
+                            Icon(widget.leadingIcon, size: 17, color: fg),
+                            const SizedBox(width: 6),
                           ],
                           Flexible(
-                            child: Text(
-                              widget.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.appText.labelLarge?.copyWith(
-                                color: fg,
-                                fontWeight: FontWeight.w500,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                widget.label,
+                                maxLines: 1,
+                                style: context.appText.labelLarge?.copyWith(
+                                  color: fg,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ),
                           if (widget.trailingIcon != null) ...[
-                            const SizedBox(width: AppSpacing.s8),
-                            Icon(widget.trailingIcon, size: 18, color: fg),
+                            const SizedBox(width: 6),
+                            Icon(widget.trailingIcon, size: 17, color: fg),
                           ],
                         ],
                       ),
@@ -146,6 +148,7 @@ class SecondaryButton extends StatefulWidget {
     required this.onPressed,
     this.isLoading = false,
     this.leadingIcon,
+    this.leadingWidget,
     this.fullWidth = true,
   });
 
@@ -153,6 +156,7 @@ class SecondaryButton extends StatefulWidget {
   final VoidCallback? onPressed;
   final bool isLoading;
   final IconData? leadingIcon;
+  final Widget? leadingWidget;
   final bool fullWidth;
 
   @override
@@ -197,7 +201,7 @@ class _SecondaryButtonState extends State<SecondaryButton> {
             child: AnimatedContainer(
               duration: AppMotion.fast,
               height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s20),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(AppRadius.full),
@@ -222,22 +226,27 @@ class _SecondaryButtonState extends State<SecondaryButton> {
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          if (widget.leadingIcon != null) ...[
+                          if (widget.leadingWidget != null) ...[
+                            widget.leadingWidget!,
+                            const SizedBox(width: 6),
+                          ] else if (widget.leadingIcon != null) ...[
                             Icon(
                               widget.leadingIcon,
-                              size: 18,
+                              size: 17,
                               color: colors.textPrimary,
                             ),
-                            const SizedBox(width: AppSpacing.s8),
+                            const SizedBox(width: 6),
                           ],
                           Flexible(
-                            child: Text(
-                              widget.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.appText.labelLarge?.copyWith(
-                                color: colors.textPrimary,
-                                fontWeight: FontWeight.w500,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                widget.label,
+                                maxLines: 1,
+                                style: context.appText.labelLarge?.copyWith(
+                                  color: colors.textPrimary,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ),

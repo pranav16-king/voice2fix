@@ -52,7 +52,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     reset_tracing_for_tests()
     reset_llm_client_for_tests()
     init_db()
-    run_seed(skip_vectors=True)
+    run_seed(skip_vectors=True, include_test_fixtures=True)
 
     app = create_app()
     with TestClient(app) as tc:

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'core/notifications/notification_service.dart';
+import 'core/theme/app_tokens.dart';
 import 'features/auth/auth_provider.dart';
 import 'features/auth/forgot_password_screen.dart';
 import 'features/auth/login_screen.dart';
@@ -96,9 +97,32 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/complaint/:id',
         name: 'complaintDetail',
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final ticketId = state.pathParameters['id'] ?? '';
-          return ComplaintDetailScreen(ticketId: ticketId);
+          return CustomTransitionPage<void>(
+            key: state.pageKey,
+            opaque: false,
+            barrierDismissible: true,
+            barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.44),
+            transitionDuration: AppMotion.sheet,
+            reverseTransitionDuration: AppMotion.tabFade,
+            child: ComplaintDetailScreen(ticketId: ticketId),
+            transitionsBuilder:
+                (context, animation, secondaryAnimation, child) {
+              final curved = CurvedAnimation(
+                parent: animation,
+                curve: AppMotion.sheetSpring,
+                reverseCurve: AppMotion.easeOut,
+              );
+              return SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 1),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: child,
+              );
+            },
+          );
         },
       ),
     ],

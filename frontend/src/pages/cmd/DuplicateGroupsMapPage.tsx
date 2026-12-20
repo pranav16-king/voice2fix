@@ -9,12 +9,11 @@ import {
   Info,
   Layers,
   Link2,
-  MapPin,
   RefreshCw,
   Scissors,
   Users,
 } from 'lucide-react';
-import { CircleMarker, MapContainer, Popup, TileLayer } from 'react-leaflet';
+import { DistrictMap } from './DistrictMap';
 import { toast } from 'sonner';
 import {
   fetchDirectoryDepartments,
@@ -26,14 +25,8 @@ import {
 import { getApiErrorMessage } from '../../api/client';
 import type { IncidentCluster } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
-import { useTheme } from '../../theme/ThemeProvider';
-import { useThemeColors } from '../../theme/useThemeColors';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import { formatConfidence, formatIstShort } from '../../utils/formatters';
-import {
-  getPriorityMapColor,
-  resolveNandedCoords,
-} from '../../utils/nandedGeo';
 import {
   EmptyState,
   ErrorBanner,
@@ -54,9 +47,6 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
-  const { resolvedMode } = useTheme();
-  const themeColors = useThemeColors();
-
   const canAccessRestricted = user?.role === 'sensitive_cell' || user?.role === 'admin';
   const initialIncidentId = searchParams.get('incident') ?? '';
 
@@ -74,9 +64,11 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   );
   const [splitReason, setSplitReason] = useState<string>('');
 
-  const trTitle = useTr('Duplicate Groups & Map');
-  const trSub = useTr('Zero Silent Drops incident clustering and priority-weighted Nanded GIS hotspots');
-  const trMapTitle = useTr('Nanded District GIS Hotspot Map');
+  const trTitle = useTr('Grievance map');
+  const trSub = useTr('Nanded district · Grievance hotspots, taluka activity and duplicate groups');
+  const period = Number(searchParams.get('days'));
+  const days = [7,14,30,90].includes(period) ? period : 7;
+  const setDays = (d:number) => setSearchParams(prev=>{prev.set('days',String(d));return prev;});
   const trTableTitle = useTr('Master Incidents');
   const trMembersTitle = useTr('Linked Citizen Tickets');
   const trNotifyAll = useTr('Notify All Members');
@@ -106,9 +98,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   });
 
   useEffect(() => {
-    if (initialIncidentId) {
-      setSelectedIncidentId(initialIncidentId);
-    }
+    setSelectedIncidentId(initialIncidentId);
   }, [initialIncidentId]);
 
   const visibleIncidents = useMemo(() => {
@@ -165,35 +155,14 @@ export const DuplicateGroupsMapPage: React.FC = () => {
     },
   });
 
-  const tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-  const tileAttribution = '&copy; OpenStreetMap contributors';
-
-  const { mappedIncidents, unmappedIncidents } = useMemo(() => {
-    const mapped: Array<{ inc: IncidentCluster; coords: [number, number] }> = [];
-    const unmapped: IncidentCluster[] = [];
-    for (const inc of visibleIncidents) {
-      const coords = resolveNandedCoords(
-        inc.centroid_lat,
-        inc.centroid_lng,
-        `${inc.location_label} ${inc.location_id}`,
-      );
-      if (coords) {
-        mapped.push({ inc, coords });
-      } else {
-        unmapped.push(inc);
-      }
-    }
-    return { mappedIncidents: mapped, unmappedIncidents: unmapped };
-  }, [visibleIncidents]);
-
   const selectIncident = (incId: string) => {
     const next = selectedIncidentId === incId ? '' : incId;
     setSelectedIncidentId(next);
-    if (next) {
-      setSearchParams({ incident: next });
-    } else {
-      setSearchParams({});
-    }
+    setSearchParams(prev=>{
+      if(next) prev.set('incident',next);
+      else prev.delete('incident');
+      return prev;
+    });
   };
 
   return (
@@ -201,17 +170,20 @@ export const DuplicateGroupsMapPage: React.FC = () => {
       <PageHeader
         title={trTitle}
         subtitle={trSub}
-        actions={
+        actions={<>
+          <select value={days} aria-label="Date range" className="workspace-select" onChange={e=>setDays(Number(e.target.value))}>
+            {[7,14,30,90].map(d=><option key={d} value={d}><Tr text={'Last '+d+' days'}/></option>)}
+          </select>
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => void queryClient.invalidateQueries({ queryKey: ['cmd', 'incidents'] })}
+            onClick={() => void queryClient.invalidateQueries({ queryKey: ['cmd'] })}
             loading={incidentsQuery.isFetching}
             icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
           >
             {trRefresh}
           </Button>
-        }
+        </>}
       />
 
       {incidentsQuery.error ? (
@@ -221,7 +193,17 @@ export const DuplicateGroupsMapPage: React.FC = () => {
         />
       ) : null}
 
-      {/* Filter Bar + Rule 02 Note */}
+      <DistrictMap days={days} initialArea={searchParams.get('area') ?? ''}
+        incidents={incidentsQuery.data ?? []} resetDays={()=>setDays(7)}
+        inspect={id=>{
+          setFilterCategory('');setFilterDept('');setChronicOnly(false);
+          if(selectedIncidentId!==id) selectIncident(id);
+          document.getElementById('incident-register')?.scrollIntoView({behavior:'smooth'});
+        }}/>
+      <div id="incident-register" className="scroll-mt-20">
+        <h2 className="text-[18px] font-semibold text-ink"><Tr text="Duplicate groups"/></h2>
+        <p className="text-muted text-[13px]"><Tr text="All recorded incidents · Inspect linked reports, split a group or notify members."/></p>
+      </div>
       <Card padding="sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
@@ -252,7 +234,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
             </Select>
 
             <label
-              className={`h-10 px-3 rounded-[12px] flex items-center gap-2 text-[13px] font-semibold cursor-pointer whitespace-nowrap border transition-colors ${
+              className={`h-10 px-3 rounded-[8px] flex items-center gap-2 text-[13px] font-medium cursor-pointer whitespace-nowrap border transition-colors ${
                 chronicOnly
                   ? 'bg-block-bg text-block border-block/25'
                   : 'bg-raised text-ink border-line hover:bg-surface'
@@ -269,121 +251,11 @@ export const DuplicateGroupsMapPage: React.FC = () => {
             </label>
           </div>
 
-          <div className="inline-flex items-center gap-1.5 text-[12px] px-3 py-2 rounded-[10px] bg-raised text-muted border border-line">
+          <div className="inline-flex items-center gap-2 text-[12px] px-3 py-2 rounded-[8px] bg-raised text-muted border border-line">
             <Info className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span><Tr text="Rule 02: Map weights & priority scores exclude report count" /></span>
           </div>
         </div>
-      </Card>
-
-      {/* Interactive Leaflet GIS Hotspot Map (Nanded District) */}
-      <Card padding="none" className="overflow-hidden">
-        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <MapPin className="w-4 h-4 text-ink" strokeWidth={1.75} />
-            <h2 className="text-[15px] font-semibold text-ink">
-              {trMapTitle}
-            </h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-block" /> <Tr text="Critical (80+)" />
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-ask" /> <Tr text="High (60–79)" />
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-muted" /> <Tr text="Medium (35–59)" />
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-allow" /> <Tr text="Low (<35)" />
-            </span>
-          </div>
-        </div>
-
-        {mappedIncidents.length > 0 ? (
-          <div className={`h-[360px] w-full relative z-0 ${resolvedMode === 'dark' ? 'v2f-map-dark' : ''}`}>
-            <MapContainer
-              center={mappedIncidents[0].coords}
-              zoom={10}
-              scrollWheelZoom={false}
-              style={{ height: '100%', width: '100%' }}
-            >
-              <TileLayer key={resolvedMode} url={tileUrl} attribution={tileAttribution} />
-              {mappedIncidents.map(({ inc, coords }) => {
-              const color = getPriorityMapColor(inc.priority_score, themeColors);
-              // Radius weighted strictly by priority_score (NOT member_count, per Rule 02)
-              const radius = Math.max(8, Math.min(22, Math.round(inc.priority_score / 5)));
-
-              return (
-                <CircleMarker
-                  key={inc.incident_id}
-                  center={coords}
-                  radius={radius}
-                  pathOptions={{
-                    color,
-                    fillColor: color,
-                    fillOpacity: 0.45,
-                    weight: 2,
-                  }}
-                  eventHandlers={{
-                    click: () => selectIncident(inc.incident_id),
-                  }}
-                >
-                  <Popup>
-                    <div className="text-[12px] leading-5 min-w-[200px]">
-                      <div className="font-mono-code font-bold">{inc.incident_id}</div>
-                      <div className="font-semibold mt-0.5">
-                        {inc.category} · {inc.location_label}
-                      </div>
-                      <div className="mt-1">
-                        <Tr text="Priority Score" />: <strong>{inc.priority_score}/100</strong> ({inc.priority_band})
-                      </div>
-                      <div>
-                        <Tr text="Linked Citizen Reports" />: <strong>×{Math.max(inc.member_count, inc.members.length)}</strong>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => selectIncident(inc.incident_id)}
-                        className="mt-2 underline font-semibold text-left cursor-pointer"
-                      >
-                        <Tr text="Inspect Zero Silent Drops ledger" />
-                      </button>
-                    </div>
-                  </Popup>
-                </CircleMarker>
-              );
-              })}
-            </MapContainer>
-          </div>
-        ) : (
-          <EmptyState
-            icon={<MapPin className="w-6 h-6" />}
-            title="No verified coordinates available"
-            description="Incident locations are listed below. Map pins appear only when a ticket has coordinates from an approved source."
-          />
-        )}
-
-        {unmappedIncidents.length > 0 ? (
-          <div className="px-4 py-2.5 border-t border-line bg-raised text-muted flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <span>
-              <Tr text="Incidents without verified coordinates (excluded from map pins):" />{' '}
-              <strong className="text-ink">{unmappedIncidents.length}</strong>
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {unmappedIncidents.map((u) => (
-                <button
-                  key={u.incident_id}
-                  type="button"
-                  onClick={() => selectIncident(u.incident_id)}
-                  className="font-mono-code text-[11px] px-2 py-0.5 rounded-[6px] bg-surface border border-line text-ink underline decoration-accent decoration-2 underline-offset-4 cursor-pointer hover:opacity-85"
-                >
-                  {u.incident_id}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
       </Card>
 
       {/* Master Incidents Table + Zero Silent Drops Inspector */}
@@ -493,7 +365,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
               <div className="flex flex-col gap-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-mono-code text-[15px] font-bold text-ink">
+                    <div className="font-mono-code text-[15px] font-semibold text-ink">
                       {selectedIncident.incident_id}
                     </div>
                     <div className="text-[13px] mt-0.5 text-muted">

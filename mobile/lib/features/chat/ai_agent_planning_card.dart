@@ -477,14 +477,16 @@ class _AiAgentPlanningCardState extends State<AiAgentPlanningCard> {
 
     if (hasResult) {
       final rows = <(String, String)>[
-        if (draft != null && draft.categoryDisplay.isNotEmpty)
-          (strings.categoryField, draft.categoryDisplay)
-        else if (analysis != null && analysis.category.isNotEmpty)
-          (strings.categoryField, analysis.category),
+        if (draft != null) ...[
+          (strings.departmentLabel, draft.department.isEmpty ? strings.pendingReviewField : draft.department),
+          (strings.mainCategoryField, draft.category.isEmpty ? strings.pendingReviewField : draft.category),
+          (strings.subcategoryField, draft.subcategory.isEmpty ? strings.pendingReviewField : draft.subcategory),
+        ] else if (analysis != null && analysis.category.isNotEmpty)
+          (strings.mainCategoryField, analysis.category),
         if (draft != null && draft.location.isNotEmpty)
           (strings.locationField, draft.location),
         if (draft != null) (strings.urgencyField, draft.urgency.apiValue),
-        if (analysis != null && analysis.department.isNotEmpty)
+        if (draft == null && analysis != null && analysis.department.isNotEmpty)
           (strings.departmentLabel, analysis.department),
         if (analysis != null && analysis.detectedLanguage.isNotEmpty)
           (

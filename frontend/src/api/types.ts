@@ -176,6 +176,12 @@ export type PolicyDecisionType =
   | string;
 
 export interface ReviewQueueItem {
+  locality?: string;
+  taluka?: string;
+  sla_paused?: boolean;
+  resolved_at?: string;
+  closed_at?: string;
+  has_policy_decision?: boolean;
   ticket_id: string;
   incident_id?: string | null;
   category_id: string;

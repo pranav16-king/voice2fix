@@ -11,6 +11,7 @@ import '../../core/config/api_config.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/theme/app_tokens.dart';
 import 'chat_provider.dart';
+import 'local_3d_asset_server.dart';
 import 'robot_web_embed.dart';
 
 /// Launches/toggles the compact movable corner 3D AI Agent inside Chat
@@ -57,19 +58,45 @@ class Voice3dFloatingAgent extends ConsumerStatefulWidget {
       _Voice3dFloatingAgentState();
 }
 
-class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
+class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
+    with SingleTickerProviderStateMixin {
   Timer? _autoRelistenTimer;
+  int _waveSeq = 0;
+  late final AnimationController _auraController = AnimationController(
+    vsync: this,
+    duration: AppMotion.glowBreathing,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableMotion = MediaQuery.of(context).disableAnimations ||
+        !AppMotion.enableContinuousAnimations;
+    if (disableMotion) {
+      _auraController.stop();
+    } else if (!_auraController.isAnimating) {
+      _auraController.repeat(reverse: true);
+    }
+  }
 
   @override
   void dispose() {
     _autoRelistenTimer?.cancel();
+    _auraController.dispose();
     super.dispose();
   }
 
   String _voiceStateFor(ChatState chat) {
     if (chat.isRecording) return 'listening';
-    if (chat.isSending) return 'thinking';
-    if (chat.isSpeaking) return 'speaking';
+    if (chat.isConfirming) return 'researching';
+    if (chat.isSending || chat.isModifying) {
+      return chat.isCheckingIntent ? 'thinking' : 'researching';
+    }
+    if (chat.isSpeaking) {
+      return chat.agentMood == 'sad' ? 'sad' : 'speaking';
+    }
+    if (chat.errorBanner != null || chat.agentMood == 'sad') return 'sad';
+    if (chat.agentMood == 'happy') return 'happy';
     return 'idle';
   }
 
@@ -91,7 +118,10 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
       (prev, next) {
         if (prev == true && !next) {
           _autoRelistenTimer?.cancel();
-          _autoRelistenTimer = Timer(const Duration(milliseconds: 280), () {
+          final currentMood = ref.read(chatProvider).agentMood;
+          final delayMs =
+              (currentMood == 'happy' || currentMood == 'sad') ? 900 : 280;
+          _autoRelistenTimer = Timer(Duration(milliseconds: delayMs), () {
             if (!mounted) return;
             final current = ref.read(chatProvider);
             if (current.is3dAgentVisible &&
@@ -120,11 +150,45 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
           ? '"${chat.livePartialTranscript.trim()}"'
           : '${strings.listeningStatusLabel} ${_fmtTimer(chat.recordingSeconds)}',
       'thinking' => strings.thinkingLabel,
+      'researching' => strings.researchingLabel,
       'speaking' => strings.speakingStatusLabel,
+      'happy' => strings.happyStatusLabel,
+      'sad' => strings.notFoundStatusLabel,
       _ => strings.voice3dTapToListen,
     };
 
-    return GestureDetector(
+    final auraColor = switch (voiceState) {
+      'listening' => HealthOsTokens.greenGlow,
+      'thinking' => HealthOsTokens.lav400,
+      'researching' => HealthOsTokens.blue400,
+      'speaking' => HealthOsTokens.blue300,
+      'happy' => HealthOsTokens.green500,
+      'sad' => HealthOsTokens.orange500,
+      _ => HealthOsTokens.blue300,
+    };
+
+    final bubbleBorderColor = switch (voiceState) {
+      'listening' => HealthOsTokens.green500.withValues(alpha: 0.45),
+      'thinking' => HealthOsTokens.lav400.withValues(alpha: 0.55),
+      'researching' => HealthOsTokens.blue400.withValues(alpha: 0.55),
+      'speaking' => HealthOsTokens.blue600.withValues(alpha: 0.45),
+      'happy' => HealthOsTokens.green500.withValues(alpha: 0.5),
+      'sad' => HealthOsTokens.orange500.withValues(alpha: 0.55),
+      _ => HealthOsTokens.borderHairline,
+    };
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.88, end: 1.0),
+      duration: AppMotion.sheet,
+      curve: AppMotion.sheetSpring,
+      builder: (context, introScale, child) {
+        if (introScale >= 0.999) return child!;
+        return Transform.scale(
+          scale: introScale,
+          child: child,
+        );
+      },
+      child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanStart: widget.onPanStart,
       onPanUpdate: widget.onPanUpdate,
@@ -143,7 +207,9 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
               // Floating speech & emotion bubble ABOVE the 3D robot (no rectangular box behind robot)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Container(
+                child: AnimatedContainer(
+                  duration: AppMotion.fast,
+                  curve: AppMotion.easeOut,
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -152,68 +218,133 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
                   decoration: BoxDecoration(
                     color: HealthOsTokens.bgSurface.withValues(alpha: 0.96),
                     borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: HealthOsTokens.borderHairline),
+                    border: Border.all(color: bubbleBorderColor),
                     boxShadow: AppShadows.shadow2,
                   ),
-                  child: Row(
-                    children: [
-                      if (voiceState == 'listening')
-                        _MiniWaveBarsIndicator(
-                          color: HealthOsTokens.green500,
-                          amplitude: amplitude,
-                        )
-                      else if (voiceState == 'thinking')
-                        const _MiniThinkingDotsIndicator(
-                          color: HealthOsTokens.lav700,
-                        )
-                      else if (voiceState == 'speaking')
-                        const _MiniWaveBarsIndicator(
-                          color: HealthOsTokens.blue600,
-                          amplitude: 0.8,
-                        )
-                      else
-                        Icon(
-                          widget.isDraggingPosition
-                              ? LucideIcons.move
-                              : LucideIcons.gripHorizontal,
-                          size: 12,
-                          color: HealthOsTokens.ink500,
-                        ),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        child: Text(
-                          widget.isDraggingPosition
-                              ? strings.ctrlMove
-                              : statusText,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.appText.labelMedium?.copyWith(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: switch (voiceState) {
-                              'listening' => HealthOsTokens.green700,
-                              'thinking' => HealthOsTokens.lav700,
-                              'speaking' => HealthOsTokens.blue800,
-                              _ => HealthOsTokens.ink900,
-                            },
+                  child: AnimatedSwitcher(
+                    duration: AppMotion.tabFade,
+                    switchInCurve: AppMotion.easeOut,
+                    switchOutCurve: AppMotion.easeOut,
+                    child: Row(
+                      key: ValueKey<String>('$voiceState|$statusText'),
+                      children: [
+                        if (voiceState == 'listening')
+                          _MiniWaveBarsIndicator(
+                            color: HealthOsTokens.green500,
+                            amplitude: amplitude,
+                          )
+                        else if (voiceState == 'thinking')
+                          const _MiniThinkingDotsIndicator(
+                            color: HealthOsTokens.lav700,
+                          )
+                        else if (voiceState == 'researching')
+                          const _MiniThinkingDotsIndicator(
+                            color: HealthOsTokens.blue600,
+                          )
+                        else if (voiceState == 'speaking')
+                          const _MiniWaveBarsIndicator(
+                            color: HealthOsTokens.blue600,
+                            amplitude: 0.8,
+                          )
+                        else if (voiceState == 'happy')
+                          const Icon(
+                            LucideIcons.smile,
+                            size: 13,
+                            color: HealthOsTokens.green700,
+                          )
+                        else if (voiceState == 'sad')
+                          const Icon(
+                            LucideIcons.frown,
+                            size: 13,
+                            color: HealthOsTokens.orange500,
+                          )
+                        else
+                          Icon(
+                            widget.isDraggingPosition
+                                ? LucideIcons.move
+                                : LucideIcons.gripHorizontal,
+                            size: 12,
+                            color: HealthOsTokens.ink500,
+                          ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            widget.isDraggingPosition
+                                ? strings.ctrlMove
+                                : statusText,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.appText.labelMedium?.copyWith(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: switch (voiceState) {
+                                'listening' || 'happy' =>
+                                  HealthOsTokens.green700,
+                                'thinking' => HealthOsTokens.lav700,
+                                'researching' || 'speaking' =>
+                                  HealthOsTokens.blue800,
+                                'sad' => HealthOsTokens.orange500,
+                                _ => HealthOsTokens.ink900,
+                              },
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
 
-              // Transparent 3D WebGL GENKUB Robot floating cleanly without card background;
-              // IgnorePointer lets users drag directly on the 3D model to reposition it anywhere.
+              // Transparent 3D WebGL GENKUB Robot with soft breathing HealthOS glow orb aura behind it;
+              // Tap triggers playful wave & eye expression; drag/long-press repositions anywhere.
               Expanded(
-                child: IgnorePointer(
-                  ignoring: true,
-                  child: _Voice3dRobotStage(
-                    baseUrl: baseUrl,
-                    isDark: false,
-                    voiceState: voiceState,
-                    amplitude: amplitude,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    setState(() => _waveSeq++);
+                  },
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      AnimatedBuilder(
+                        animation: _auraController,
+                        builder: (context, _) {
+                          final breathScale =
+                              0.94 + _auraController.value * 0.12;
+                          return Transform.scale(
+                            scale: breathScale,
+                            child: Container(
+                              width: 112,
+                              height: 112,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: RadialGradient(
+                                  colors: [
+                                    auraColor.withValues(alpha: 0.34),
+                                    auraColor.withValues(alpha: 0.12),
+                                    auraColor.withValues(alpha: 0.0),
+                                  ],
+                                  stops: const [0.0, 0.55, 1.0],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: true,
+                          child: _Voice3dRobotStage(
+                            baseUrl: baseUrl,
+                            isDark: false,
+                            voiceState: voiceState,
+                            amplitude: amplitude,
+                            waveSeq: _waveSeq,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -243,7 +374,9 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
                                   unawaited(notifier.startRecording());
                                 }
                               },
-                        child: Container(
+                        child: AnimatedContainer(
+                          duration: AppMotion.fast,
+                          curve: AppMotion.easeOut,
                           height: 30,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           decoration: BoxDecoration(
@@ -251,7 +384,11 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
                                 ? HealthOsTokens.green500
                                 : (voiceState == 'thinking'
                                     ? HealthOsTokens.lav400
-                                    : HealthOsTokens.ink800),
+                                    : (voiceState == 'researching'
+                                        ? HealthOsTokens.blue600
+                                        : (voiceState == 'sad'
+                                            ? HealthOsTokens.orange500
+                                            : HealthOsTokens.ink800))),
                             borderRadius: BorderRadius.circular(AppRadius.full),
                             boxShadow: AppShadows.shadow2,
                           ),
@@ -319,6 +456,7 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -457,12 +595,14 @@ class _Voice3dRobotStage extends StatefulWidget {
     required this.isDark,
     required this.voiceState,
     required this.amplitude,
+    required this.waveSeq,
   });
 
   final String baseUrl;
   final bool isDark;
   final String voiceState;
   final double amplitude;
+  final int waveSeq;
 
   @override
   State<_Voice3dRobotStage> createState() => _Voice3dRobotStageState();
@@ -472,24 +612,89 @@ class _Voice3dRobotStageState extends State<_Voice3dRobotStage> {
   WebViewController? _webController;
   RobotWebEmbedHandle? _webEmbedHandle;
   String? _webViewerUrl;
+  Timer? _fallbackWatchdog;
+  bool _triedBackendFallback = false;
   bool _webReady = false;
   bool _webError = false;
 
   @override
   void initState() {
     super.initState();
-    _initWebViewIfAvailable();
+    unawaited(_initWebViewIfAvailable());
   }
 
-  void _initWebViewIfAvailable() {
+  String _safeStateParam() {
+    final normalizedState = widget.voiceState.trim().toLowerCase();
+    return switch (normalizedState) {
+      'listening' ||
+      'thinking' ||
+      'researching' ||
+      'speaking' ||
+      'happy' ||
+      'sad' =>
+        normalizedState,
+      _ => 'idle',
+    };
+  }
+
+  String _backendViewerUrl() {
     final themeParam = widget.isDark ? 'dark' : 'light';
-    final url =
-        '${widget.baseUrl}/api/assets/3d/robot-viewer?theme=$themeParam&state=${widget.voiceState}&transparent=1';
-    if (kIsWeb) {
-      _webViewerUrl = url;
+    return '${widget.baseUrl}/api/assets/3d/robot-viewer?theme=$themeParam&state=${_safeStateParam()}&transparent=1';
+  }
+
+  void _armFallbackWatchdog() {
+    _fallbackWatchdog?.cancel();
+    _fallbackWatchdog = Timer(const Duration(seconds: 3), () {
+      if (!mounted || _webReady || _triedBackendFallback) return;
+      _fallbackToBackendViewer();
+    });
+  }
+
+  void _fallbackToBackendViewer() {
+    if (!mounted || _triedBackendFallback) {
+      if (mounted && !_webReady) setState(() => _webError = true);
       return;
     }
+    _triedBackendFallback = true;
+    final fallbackUrl = _backendViewerUrl();
+    if (kIsWeb) {
+      setState(() {
+        _webError = false;
+        _webViewerUrl = fallbackUrl;
+      });
+      return;
+    }
+    final controller = _webController;
+    if (controller != null) {
+      setState(() => _webError = false);
+      unawaited(controller.loadRequest(Uri.parse(fallbackUrl)));
+    } else {
+      setState(() => _webError = true);
+    }
+  }
+
+  Future<void> _initWebViewIfAvailable() async {
+    final themeParam = widget.isDark ? 'dark' : 'light';
+    final safeState = _safeStateParam();
+
+    if (kIsWeb) {
+      _webViewerUrl =
+          'assets/assets/3d/robot_viewer.html?theme=$themeParam&state=$safeState&transparent=1';
+      _armFallbackWatchdog();
+      return;
+    }
+
     if (WebViewPlatform.instance == null) return;
+    final localUrl = await ensureLocal3dViewerUrl(
+      isDark: widget.isDark,
+      voiceState: safeState,
+      transparent: true,
+    );
+    if (!mounted) return;
+
+    final targetUrl = localUrl ?? _backendViewerUrl();
+    if (localUrl == null) _triedBackendFallback = true;
+
     try {
       final controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -499,25 +704,54 @@ class _Voice3dRobotStageState extends State<_Voice3dRobotStage> {
           onMessageReceived: (msg) {
             if (!mounted) return;
             if (msg.message == 'ready') {
-              setState(() => _webReady = true);
+              _fallbackWatchdog?.cancel();
+              setState(() {
+                _webReady = true;
+                _webError = false;
+              });
               _pushVoiceStateToWeb();
             } else if (msg.message.startsWith('error:')) {
-              setState(() => _webError = true);
+              _fallbackToBackendViewer();
             }
           },
         )
         ..setNavigationDelegate(
           NavigationDelegate(
-            onWebResourceError: (_) {
-              if (mounted) setState(() => _webError = true);
+            onPageFinished: (_) {
+              if (!mounted || _webReady) return;
+              // Allow Three.js module + GLB a moment to post 'ready', otherwise ensure visibility
+              Timer(const Duration(milliseconds: 600), () {
+                if (mounted && !_webReady && !_webError) {
+                  setState(() => _webReady = true);
+                  _pushVoiceStateToWeb();
+                }
+              });
+            },
+            onWebResourceError: (err) {
+              if (err.isForMainFrame == true) {
+                _fallbackToBackendViewer();
+              }
             },
           ),
         )
-        ..loadRequest(Uri.parse(url));
-      _webController = controller;
+        ..loadRequest(Uri.parse(targetUrl));
+      _armFallbackWatchdog();
+      setState(() => _webController = controller);
     } catch (_) {
-      _webError = true;
+      _fallbackToBackendViewer();
     }
+  }
+
+  void _sendWaveCommand() {
+    if (kIsWeb) {
+      _webEmbedHandle?.sendCommand('wave');
+      return;
+    }
+    final controller = _webController;
+    if (controller == null || !_webReady) return;
+    unawaited(controller.runJavaScript(
+      "window.robotAction && window.robotAction('wave');",
+    ));
   }
 
   void _pushVoiceStateToWeb() {
@@ -539,10 +773,14 @@ class _Voice3dRobotStageState extends State<_Voice3dRobotStage> {
         (oldWidget.amplitude - widget.amplitude).abs() > 0.06) {
       _pushVoiceStateToWeb();
     }
+    if (oldWidget.waveSeq != widget.waveSeq) {
+      _sendWaveCommand();
+    }
   }
 
   @override
   void dispose() {
+    _fallbackWatchdog?.cancel();
     _webEmbedHandle?.dispose();
     super.dispose();
   }
@@ -556,11 +794,7 @@ class _Voice3dRobotStageState extends State<_Voice3dRobotStage> {
       children: [
         if (showMobileWebView)
           Positioned.fill(
-            child: AnimatedOpacity(
-              opacity: _webReady ? 1 : 0,
-              duration: AppMotion.tabFade,
-              child: WebViewWidget(controller: _webController!),
-            ),
+            child: WebViewWidget(controller: _webController!),
           )
         else if (showBrowserWebGL)
           Positioned.fill(
@@ -572,10 +806,17 @@ class _Voice3dRobotStageState extends State<_Voice3dRobotStage> {
                     _webEmbedHandle = handle;
                     _pushVoiceStateToWeb();
                   },
-                  onReady: _pushVoiceStateToWeb,
-                  onError: () {
-                    if (mounted) setState(() => _webError = true);
+                  onReady: () {
+                    _fallbackWatchdog?.cancel();
+                    if (mounted && !_webReady) {
+                      setState(() {
+                        _webReady = true;
+                        _webError = false;
+                      });
+                    }
+                    _pushVoiceStateToWeb();
                   },
+                  onError: _fallbackToBackendViewer,
                 ) ??
                 const SizedBox.shrink(),
           ),
