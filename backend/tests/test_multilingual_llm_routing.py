@@ -1,9 +1,7 @@
-"""Tests for per-subagent .env API key routing, multi-key backup failover, Whisper STT, and HI/MR/EN live analysis."""
+"""Tests for per-subagent .env API key routing, multi-key backup failover, live voice-to-text contract, and HI/MR/EN live analysis."""
 
 from __future__ import annotations
 
-import io
-import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -147,7 +145,7 @@ def test_backup_failover_rotates_groq_then_openrouter(isolated_env: pytest.Monke
         assert or_attempts == ["sk-or-backup"]
 
 
-def test_silent_wav_never_returns_fake_placeholder_transcript(isolated_env: pytest.MonkeyPatch) -> None:
+def test_audio_upload_endpoint_removed_and_empty_voice_text_rejected(isolated_env: pytest.MonkeyPatch) -> None:
     app = create_app()
     client = TestClient(app)
 
@@ -165,22 +163,16 @@ def test_silent_wav_never_returns_fake_placeholder_transcript(isolated_env: pyte
     token = reg.json()["access_token"]
     hdrs = {"Authorization": f"Bearer {token}"}
 
-    # Generate 0.5s silent WAV container -> faster-whisper decodes valid audio with zero speech -> HTTP 422 (no fake text)
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(16000)
-        wf.writeframes(b"\x00\x00" * 8000)
+    # Audio-file store/send endpoint is removed in favor of live speech-to-text -> text chat messages
+    removed = client.post("/api/chat/voice", headers=hdrs)
+    assert removed.status_code in {404, 405}
 
-    res = client.post(
-        "/api/chat/voice",
+    empty_voice = client.post(
+        "/api/chat/message",
         headers=hdrs,
-        files={"file": ("silence.wav", buf.getvalue(), "audio/wav")},
-        data={"language_hint": "auto"},
+        json={"text": "", "language": "mr", "source_mode": "VOICE"},
     )
-    assert res.status_code == 422
-    assert "Voice note captured while STT provider offline" not in res.text
+    assert empty_voice.status_code == 422
 
 
 def test_multilingual_hi_mr_en_live_analysis_and_spoken_reply(isolated_env: pytest.MonkeyPatch) -> None:

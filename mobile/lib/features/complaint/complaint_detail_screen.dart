@@ -693,7 +693,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
             _ListenAudioPill(
               isPlaying: _isSpeaking,
               label:
-                  '${_isSpeaking ? strings.stopSpeakingLabel : strings.voice3dTapToListen} · $slaChipText',
+                  '${_isSpeaking ? strings.stopSpeakingLabel : strings.listenLabel} · $slaChipText',
               onTap: () => _toggleListenAudio(ticket, strings),
             ),
             StatusChip.fromStatus(ticket.status, strings),

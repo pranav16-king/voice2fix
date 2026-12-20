@@ -645,7 +645,7 @@ class LiveVoiceAnalysis {
 
 enum ChatSender { bot, user, system }
 
-enum ChatMessageKind { text, voice, draft, ticket }
+enum ChatMessageKind { text, draft, ticket }
 
 @immutable
 class RecentChatSession {
@@ -688,19 +688,7 @@ class ChatMessage {
     this.intent,
     this.analysis,
     this.agentSteps = const <AgentTraceStep>[],
-    this.voicePath,
-    this.voiceDurationSeconds = 0,
     this.transcript,
-    this.waveformBars = const <double>[
-      0.35,
-      0.7,
-      0.5,
-      0.9,
-      0.4,
-      0.8,
-      0.6,
-      0.45
-    ],
     this.draftId,
     this.ticketId,
     this.department,
@@ -722,10 +710,7 @@ class ChatMessage {
   final String? intent;
   final LiveVoiceAnalysis? analysis;
   final List<AgentTraceStep> agentSteps;
-  final String? voicePath;
-  final int voiceDurationSeconds;
   final String? transcript;
-  final List<double> waveformBars;
   final String? draftId;
   final String? ticketId;
   final String? department;
@@ -745,12 +730,14 @@ class ChatMessage {
       'system' => ChatSender.system,
       _ => ChatSender.bot,
     };
-    final kind = switch ((json['kind'] ?? 'text').toString()) {
-      'voice' => ChatMessageKind.voice,
+    final rawKind = (json['kind'] ?? 'text').toString();
+    final kind = switch (rawKind) {
       'draft' => ChatMessageKind.draft,
       'ticket' => ChatMessageKind.ticket,
       _ => ChatMessageKind.text,
     };
+    final wasVoiceSource = rawKind == 'voice' ||
+        metadata['source_mode']?.toString().toUpperCase() == 'VOICE';
     final rawSteps = metadata['agent_steps'];
     final steps = rawSteps is List
         ? rawSteps
@@ -767,9 +754,7 @@ class ChatMessage {
       timestamp: DateTime.tryParse((json['created_at'] ?? '').toString()) ??
           DateTime.fromMillisecondsSinceEpoch(0),
       text: (json['text'] ?? '').toString(),
-      transcript: kind == ChatMessageKind.voice
-          ? (json['text'] ?? '').toString()
-          : null,
+      transcript: wasVoiceSource ? (json['text'] ?? '').toString() : null,
       speakText: metadata['speak_text']?.toString(),
       intent: metadata['intent']?.toString(),
       analysis: rawAnalysis is Map<String, dynamic>
@@ -782,9 +767,8 @@ class ChatMessage {
       liveTicket: rawLiveTicket is Map<String, dynamic>
           ? GrievanceTicket.fromJson(rawLiveTicket)
           : null,
-      isVoiceTurn: kind == ChatMessageKind.voice,
-      voiceReplyOnly: sender == ChatSender.bot &&
-          (metadata['source_mode']?.toString().toUpperCase() == 'VOICE'),
+      isVoiceTurn: sender == ChatSender.user && wasVoiceSource,
+      voiceReplyOnly: sender == ChatSender.bot && wasVoiceSource,
     );
   }
 
@@ -817,10 +801,7 @@ class ChatMessage {
       intent: intent ?? this.intent,
       analysis: analysis ?? this.analysis,
       agentSteps: agentSteps ?? this.agentSteps,
-      voicePath: voicePath,
-      voiceDurationSeconds: voiceDurationSeconds,
       transcript: transcript ?? this.transcript,
-      waveformBars: waveformBars,
       draftId: draftId ?? this.draftId,
       ticketId: ticketId ?? this.ticketId,
       department: department ?? this.department,

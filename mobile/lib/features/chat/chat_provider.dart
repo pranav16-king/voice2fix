@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/network/api_client.dart';
 import '../../core/notifications/notification_service.dart';
-import '../../core/utils/local_file_bytes.dart';
 import '../auth/auth_provider.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
@@ -48,14 +47,12 @@ class ChatState {
     this.intentLanguage,
     this.intentModel,
     this.pendingQueryText,
-    this.isRecording = false,
-    this.isLiveStreaming = false,
+    this.isListening = false,
     this.livePartialTranscript = '',
     this.speechLangCode = 'auto',
     this.autoSpeakReplies = true,
     this.isSpeaking = false,
     this.latestAnalysis,
-    this.recordingSeconds = 0,
     this.waveformLevels = const <double>[0.25, 0.45, 0.3, 0.6, 0.4, 0.5, 0.3],
     this.locationRequest = 0,
     this.isModifying = false,
@@ -64,7 +61,6 @@ class ChatState {
     this.is3dAgentVisible = false,
     this.liveTalkEnabled = true,
     this.agentMood = 'neutral',
-    this.playingMessageId,
     this.errorBanner,
   });
 
@@ -84,14 +80,12 @@ class ChatState {
   final String? intentLanguage;
   final String? intentModel;
   final String? pendingQueryText;
-  final bool isRecording;
-  final bool isLiveStreaming;
+  final bool isListening;
   final String livePartialTranscript;
   final String speechLangCode;
   final bool autoSpeakReplies;
   final bool isSpeaking;
   final LiveVoiceAnalysis? latestAnalysis;
-  final int recordingSeconds;
   final List<double> waveformLevels;
   final int locationRequest;
   final bool isModifying;
@@ -100,7 +94,6 @@ class ChatState {
   final bool is3dAgentVisible;
   final bool liveTalkEnabled;
   final String agentMood;
-  final String? playingMessageId;
   final String? errorBanner;
 
   ChatState copyWith({
@@ -123,15 +116,13 @@ class ChatState {
     String? intentModel,
     String? pendingQueryText,
     bool clearIntentTelemetry = false,
-    bool? isRecording,
-    bool? isLiveStreaming,
+    bool? isListening,
     String? livePartialTranscript,
     String? speechLangCode,
     bool? autoSpeakReplies,
     bool? isSpeaking,
     LiveVoiceAnalysis? latestAnalysis,
     bool clearLatestAnalysis = false,
-    int? recordingSeconds,
     List<double>? waveformLevels,
     int? locationRequest,
     bool? isModifying,
@@ -140,8 +131,6 @@ class ChatState {
     bool? is3dAgentVisible,
     bool? liveTalkEnabled,
     String? agentMood,
-    String? playingMessageId,
-    bool clearPlayingMessage = false,
     String? errorBanner,
     bool clearErrorBanner = false,
   }) {
@@ -178,8 +167,7 @@ class ChatState {
       pendingQueryText: clearIntentTelemetry
           ? null
           : (pendingQueryText ?? this.pendingQueryText),
-      isRecording: isRecording ?? this.isRecording,
-      isLiveStreaming: isLiveStreaming ?? this.isLiveStreaming,
+      isListening: isListening ?? this.isListening,
       livePartialTranscript:
           livePartialTranscript ?? this.livePartialTranscript,
       speechLangCode: speechLangCode ?? this.speechLangCode,
@@ -187,7 +175,6 @@ class ChatState {
       isSpeaking: isSpeaking ?? this.isSpeaking,
       latestAnalysis:
           clearLatestAnalysis ? null : (latestAnalysis ?? this.latestAnalysis),
-      recordingSeconds: recordingSeconds ?? this.recordingSeconds,
       waveformLevels: waveformLevels ?? this.waveformLevels,
       locationRequest: locationRequest ?? this.locationRequest,
       isModifying: isModifying ?? this.isModifying,
@@ -196,22 +183,19 @@ class ChatState {
       is3dAgentVisible: is3dAgentVisible ?? this.is3dAgentVisible,
       liveTalkEnabled: liveTalkEnabled ?? this.liveTalkEnabled,
       agentMood: agentMood ?? this.agentMood,
-      playingMessageId: clearPlayingMessage
-          ? null
-          : (playingMessageId ?? this.playingMessageId),
       errorBanner: clearErrorBanner ? null : (errorBanner ?? this.errorBanner),
     );
   }
 }
 
-/// Manages Voice Chat conversational intake, recording, TTS,
+/// Manages Voice Chat conversational live speech-to-text intake, TTS,
 /// Draft extraction/patch/polish/evidence, and Citizen Confirmation Gate.
 class ChatNotifier extends Notifier<ChatState> {
-  Timer? _recTimer;
+  Timer? _retryListenTimer;
+  int _silentRetryCount = 0;
+  bool _listenStartInFlight = false;
   final LiveSpeechChannel _liveSpeech = LiveSpeechChannel();
   StreamSubscription<LiveSpeechEvent>? _speechSub;
-  Completer<String?>? _speechFinalCompleter;
-  bool _nativeSpeechDisabledForSession = false;
   Completer<void>? _speakCompleter;
   int _speakRequestToken = 0;
 
@@ -221,10 +205,10 @@ class ChatNotifier extends Notifier<ChatState> {
     ref.onDispose(() {
       _speakRequestToken++;
       _completePendingSpeech();
-      _recTimer?.cancel();
+      _retryListenTimer?.cancel();
       unawaited(_speechSub?.cancel());
       unawaited(_liveSpeech.cancelListening());
-      unawaited(hardware.stopAudio());
+      unawaited(hardware.stopSpeaking());
     });
     return ChatState(
       sessionId: _newSessionId(),
@@ -262,7 +246,6 @@ class ChatNotifier extends Notifier<ChatState> {
   Future<void> stopSpeaking() async {
     _speakRequestToken++;
     _completePendingSpeech();
-    await _hardware.stopAudio();
     await _hardware.stopSpeaking();
     if (ref.mounted) {
       state = state.copyWith(isSpeaking: false);
@@ -282,11 +265,19 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   void startNewSession() {
-    _recTimer?.cancel();
+    _retryListenTimer?.cancel();
+    _silentRetryCount = 0;
+    if (state.isListening) {
+      unawaited(cancelListening());
+    }
+    unawaited(stopSpeaking());
     state = ChatState(
       sessionId: _newSessionId(),
       categories: state.categories,
       recentSessions: state.recentSessions,
+      speechLangCode: state.speechLangCode,
+      autoSpeakReplies: state.autoSpeakReplies,
+      liveTalkEnabled: state.liveTalkEnabled,
     );
   }
 
@@ -449,6 +440,10 @@ class ChatNotifier extends Notifier<ChatState> {
   }) async {
     final text = rawText.trim();
     if (text.isEmpty || state.isSending) return;
+    if (state.isListening) {
+      await cancelListening();
+      if (!ref.mounted) return;
+    }
 
     final userMsg = ChatMessage(
       id: 'MSG-U-${DateTime.now().microsecondsSinceEpoch}',
@@ -580,27 +575,9 @@ class ChatNotifier extends Notifier<ChatState> {
     int? resolvedIntentMs;
     String? resolvedIntentReason;
 
-    final listen = userMsg.isVoiceTurn &&
-        state.liveTalkEnabled &&
-        state.is3dAgentVisible &&
-        !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android;
-    final starting = listen ? _startLiveSpeechRecognizer(monitor: true) : null;
     bool pending() =>
         ref.mounted &&
         state.messages.any((m) => m.id == userMsg.id && m.isPending);
-    Future<bool> acceptResponse() async {
-      if (!pending()) return false;
-      if (starting != null && await starting && pending()) {
-        if (_monitoring && _heardSpeech) {
-          await _speechFinalCompleter?.future
-              .timeout(const Duration(seconds: 25), onTimeout: () => null);
-        }
-        if (!pending()) return false;
-        if (_monitoring) await cancelRecording();
-      }
-      return pending();
-    }
 
     if (_openDraft == null &&
         (resolvedIntent == null || resolvedIntent.isEmpty)) {
@@ -644,7 +621,7 @@ class ChatNotifier extends Notifier<ChatState> {
       } on ApiException catch (e) {
         sw.stop();
         if (e.statusCode == 401 || e.statusCode == 403) {
-          if (!await acceptResponse()) return;
+          if (!pending()) return;
           _markMessageFailed(userMsg.id, e.message,
               isOffline: e.isNetworkError || e.isTimeout);
           return;
@@ -679,7 +656,7 @@ class ChatNotifier extends Notifier<ChatState> {
           if (_openDraft != null) 'draft_id': state.activeDraft!.draftId,
         },
       );
-      if (!await acceptResponse()) return;
+      if (!pending()) return;
       if (await _handleDraftAction(userMsg.id, response.data,
           finalSpeech: finalSpeech)) {
         return;
@@ -688,11 +665,11 @@ class ChatNotifier extends Notifier<ChatState> {
         _applyChatResponse(userMsg.id, response.data, speakReply: speakReply);
       }
     } on ApiException catch (e) {
-      if (!await acceptResponse()) return;
+      if (!pending()) return;
       _markMessageFailed(userMsg.id, e.message,
           isOffline: e.isNetworkError || e.isTimeout);
     } catch (_) {
-      if (!await acceptResponse()) return;
+      if (!pending()) return;
       _markMessageFailed(
         userMsg.id,
         'Unable to reach assistant. Check your connection and retry.',
@@ -722,43 +699,55 @@ class ChatNotifier extends Notifier<ChatState> {
     );
   }
 
-  Future<bool> startRecording() async {
-    if (state.isRecording ||
+  /// Starts continuous live speech-to-text streaming and sends recognized text
+  /// directly to `/api/chat/message` (zero audio file saving or uploading).
+  Future<bool> startListening({bool resetSilenceRetries = true}) async {
+    if (state.isListening ||
+        _listenStartInFlight ||
         state.isSending ||
         state.isConfirming ||
         state.isModifying) {
       return false;
     }
-    _liveSpeech.unlockAudioGesture();
-    await stopSpeaking();
-
-    final liveSupported =
-        !_nativeSpeechDisabledForSession && await _liveSpeech.isAvailable();
-    if (!ref.mounted) return false;
-
-    if (liveSupported) {
-      final startedLive = await _startLiveSpeechRecognizer();
-      if (startedLive) return true;
+    _listenStartInFlight = true;
+    _retryListenTimer?.cancel();
+    if (resetSilenceRetries) {
+      _silentRetryCount = 0;
     }
-    return _startHardwareAudioRecorder();
+    try {
+      _liveSpeech.unlockAudioGesture();
+      await stopSpeaking();
+
+      final liveSupported = await _liveSpeech.isAvailable();
+      if (!ref.mounted) return false;
+      if (!liveSupported) {
+        state = state.copyWith(
+          isListening: false,
+          livePartialTranscript: '',
+          agentMood: 'sad',
+          errorBanner:
+              'Live speech recognition is unavailable on this device. Please type your message.',
+        );
+        return false;
+      }
+
+      return await _startLiveSpeechRecognizer();
+    } finally {
+      _listenStartInFlight = false;
+    }
   }
 
-  bool _monitoring = false;
-  bool _heardSpeech = false;
-
-  Future<bool> _startLiveSpeechRecognizer({bool monitor = false}) async {
-    _monitoring = monitor;
-    _heardSpeech = false;
-    if (_speechSub != null) await _speechSub?.cancel();
-    if (!ref.mounted || (monitor && !_monitoring)) return false;
-    _speechFinalCompleter = Completer<String?>();
+  Future<bool> _startLiveSpeechRecognizer() async {
+    await _speechSub?.cancel();
+    _speechSub = null;
+    if (!ref.mounted) return false;
     final targetLang = _effectiveSpeechLang;
 
     _speechSub = _liveSpeech.events().listen((event) async {
       if (!ref.mounted) return;
       switch (event.type) {
         case 'rms':
-          if (state.isRecording && state.isLiveStreaming) {
+          if (state.isListening) {
             state = state.copyWith(
               waveformLevels: <double>[
                 ...state.waveformLevels.skip(1),
@@ -768,88 +757,61 @@ class ChatNotifier extends Notifier<ChatState> {
           }
           break;
         case 'speech_start':
-          _heardSpeech = true;
+          _silentRetryCount = 0;
           break;
         case 'partial':
-          if (event.text.isNotEmpty) _heardSpeech = true;
           if (event.text.isNotEmpty) {
+            _silentRetryCount = 0;
             state = state.copyWith(livePartialTranscript: event.text);
           }
           break;
         case 'final':
-          if (monitor &&
-              event.text.isEmpty &&
-              state.livePartialTranscript.isEmpty) {
-            await cancelRecording();
-            return;
-          }
           final txt = event.text.isNotEmpty
               ? event.text
               : state.livePartialTranscript.trim();
-          if (_speechFinalCompleter != null &&
-              !_speechFinalCompleter!.isCompleted) {
-            _speechFinalCompleter!.complete(txt);
-          }
-          if (state.isRecording && state.isLiveStreaming && txt.isNotEmpty) {
-            await _finalizeLiveTranscriptSubmission(txt, targetLang,
-                finalSpeech: event.text.isNotEmpty);
+          if (!state.isListening) return;
+          if (txt.isNotEmpty) {
+            _silentRetryCount = 0;
+            await _finalizeLiveTranscriptSubmission(
+              txt,
+              targetLang,
+              finalSpeech: event.text.isNotEmpty,
+            );
+          } else {
+            await _handleSilentRecognizerStop();
           }
           break;
         case 'error':
           final partial = event.partialText.isNotEmpty
               ? event.partialText
               : state.livePartialTranscript.trim();
+          if (!state.isListening) return;
           if (partial.isNotEmpty) {
-            if (_speechFinalCompleter != null &&
-                !_speechFinalCompleter!.isCompleted) {
-              _speechFinalCompleter!.complete(partial);
-            }
-            if (state.isRecording && state.isLiveStreaming) {
-              await _finalizeLiveTranscriptSubmission(partial, targetLang);
-            }
-          } else {
-            if (monitor) {
-              if (event.errorCode == 6 || event.errorCode == 7) {
-                _heardSpeech = false;
-                await Future<void>.delayed(const Duration(milliseconds: 250));
-                if (!ref.mounted ||
-                    !_monitoring ||
-                    !state.isSending ||
-                    !state.is3dAgentVisible ||
-                    !state.liveTalkEnabled) {
-                  return;
-                }
-                _speechFinalCompleter = Completer<String?>();
-                if (await _liveSpeech.startListening(languageCode: targetLang)) {
-                  return;
-                }
-              }
-              await cancelRecording();
-              return;
-            }
-            // Native SpeechRecognizer unavailable or errored cleanly before any speech -> fall back to audio recorder
-            if (_speechFinalCompleter != null &&
-                !_speechFinalCompleter!.isCompleted) {
-              _speechFinalCompleter!.complete(null);
-            }
-            if (state.isRecording && state.isLiveStreaming) {
-              _recTimer?.cancel();
-              await _speechSub?.cancel();
-              _speechSub = null;
-              await _liveSpeech.cancelListening();
-              // Error codes 3 (audio), 5 (client), 9 (permissions) on vendor stubs -> prefer Whisper recorder fallback.
-              if (event.errorCode == 3 || event.errorCode == 5) {
-                _nativeSpeechDisabledForSession = true;
-              }
-              state = state.copyWith(
-                isRecording: false,
-                isLiveStreaming: false,
-                livePartialTranscript: '',
-                recordingSeconds: 0,
-              );
-              await _startHardwareAudioRecorder();
-            }
+            _silentRetryCount = 0;
+            await _finalizeLiveTranscriptSubmission(partial, targetLang);
+            return;
           }
+          final code = event.errorCode;
+          // Transient timeout / no-match / busy codes while citizen hasn't spoken yet:
+          // cleanly re-arm live speech without recording files or failing.
+          if (code == 6 || code == 7 || code == 8) {
+            await _handleSilentRecognizerStop(busyDelay: code == 8);
+            return;
+          }
+          await _speechSub?.cancel();
+          _speechSub = null;
+          await _liveSpeech.cancelListening();
+          if (!ref.mounted) return;
+          state = state.copyWith(
+            isListening: false,
+            livePartialTranscript: '',
+            agentMood: 'sad',
+            errorBanner: code == 9
+                ? 'Microphone permission is required for live voice input. Please allow it or type your message.'
+                : (event.errorMessage?.trim().isNotEmpty == true
+                    ? '${event.errorMessage}. Tap the assistant to retry or type your message.'
+                    : 'Speech recognition unavailable right now. Please type your message.'),
+          );
           break;
         default:
           break;
@@ -858,113 +820,73 @@ class ChatNotifier extends Notifier<ChatState> {
 
     final ok = await _liveSpeech.startListening(languageCode: targetLang);
     if (!ref.mounted) return false;
-    if (!ok ||
-        (monitor &&
-            (!_monitoring ||
-                !state.is3dAgentVisible ||
-                !state.liveTalkEnabled))) {
-      if (ok) await _liveSpeech.cancelListening();
-      _monitoring = false;
+    if (!ok) {
       await _speechSub?.cancel();
       _speechSub = null;
+      state = state.copyWith(
+        isListening: false,
+        livePartialTranscript: '',
+        agentMood: 'sad',
+        errorBanner:
+            'Could not start live speech recognition. Check microphone permission or type your message.',
+      );
       return false;
     }
 
     state = state.copyWith(
-      isRecording: true,
-      isLiveStreaming: true,
+      isListening: true,
       livePartialTranscript: '',
-      recordingSeconds: 0,
       agentMood: 'neutral',
       clearErrorBanner: true,
     );
-
-    _recTimer?.cancel();
-    _recTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!ref.mounted || !state.isRecording) {
-        timer.cancel();
-        return;
-      }
-      state = state.copyWith(recordingSeconds: state.recordingSeconds + 1);
-    });
     return true;
   }
 
-  Future<bool> _startHardwareAudioRecorder() async {
-    final started = await _hardware.startRecording();
-    if (!ref.mounted) return false;
-
-    if (!started) {
-      state = state.copyWith(
-        agentMood: 'sad',
-        errorBanner:
-            'Microphone unavailable or permission denied. Please type your complaint instead.',
-      );
-      return false;
-    }
-
+  Future<void> _handleSilentRecognizerStop({bool busyDelay = false}) async {
+    await _speechSub?.cancel();
+    _speechSub = null;
+    if (!ref.mounted) return;
     state = state.copyWith(
-      isRecording: true,
-      isLiveStreaming: false,
+      isListening: false,
       livePartialTranscript: '',
-      recordingSeconds: 0,
-      agentMood: 'neutral',
-      clearErrorBanner: true,
     );
-
-    _recTimer?.cancel();
-    _recTimer =
-        Timer.periodic(const Duration(milliseconds: 500), (timer) async {
-      if (!ref.mounted || !state.isRecording) {
-        timer.cancel();
-        return;
-      }
-      final amp = await _hardware.readNormalizedAmplitude();
-      if (!ref.mounted) return;
-      final nextLevels = <double>[...state.waveformLevels.skip(1), amp];
-      final nextSecs = timer.tick % 2 == 0
-          ? state.recordingSeconds + 1
-          : state.recordingSeconds;
-      state = state.copyWith(
-        recordingSeconds: nextSecs,
-        waveformLevels: nextLevels,
-      );
-    });
-    return true;
+    if (state.is3dAgentVisible &&
+        state.liveTalkEnabled &&
+        !state.isSending &&
+        !state.isSpeaking &&
+        _silentRetryCount < 5) {
+      _silentRetryCount++;
+      _retryListenTimer?.cancel();
+      _retryListenTimer =
+          Timer(Duration(milliseconds: busyDelay ? 750 : 400), () {
+        if (!ref.mounted) return;
+        if (state.is3dAgentVisible &&
+            state.liveTalkEnabled &&
+            !state.isSending &&
+            !state.isSpeaking &&
+            !state.isListening) {
+          unawaited(startListening(resetSilenceRetries: false));
+        }
+      });
+    }
   }
 
   Future<void> _finalizeLiveTranscriptSubmission(
-      String spokenText, String targetLang,
-      {bool finalSpeech = false}) async {
-    if (!state.isRecording || !state.isLiveStreaming) return;
+    String spokenText,
+    String targetLang, {
+    bool finalSpeech = false,
+  }) async {
+    if (!state.isListening) return;
     final clean = spokenText.trim();
-    final interrupted = _monitoring;
-    _monitoring = false;
-    _recTimer?.cancel();
+    _retryListenTimer?.cancel();
     final sub = _speechSub;
     _speechSub = null;
     state = state.copyWith(
-      messages: interrupted && clean.isNotEmpty
-          ? state.messages
-              .map((m) => m.isPending && m.isVoiceTurn
-                  ? m.copyWith(isPending: false)
-                  : m)
-              .toList()
-          : state.messages,
-      isRecording: false,
-      isLiveStreaming: false,
+      isListening: false,
       livePartialTranscript: '',
-      recordingSeconds: 0,
     );
     await sub?.cancel();
-    if (!ref.mounted) return;
-    if (clean.isEmpty) {
-      state = state.copyWith(
-        agentMood: 'sad',
-        errorBanner: 'No clear speech captured. Please speak clearly or type.',
-      );
-      return;
-    }
+    if (!ref.mounted || clean.isEmpty) return;
 
     final userMsg = ChatMessage(
       id: 'MSG-LV-${DateTime.now().microsecondsSinceEpoch}',
@@ -994,152 +916,16 @@ class ChatNotifier extends Notifier<ChatState> {
     );
   }
 
-  Future<void> cancelRecording() async {
-    _monitoring = false;
-    if (_speechFinalCompleter?.isCompleted == false) {
-      _speechFinalCompleter!.complete(null);
-    }
-    _recTimer?.cancel();
-    if (state.isLiveStreaming) {
-      await _speechSub?.cancel();
-      _speechSub = null;
-      await _liveSpeech.cancelListening();
-    } else {
-      await _hardware.cancelRecording();
-    }
+  Future<void> cancelListening() async {
+    _retryListenTimer?.cancel();
+    await _speechSub?.cancel();
+    _speechSub = null;
+    await _liveSpeech.cancelListening();
     if (!ref.mounted) return;
     state = state.copyWith(
-      isRecording: false,
-      isLiveStreaming: false,
+      isListening: false,
       livePartialTranscript: '',
-      recordingSeconds: 0,
     );
-  }
-
-  Future<void> stopAndSendRecording() async {
-    if (state.isLiveStreaming) {
-      final partialBeforeStop = state.livePartialTranscript.trim();
-      final nativePartial = await _liveSpeech.stopListening();
-      String? resolved;
-      try {
-        resolved = await _speechFinalCompleter?.future.timeout(
-          const Duration(milliseconds: 1400),
-          onTimeout: () => null,
-        );
-      } catch (_) {
-        resolved = null;
-      }
-      if (!ref.mounted) return;
-      if (!state.isRecording) {
-        // Already submitted by onResults callback while waiting.
-        return;
-      }
-      final candidate = (resolved != null && resolved.trim().isNotEmpty)
-          ? resolved.trim()
-          : (nativePartial.isNotEmpty ? nativePartial : partialBeforeStop);
-      if (candidate.isNotEmpty) {
-        await _finalizeLiveTranscriptSubmission(
-          candidate,
-          _effectiveSpeechLang,
-        );
-        return;
-      }
-      await cancelRecording();
-      state = state.copyWith(
-        errorBanner:
-            'No speech recognized. Please speak clearly in English, Hindi, or Marathi.',
-      );
-      return;
-    }
-
-    _recTimer?.cancel();
-    final duration = state.recordingSeconds > 0 ? state.recordingSeconds : 1;
-    final path = await _hardware.stopRecording();
-    if (!ref.mounted) return;
-    state = state.copyWith(
-      isRecording: false,
-      isLiveStreaming: false,
-      livePartialTranscript: '',
-      recordingSeconds: 0,
-    );
-
-    if (path == null || path.isEmpty) {
-      state = state.copyWith(
-        agentMood: 'sad',
-        errorBanner: 'No audio captured. Please try speaking again or type.',
-      );
-      return;
-    }
-    await sendVoiceFile(filePath: path, durationSeconds: duration);
-  }
-
-  Future<void> sendVoiceFile({
-    String? filePath,
-    Uint8List? bytes,
-    String filename = 'voice_complaint.m4a',
-    int durationSeconds = 4,
-  }) async {
-    final msgId = 'MSG-V-${DateTime.now().microsecondsSinceEpoch}';
-    final voiceMsg = ChatMessage(
-      id: msgId,
-      sender: ChatSender.user,
-      kind: ChatMessageKind.voice,
-      timestamp: DateTime.now(),
-      voicePath: filePath,
-      voiceDurationSeconds: durationSeconds,
-      waveformBars: state.waveformLevels,
-      isPending: true,
-      isVoiceTurn: true,
-    );
-
-    state = state.copyWith(
-      messages: <ChatMessage>[...state.messages, voiceMsg],
-      isSending: true,
-      agentMood: 'neutral',
-      clearErrorBanner: true,
-    );
-
-    try {
-      Uint8List? uploadBytes = bytes;
-      if (uploadBytes == null && filePath != null && filePath.isNotEmpty) {
-        uploadBytes = await readLocalOrBlobBytes(filePath);
-      }
-
-      final entry = MultipartFileEntry(
-        fieldName: 'file',
-        filename: filename,
-        filePath: uploadBytes == null ? filePath : null,
-        bytes: uploadBytes,
-        contentType: DioMediaType.parse('audio/mp4'),
-      );
-
-      final response = await _api.uploadMultipart<dynamic>(
-        '/api/chat/voice',
-        fields: <String, dynamic>{
-          'session_id': state.sessionId,
-          'language': _effectiveSpeechLang,
-          'language_hint': state.speechLangCode,
-          if (_openDraft != null) 'draft_id': state.activeDraft!.draftId,
-        },
-        files: <MultipartFileEntry>[entry],
-      );
-      if (!ref.mounted) return;
-      if (await _handleDraftAction(msgId, response.data)) return;
-      if (ref.mounted) {
-        _applyChatResponse(msgId, response.data, speakReply: true);
-      }
-    } on ApiException catch (e) {
-      if (!ref.mounted) return;
-      _markMessageFailed(msgId, e.message,
-          isOffline: e.isNetworkError || e.isTimeout);
-    } catch (_) {
-      if (!ref.mounted) return;
-      _markMessageFailed(
-        msgId,
-        'Unable to process voice note. Please try typing your complaint.',
-        isOffline: true,
-      );
-    }
   }
 
   void _applyChatResponse(
@@ -2013,47 +1799,27 @@ class ChatNotifier extends Notifier<ChatState> {
     }
   }
 
-  Future<void> togglePlayVoice(ChatMessage message) async {
-    if (state.playingMessageId == message.id) {
-      await _hardware.stopAudio();
-      if (!ref.mounted) return;
-      state = state.copyWith(clearPlayingMessage: true);
-      return;
-    }
-    if (message.voicePath == null) return;
-    state = state.copyWith(playingMessageId: message.id);
-    final ok = await _hardware.playAudio(
-      message.voicePath!,
-      onComplete: () {
-        if (ref.mounted) {
-          state = state.copyWith(clearPlayingMessage: true);
-        }
-      },
-    );
-    if (!ok && ref.mounted) {
-      state = state.copyWith(clearPlayingMessage: true);
-    }
-  }
-
   void unlockAudioGesture() {
     _liveSpeech.unlockAudioGesture();
   }
 
   Future<void> open3dAgentDock({bool autoListen = true}) async {
     _liveSpeech.unlockAudioGesture();
+    _silentRetryCount = 0;
     state = state.copyWith(
       is3dAgentVisible: true,
       agentMood: 'neutral',
       clearErrorBanner: true,
     );
-    if (autoListen && !state.isRecording && !state.isSending) {
-      await startRecording();
+    if (autoListen && !state.isListening && !state.isSending) {
+      await startListening();
     }
   }
 
   Future<void> close3dAgentDock() async {
-    if (state.isRecording || _monitoring) {
-      await cancelRecording();
+    _retryListenTimer?.cancel();
+    if (state.isListening) {
+      await cancelListening();
     }
     await stopSpeaking();
     if (!ref.mounted) return;
@@ -2069,7 +1835,9 @@ class ChatNotifier extends Notifier<ChatState> {
   }
 
   void toggleLiveTalk() {
-    if (_monitoring) unawaited(cancelRecording());
+    if (state.liveTalkEnabled && state.isListening) {
+      unawaited(cancelListening());
+    }
     state = state.copyWith(liveTalkEnabled: !state.liveTalkEnabled);
   }
 
@@ -2083,7 +1851,6 @@ class ChatNotifier extends Notifier<ChatState> {
         _langCode;
     final requestToken = ++_speakRequestToken;
     _completePendingSpeech();
-    await _hardware.stopAudio();
     await _hardware.stopSpeaking();
     if (!ref.mounted || requestToken != _speakRequestToken) return;
 

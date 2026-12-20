@@ -87,7 +87,7 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
   }
 
   String _voiceStateFor(ChatState chat) {
-    if (chat.isRecording) return 'listening';
+    if (chat.isListening) return 'listening';
     if (chat.isConfirming) return 'researching';
     if (chat.isSending || chat.isModifying) {
       return chat.isCheckingIntent ? 'thinking' : 'researching';
@@ -105,12 +105,6 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
     return chat.waveformLevels.last.clamp(0.0, 1.0);
   }
 
-  String _fmtTimer(int secs) {
-    final m = (secs ~/ 60).toString().padLeft(2, '0');
-    final s = (secs % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
   @override
   Widget build(BuildContext context) {
     ref.listen<bool>(
@@ -126,11 +120,11 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
             final current = ref.read(chatProvider);
             if (current.is3dAgentVisible &&
                 current.liveTalkEnabled &&
-                !current.isRecording &&
+                !current.isListening &&
                 !current.isSending &&
                 !current.isSpeaking &&
                 current.errorBanner == null) {
-              unawaited(ref.read(chatProvider.notifier).startRecording());
+              unawaited(ref.read(chatProvider.notifier).startListening());
             }
           });
         }
@@ -148,13 +142,13 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
     final statusText = switch (voiceState) {
       'listening' => chat.livePartialTranscript.trim().isNotEmpty
           ? '"${chat.livePartialTranscript.trim()}"'
-          : '${strings.listeningStatusLabel} ${_fmtTimer(chat.recordingSeconds)}',
+          : strings.listeningStatusLabel,
       'thinking' => strings.thinkingLabel,
       'researching' => strings.researchingLabel,
       'speaking' => strings.speakingStatusLabel,
       'happy' => strings.happyStatusLabel,
       'sad' => strings.notFoundStatusLabel,
-      _ => strings.voice3dTapToListen,
+      _ => strings.voice3dReadyNext,
     };
 
     final auraColor = switch (voiceState) {
@@ -204,105 +198,153 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
           height: Voice3dFloatingAgent.cardHeight,
           child: Column(
             children: [
-              // Floating speech & emotion bubble ABOVE the 3D robot (no rectangular box behind robot)
+              // Compact live speech/emotion bubble + unobtrusive close (X) inline at top
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: AnimatedContainer(
-                  duration: AppMotion.fast,
-                  curve: AppMotion.easeOut,
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: HealthOsTokens.bgSurface.withValues(alpha: 0.96),
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: bubbleBorderColor),
-                    boxShadow: AppShadows.shadow2,
-                  ),
-                  child: AnimatedSwitcher(
-                    duration: AppMotion.tabFade,
-                    switchInCurve: AppMotion.easeOut,
-                    switchOutCurve: AppMotion.easeOut,
-                    child: Row(
-                      key: ValueKey<String>('$voiceState|$statusText'),
-                      children: [
-                        if (voiceState == 'listening')
-                          _MiniWaveBarsIndicator(
-                            color: HealthOsTokens.green500,
-                            amplitude: amplitude,
-                          )
-                        else if (voiceState == 'thinking')
-                          const _MiniThinkingDotsIndicator(
-                            color: HealthOsTokens.lav700,
-                          )
-                        else if (voiceState == 'researching')
-                          const _MiniThinkingDotsIndicator(
-                            color: HealthOsTokens.blue600,
-                          )
-                        else if (voiceState == 'speaking')
-                          const _MiniWaveBarsIndicator(
-                            color: HealthOsTokens.blue600,
-                            amplitude: 0.8,
-                          )
-                        else if (voiceState == 'happy')
-                          const Icon(
-                            LucideIcons.smile,
-                            size: 13,
-                            color: HealthOsTokens.green700,
-                          )
-                        else if (voiceState == 'sad')
-                          const Icon(
-                            LucideIcons.frown,
-                            size: 13,
-                            color: HealthOsTokens.orange500,
-                          )
-                        else
-                          Icon(
-                            widget.isDraggingPosition
-                                ? LucideIcons.move
-                                : LucideIcons.gripHorizontal,
-                            size: 12,
-                            color: HealthOsTokens.ink500,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: AnimatedContainer(
+                        duration: AppMotion.fast,
+                        curve: AppMotion.easeOut,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: HealthOsTokens.bgSurface.withValues(alpha: 0.96),
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          border: Border.all(color: bubbleBorderColor),
+                          boxShadow: AppShadows.shadow2,
+                        ),
+                        child: AnimatedSwitcher(
+                          duration: AppMotion.tabFade,
+                          switchInCurve: AppMotion.easeOut,
+                          switchOutCurve: AppMotion.easeOut,
+                          child: Row(
+                            key: ValueKey<String>('$voiceState|$statusText'),
+                            children: [
+                              if (voiceState == 'listening')
+                                _MiniWaveBarsIndicator(
+                                  color: HealthOsTokens.green500,
+                                  amplitude: amplitude,
+                                )
+                              else if (voiceState == 'thinking')
+                                const _MiniThinkingDotsIndicator(
+                                  color: HealthOsTokens.lav700,
+                                )
+                              else if (voiceState == 'researching')
+                                const _MiniThinkingDotsIndicator(
+                                  color: HealthOsTokens.blue600,
+                                )
+                              else if (voiceState == 'speaking')
+                                const _MiniWaveBarsIndicator(
+                                  color: HealthOsTokens.blue600,
+                                  amplitude: 0.8,
+                                )
+                              else if (voiceState == 'happy')
+                                const Icon(
+                                  LucideIcons.smile,
+                                  size: 13,
+                                  color: HealthOsTokens.green700,
+                                )
+                              else if (voiceState == 'sad')
+                                const Icon(
+                                  LucideIcons.frown,
+                                  size: 13,
+                                  color: HealthOsTokens.orange500,
+                                )
+                              else
+                                Icon(
+                                  widget.isDraggingPosition
+                                      ? LucideIcons.move
+                                      : LucideIcons.gripHorizontal,
+                                  size: 12,
+                                  color: HealthOsTokens.ink500,
+                                ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  widget.isDraggingPosition
+                                      ? strings.ctrlMove
+                                      : statusText,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.appText.labelMedium?.copyWith(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: switch (voiceState) {
+                                      'listening' || 'happy' =>
+                                        HealthOsTokens.green700,
+                                      'thinking' => HealthOsTokens.lav700,
+                                      'researching' || 'speaking' =>
+                                        HealthOsTokens.blue800,
+                                      'sad' => HealthOsTokens.orange500,
+                                      _ => HealthOsTokens.ink900,
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            widget.isDraggingPosition
-                                ? strings.ctrlMove
-                                : statusText,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.appText.labelMedium?.copyWith(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: switch (voiceState) {
-                                'listening' || 'happy' =>
-                                  HealthOsTokens.green700,
-                                'thinking' => HealthOsTokens.lav700,
-                                'researching' || 'speaking' =>
-                                  HealthOsTokens.blue800,
-                                'sad' => HealthOsTokens.orange500,
-                                _ => HealthOsTokens.ink900,
-                              },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: strings.voice3dBackToChat,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(AppRadius.full),
+                          onTap: () {
+                            _autoRelistenTimer?.cancel();
+                            unawaited(notifier.close3dAgentDock());
+                          },
+                          child: Container(
+                            width: 26,
+                            height: 26,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: HealthOsTokens.bgSurface
+                                  .withValues(alpha: 0.96),
+                              border: Border.all(
+                                color: HealthOsTokens.borderHairline,
+                              ),
+                              boxShadow: AppShadows.shadow2,
+                            ),
+                            child: const Icon(
+                              LucideIcons.x,
+                              size: 12,
+                              color: HealthOsTokens.ink800,
                             ),
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
 
               // Transparent 3D WebGL GENKUB Robot with soft breathing HealthOS glow orb aura behind it;
-              // Tap triggers playful wave & eye expression; drag/long-press repositions anywhere.
+              // Tap triggers playful wave & resumes live listening cleanly; drag/long-press repositions anywhere.
               Expanded(
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
                   onTap: () {
                     HapticFeedback.lightImpact();
+                    notifier.unlockAudioGesture();
                     setState(() => _waveSeq++);
+                    if (chat.isSpeaking) {
+                      unawaited(notifier.stopSpeaking().then((_) {
+                        if (mounted) {
+                          unawaited(notifier.startListening());
+                        }
+                      }));
+                    } else if (!chat.isListening && !chat.isSending) {
+                      unawaited(notifier.startListening());
+                    }
                   },
                   child: Stack(
                     alignment: Alignment.center,
@@ -315,8 +357,8 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
                           return Transform.scale(
                             scale: breathScale,
                             child: Container(
-                              width: 112,
-                              height: 112,
+                              width: 118,
+                              height: 118,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
                                 gradient: RadialGradient(
@@ -346,111 +388,6 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
                       ),
                     ],
                   ),
-                ),
-              ),
-
-              // Compact floating micro controls tucked neatly under the robot
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(AppRadius.full),
-                        onTap: chat.isSending && !chat.isRecording
-                            ? null
-                            : () {
-                                HapticFeedback.mediumImpact();
-                                notifier.unlockAudioGesture();
-                                _autoRelistenTimer?.cancel();
-                                if (chat.isRecording) {
-                                  unawaited(notifier.stopAndSendRecording());
-                                } else {
-                                  if (chat.isSpeaking) {
-                                    unawaited(notifier.stopSpeaking());
-                                  }
-                                  unawaited(notifier.startRecording());
-                                }
-                              },
-                        child: AnimatedContainer(
-                          duration: AppMotion.fast,
-                          curve: AppMotion.easeOut,
-                          height: 30,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          decoration: BoxDecoration(
-                            color: chat.isRecording
-                                ? HealthOsTokens.green500
-                                : (voiceState == 'thinking'
-                                    ? HealthOsTokens.lav400
-                                    : (voiceState == 'researching'
-                                        ? HealthOsTokens.blue600
-                                        : (voiceState == 'sad'
-                                            ? HealthOsTokens.orange500
-                                            : HealthOsTokens.ink800))),
-                            borderRadius: BorderRadius.circular(AppRadius.full),
-                            boxShadow: AppShadows.shadow2,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                chat.isRecording
-                                    ? LucideIcons.square
-                                    : LucideIcons.mic,
-                                size: 13,
-                                color: voiceState == 'thinking'
-                                    ? HealthOsTokens.ink900
-                                    : HealthOsTokens.onDark,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                chat.isRecording
-                                    ? strings.voice3dStopListening
-                                    : strings.voice3dTapToListen,
-                                style: context.appText.labelMedium?.copyWith(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: voiceState == 'thinking'
-                                      ? HealthOsTokens.ink900
-                                      : HealthOsTokens.onDark,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Tooltip(
-                      message: strings.voice3dBackToChat,
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(AppRadius.full),
-                          onTap: () {
-                            _autoRelistenTimer?.cancel();
-                            unawaited(notifier.close3dAgentDock());
-                          },
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: HealthOsTokens.bgSurface,
-                              boxShadow: AppShadows.shadow2,
-                            ),
-                            child: const Icon(
-                              LucideIcons.x,
-                              size: 13,
-                              color: HealthOsTokens.ink800,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
             ],

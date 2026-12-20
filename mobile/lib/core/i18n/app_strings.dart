@@ -282,13 +282,10 @@ class AppStrings {
   String get chatGreeting => _t('Namaskar. Tell me your civic problem by voice or text in Marathi, Hindi, or English.');
   String get chatSubtitle => _t('AI Civic Intake Assistant');
   String get chatHint => _t('Type or speak your complaint...');
-  String get recordingListening => _t('Listening... tap send when done');
-  String get micUnavailableHint => _t('Microphone unavailable on this device. Please type your complaint or upload a file.');
+  String get listenLabel => _t('Listen');
   String get readAloudTooltip => _t('Read aloud');
-  String get viewTranscript => _t('Transcript');
   String get sendMessageTooltip => _t('Send message');
-  String get startRecordingTooltip => _t('Record voice complaint');
-  String get cancelRecordingTooltip => _t('Cancel recording');
+  String get toggleVoiceAssistantTooltip => _t('Toggle AI Voice Assistant');
   String get attachPhotoTooltip => _t('Attach evidence photo');
   String get aiDraftBadge => _t('AI-generated draft · Please verify');
   String get aiConfidenceLabel => _t('AI confidence');
@@ -601,16 +598,6 @@ class AppStrings {
 
   String get voice3dTitle => _t('3D Voice AI');
 
-  String get voice3dSubtitle => _t('Listen, speak & get instant answers');
-
-  String get voice3dTapToListen => _t('Listen');
-
-  String get voice3dStopAndSend => _t('Send');
-
-  String get voice3dStopListening => _t('Stop listening');
-
-  String get voice3dReplaySpeak => _t('Speak');
-
   String get voice3dBackToChat => _t('Back to Chat');
 
   String get manualReportButton => _t('Manual Form');
@@ -644,8 +631,6 @@ class AppStrings {
   String get voice3dBubbleHere => _t("I'm here! Please tell me your issue...");
 
   String get voice3dSpeakClearly => _t('Please speak clearly');
-
-  String get voice3dTapToStop => _t('Tap again to stop');
 
   String get voice3dReadyNext => _t('How else can I help you?');
 
@@ -793,13 +778,10 @@ class AppStrings {
     'Namaskar. Tell me your civic problem by voice or text in Marathi, Hindi, or English.',
     'AI Civic Intake Assistant',
     'Type or speak your complaint...',
-    'Listening... tap send when done',
-    'Microphone unavailable on this device. Please type your complaint or upload a file.',
+    'Listen',
     'Read aloud',
-    'Transcript',
     'Send message',
-    'Record voice complaint',
-    'Cancel recording',
+    'Toggle AI Voice Assistant',
     'Attach evidence photo',
     'AI-generated draft · Please verify',
     'AI confidence',
@@ -980,10 +962,6 @@ class AppStrings {
     'Photo (Optional)',
     'Ask anything, check status, or describe a problem...',
     '3D Voice AI',
-    'Listen, speak & get instant answers',
-    'Listen',
-    'Send',
-    'Stop listening',
     'Back to Chat',
     'Manual Form',
     'Create Manual Report',
@@ -1000,7 +978,6 @@ class AppStrings {
     'Your AI Voice Assistant',
     "I'm here! Please tell me your issue...",
     'Please speak clearly',
-    'Tap again to stop',
     'How else can I help you?',
     'Zoom',
     'Move',

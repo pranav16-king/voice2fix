@@ -121,9 +121,6 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
     final isAgentOpen = ref.watch(
       chatProvider.select((s) => s.is3dAgentVisible),
     );
-    final isRecording = ref.watch(
-      chatProvider.select((s) => s.isRecording),
-    );
 
     // Keep global SSE / realtime updates active across the entire shell.
     ref.watch(citizenRealtimeProvider);
@@ -276,7 +273,6 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
                           activeIndex: activeIndex,
                           activeAccent: tabAccent,
                           isAgentOpen: isAgentOpen,
-                          isRecording: isRecording,
                           unreadCount: unreadCount,
                           strings: strings,
                           onSelectTab: _selectTab,
@@ -314,7 +310,6 @@ class _HealthOsFloatingDock extends StatefulWidget {
     required this.activeIndex,
     required this.activeAccent,
     required this.isAgentOpen,
-    required this.isRecording,
     required this.unreadCount,
     required this.strings,
     required this.onSelectTab,
@@ -324,7 +319,6 @@ class _HealthOsFloatingDock extends StatefulWidget {
   final int activeIndex;
   final AppScreenAccent activeAccent;
   final bool isAgentOpen;
-  final bool isRecording;
   final int unreadCount;
   final AppStrings strings;
   final ValueChanged<int> onSelectTab;

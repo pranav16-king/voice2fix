@@ -947,6 +947,29 @@ void main() {
     registerFallbackValue(RequestOptions(path: '/'));
     registerFallbackValue(<MultipartFileEntry>[]);
     await _loadAllTestFonts();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.voice2fix.civic/speech'),
+      (call) async {
+        switch (call.method) {
+          case 'isAvailable':
+            return true;
+          case 'startListening':
+            return true;
+          case 'stopListening':
+            return '';
+          case 'cancelListening':
+            return null;
+          default:
+            return null;
+        }
+      },
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.voice2fix.civic/speech_events'),
+      (call) async => null,
+    );
   });
 
   setUp(() {
@@ -1055,7 +1078,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
       expect(find.byKey(const ValueKey('dock_orb_close')), findsOneWidget);
-      expect(find.text('Listen'), findsWidgets);
+      expect(find.text('Listening...'), findsOneWidget);
+      expect(find.text('Listen'), findsNothing);
+      expect(find.text('Stop listening'), findsNothing);
       await _capturePng(tester, '07d_voice_3d_assistant');
 
       // Verify long-press drag moves the 3D AI Agent anywhere on screen cleanly
@@ -1378,8 +1403,7 @@ void main() {
               () => _StaticChatNotifier(
                 const ChatState(
                   sessionId: 'SES-NAV-REC',
-                  isRecording: true,
-                  recordingSeconds: 8,
+                  isListening: true,
                   is3dAgentVisible: true,
                 ),
               ),

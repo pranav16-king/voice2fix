@@ -110,15 +110,26 @@ def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient
     assert draft["department"] == "Public Works Department"
     assert env_client.get("/api/grievances", headers=cit_hdrs).json()["total"] == 0
 
-    # 2. Voice complaint endpoint works gracefully in offline STT fallback mode
+    # 2. Live voice-to-text submission persists as clean 'text' message and drafts cleanly
     voice_res = env_client.post(
-        "/api/chat/voice",
+        "/api/chat/message",
         headers=cit_hdrs,
-        files={"file": ("voice.webm", b"Shivaji Nagar Ward 5 pipeline leakage near market", "audio/webm")},
-        data={"language_hint": "en"},
+        json={
+            "text": "Shivaji Nagar Ward 5 pipeline leakage near market",
+            "language": "en",
+            "source_mode": "VOICE",
+        },
     )
     assert voice_res.status_code == 200
     assert voice_res.json()["draft"]["category_id"] == "C003"
+    voice_session = env_client.get(
+        f"/api/chat/sessions/{voice_res.json()['session_id']}",
+        headers=cit_hdrs,
+    ).json()
+    assert any(
+        m["sender"] == "user" and m["kind"] == "text" and m["metadata"].get("source_mode") == "VOICE"
+        for m in voice_session["messages"]
+    )
 
     # Cancel voice draft so it never becomes a ticket
     cancel_res = env_client.post(f"/api/drafts/{voice_res.json()['draft']['draft_id']}/cancel", headers=cit_hdrs)

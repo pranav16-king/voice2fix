@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -128,7 +128,7 @@ def _persist_chat_turn(
     session.updated_at = datetime.now(timezone.utc)
     db.add(ChatSessionMessage(
         message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-        sender="user", kind="voice" if source_mode == "VOICE" else "text",
+        sender="user", kind="text",
         content=user_text, metadata_json={"source_mode": source_mode},
     ))
     if reply:
@@ -244,50 +244,6 @@ def chat_message(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-
-
-@router.post("/chat/voice")
-async def chat_voice(
-    file: UploadFile = File(...),
-    session_id: str | None = Form(default=None),
-    draft_id: str | None = Form(default=None),
-    language_hint: str | None = Form(default=None),
-    intent: str | None = Form(default=None),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Transcribe citizen voice complaint or query and route via Intent Router or Intake Agent."""
-    audio_bytes = await file.read()
-    llm = get_llm_client("intake")
-    try:
-        stt = llm.transcribe_audio(
-            audio_bytes,
-            filename=file.filename or "voice.webm",
-            content_type=file.content_type or "audio/webm",
-            language_hint=language_hint or user.preferred_language,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-
-    session = _ensure_chat_session(db, user, session_id)
-    res = _draft_action(db, user, session, draft_id, stt["transcript"]) or process_intake_message(
-        db,
-        user=user,
-        text=stt["transcript"],
-        session_id=session.session_id,
-        draft_id=draft_id,
-        language_hint=stt.get("language") or language_hint,
-        source_mode="VOICE",
-        stt_info=stt,
-        intent_hint=intent,
-    )
-    res["transcript"] = stt["transcript"]
-    res["stt"] = stt
-    _persist_chat_turn(
-        db, session=session, user_text=stt["transcript"], source_mode="VOICE", response=res,
-    )
-    res["session_id"] = session.session_id
-    return res
 
 
 @router.get("/chat/sessions")

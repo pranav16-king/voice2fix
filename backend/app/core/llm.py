@@ -1,8 +1,8 @@
-"""Unified Groq + OpenRouter + Gemini LLM, Vision, and Speech-to-Text client.
+"""Unified Groq + OpenRouter + Gemini LLM and Vision client.
 
 Supports dedicated per-subagent API key assignment across all 6 Voice2Fix agents
 plus automatic backup rotation across spare Groq keys, OpenRouter backup keys,
-Gemini (if configured), and local Faster-Whisper STT.
+and Gemini (if configured).
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ from app.core.tracing import get_langfuse_client, observe_agent
 logger = logging.getLogger(__name__)
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
-_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 
 # Dedicated per-agent Groq key mapping (field_name_on_Settings, env_var_name)
@@ -48,12 +47,6 @@ _EXTRA_GROQ_BACKUPS: tuple[tuple[str, str], ...] = (
     ("groq_api_key_pillars", "GROQ_API_KEY_PILLARS"),
     ("groq_api_key_synth", "GROQ_API_KEY_SYNTH"),
 )
-
-_STT_PROMPTS = {
-    "mr": "नमस्कार, माझी नागरी तक्रार आहे. रस्ता खड्डे, पाणी पुरवठा, कचरा, वीज आणि गटार समस्या.",
-    "hi": "नमस्ते, मेरी नागरिक शिकायत है। सड़क गड्ढे, पानी की सप्लाई, कचरा, बिजली और नाली की समस्या।",
-    "auto": "Namaskar माझी तक्रार आहे. नमस्ते मेरी शिकायत है. Civic issue: pothole, water, electricity, garbage.",
-}
 
 _otel_instrumented = False
 _pool_lock = threading.Lock()
@@ -247,8 +240,6 @@ class LLMClient:
             "groq_llm_model": self.settings.groq_llm_model,
             "groq_fallback_llm_model": self.settings.groq_fallback_llm_model,
             "groq_fast_llm_model": self.settings.groq_fast_llm_model,
-            "groq_stt_model": self.settings.groq_stt_model,
-            "faster_whisper_model": self.settings.faster_whisper_model,
             "openrouter_model": self.settings.openrouter_model,
             "gemini_model": self.settings.gemini_model,
             "agent_key_routing": routing,
@@ -456,162 +447,6 @@ class LLMClient:
             )
             return fallback_fn(), fallback_model_name
         return {}, fallback_model_name
-
-    @observe_agent(name="llm_transcribe_audio", as_type="generation")
-    def transcribe_audio(
-        self,
-        audio_bytes: bytes,
-        *,
-        filename: str = "voice.webm",
-        content_type: str = "audio/webm",
-        language_hint: str | None = None,
-    ) -> dict[str, Any]:
-        """Transcribe uploaded audio using configured server-side speech providers."""
-        if not audio_bytes:
-            raise ValueError("Empty audio payload.")
-
-        # Unit tests may pass a UTF-8 fixture in place of a containerized audio file.
-        # This path is explicitly disabled outside APP_ENV=test.
-        is_plain_text_fixture = False
-        utf8_candidate = ""
-        if self.settings.app_env == "test" and audio_bytes:
-            try:
-                decoded = audio_bytes.decode("utf-8").strip()
-                if decoded and all(ch.isprintable() or ch.isspace() for ch in decoded) and not decoded.startswith(("RIFF", "OggS", "fLaC", "\x1aE\xdf\xa3", "ID3")):
-                    # Avoid mistaking binary .m4a (ftyp) header snippets as UTF-8 text
-                    if "ftyp" not in decoded[:24] and len(decoded.split()) >= 2:
-                        is_plain_text_fixture = True
-                        utf8_candidate = decoded
-            except UnicodeDecodeError:
-                pass
-
-        # 1. Groq Whisper STT (skip only on pure plain-text unit fixture)
-        hint_clean = (language_hint or "").strip().lower()[:2]
-        if audio_bytes and not is_plain_text_fixture:
-            key_chain = self.groq_key_chain("intake")
-            stt_models = [self.settings.groq_stt_model]
-            if self.settings.groq_fallback_stt_model and self.settings.groq_fallback_stt_model not in stt_models:
-                stt_models.append(self.settings.groq_fallback_stt_model)
-
-            for key_idx, (slot_name, api_key) in enumerate(key_chain):
-                groq_client = _get_groq_sdk(api_key)
-                for model_idx, stt_model in enumerate(stt_models):
-                    try:
-                        # Lock to Marathi/Hindi only when user explicitly selected them;
-                        # when UI is 'en' or 'auto', allow multilingual auto-detection so EN/HI/MR all work seamlessly!
-                        prompt_txt = _STT_PROMPTS.get(hint_clean if hint_clean in {"mr", "hi"} else "auto", _STT_PROMPTS["auto"])
-                        kwargs: dict[str, Any] = {
-                            "file": (filename, audio_bytes),
-                            "model": stt_model,
-                            "response_format": "verbose_json",
-                            "prompt": prompt_txt,
-                            "temperature": 0.0,
-                        }
-                        if hint_clean in {"mr", "hi"}:
-                            kwargs["language"] = hint_clean
-                        res = groq_client.audio.transcriptions.create(**kwargs)
-                        text = str(getattr(res, "text", "") or "").strip()
-                        raw_lang = str(getattr(res, "language", "") or hint_clean or "en").lower()
-                        lang = (
-                            "mr" if raw_lang.startswith(("mr", "marathi"))
-                            else "hi" if raw_lang.startswith(("hi", "hindi"))
-                            else "en" if raw_lang.startswith(("en", "english"))
-                            else raw_lang[:2]
-                        )
-
-                        # Guard against Whisper outputting Urdu/Arabic script for spoken Hindi/Marathi
-                        if text and (_ARABIC_RE.search(text) or lang in {"ur", "sd", "pa"}):
-                            kwargs["language"] = hint_clean if hint_clean in {"mr", "hi"} else "hi"
-                            kwargs["prompt"] = _STT_PROMPTS[kwargs["language"]]
-                            res = groq_client.audio.transcriptions.create(**kwargs)
-                            text = str(getattr(res, "text", "") or "").strip()
-                            lang = kwargs["language"]
-
-                        if text:
-                            if _DEVANAGARI_RE.search(text) and lang not in {"mr", "hi"}:
-                                lang = hint_clean if hint_clean in {"mr", "hi"} else "hi"
-                            _record_usage(
-                                "stt",
-                                provider="groq",
-                                slot=slot_name,
-                                model=stt_model,
-                                backup_used=(key_idx > 0 or model_idx > 0),
-                            )
-                            return {
-                                "transcript": text,
-                                "language": lang if lang in {"en", "mr", "hi"} else (hint_clean or "en"),
-                                "model": stt_model,
-                                "provider": "groq",
-                                "key_slot": slot_name,
-                                "fallback": False,
-                            }
-                    except Exception as exc:
-                        logger.warning("Groq STT failed on slot=%s model=%s (%s); rotating.", slot_name, stt_model, exc)
-
-        # 2. Gemini Multimodal Audio STT (backup if configured)
-        gemini_client = self._get_gemini()
-        if gemini_client is not None and audio_bytes and not is_plain_text_fixture:
-            try:
-                from google.genai import types
-
-                part = types.Part.from_bytes(data=audio_bytes, mime_type=content_type or "audio/webm")
-                prompt = (
-                    "Transcribe this spoken civic grievance faithfully in its original language "
-                    "(Marathi, Hindi, English, or code-mixed). Output JSON only: "
-                    '{"transcript": "...", "language": "en|mr|hi"}'
-                )
-                resp = gemini_client.models.generate_content(
-                    model=self.settings.gemini_model,
-                    contents=[prompt, part],
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
-                )
-                parsed = extract_json_object(resp.text or "")
-                text = str(parsed.get("transcript") or "").strip()
-                lang = str(parsed.get("language") or language_hint or "en").lower()[:2]
-                if text:
-                    return {
-                        "transcript": text,
-                        "language": lang if lang in {"en", "mr", "hi"} else "en",
-                        "model": self.settings.gemini_model,
-                        "provider": "gemini",
-                        "fallback": False,
-                    }
-            except Exception as exc:
-                logger.warning("Gemini STT failed (%s); trying client/local fallback.", exc)
-
-        # Local offline/on-server Faster-Whisper multilingual STT (EN / HI / MR)
-        if audio_bytes and not is_plain_text_fixture:
-            from app.core.whisper_stt import transcribe_audio_locally
-
-            local_stt = transcribe_audio_locally(
-                audio_bytes,
-                filename=filename,
-                language_hint=language_hint,
-            )
-            if local_stt is not None:
-                _record_usage(
-                    "stt",
-                    provider="faster_whisper_local",
-                    slot="LOCAL_CPU_INT8",
-                    model=str(local_stt.get("model") or "faster-whisper-base"),
-                    backup_used=True,
-                )
-                return local_stt
-
-        # 5. Plain-UTF8 text fixture support (only for test suites passing UTF-8 text as file bytes)
-        if is_plain_text_fixture and utf8_candidate:
-            return {
-                "transcript": utf8_candidate,
-                "language": hint_clean if hint_clean in {"en", "mr", "hi"} else "en",
-                "model": "utf8-text-payload",
-                "provider": "utf8_payload",
-                "fallback": True,
-            }
-
-        raise ValueError(
-            "Speech recognition could not extract spoken words from the audio. "
-            "Please speak clearly in English, Hindi, or Marathi and try again."
-        )
 
     @observe_agent(name="llm_analyze_image", as_type="generation")
     def analyze_image(

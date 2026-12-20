@@ -88,9 +88,6 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
   }
 
   void _startNewChat() {
-    if (ref.read(chatProvider).isRecording) {
-      unawaited(ref.read(chatProvider.notifier).cancelRecording());
-    }
     _composerController.clear();
     ref.read(chatProvider.notifier).startNewSession();
     _scrollToBottom();
@@ -759,11 +756,13 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                           Expanded(
                             child: SingleChildScrollView(
                               controller: _scrollController,
-                              padding: const EdgeInsets.fromLTRB(
+                              padding: EdgeInsets.fromLTRB(
                                 AppSpacing.s20,
                                 AppSpacing.s8,
                                 AppSpacing.s20,
-                                AppSpacing.s16,
+                                chatState.is3dAgentVisible
+                                    ? 132.0
+                                    : AppSpacing.s16,
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -916,28 +915,6 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                           onStartNew: () => ref
                                               .read(chatProvider.notifier)
                                               .startNewSession(),
-                                        ),
-                                      );
-                                    }
-
-                                    if (msg.kind == ChatMessageKind.voice) {
-                                      return Padding(
-                                        padding: const EdgeInsets.only(
-                                            bottom: AppSpacing.s12),
-                                        child: _VoiceMessageBubble(
-                                          message: msg,
-                                          isPlaying:
-                                              chatState.playingMessageId ==
-                                                  msg.id,
-                                          strings: strings,
-                                          onTogglePlay: () => ref
-                                              .read(chatProvider.notifier)
-                                              .togglePlayVoice(msg),
-                                          onRetry: msg.isFailed
-                                              ? () => ref
-                                                  .read(chatProvider.notifier)
-                                                  .retryFailedMessage(msg)
-                                              : null,
                                         ),
                                       );
                                     }
@@ -1176,28 +1153,15 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                               controller: _composerController,
                               focusNode: _composerFocus,
                               hasText: _hasTypedText,
-                              isRecording: chatState.isRecording,
                               is3dAgentOpen: chatState.is3dAgentVisible,
                               isSending: chatState.isSending,
-                              recordingSeconds: chatState.recordingSeconds,
-                              waveformLevels: chatState.waveformLevels,
                               strings: strings,
                               onOpenAttach: () => _showQuickAttachSheet(
                                 chatState.activeDraft,
                               ),
                               onSendText: _sendText,
-                              onStartRecording: () =>
+                              onToggleVoiceAgent: () =>
                                   _open3dVoiceModal(autoListen: true),
-                              onCancelRecording: () {
-                                unawaited(ref
-                                    .read(chatProvider.notifier)
-                                    .cancelRecording());
-                              },
-                              onStopAndSendRecording: () {
-                                unawaited(ref
-                                    .read(chatProvider.notifier)
-                                    .stopAndSendRecording());
-                              },
                             ),
                           ),
                         ],
@@ -1432,132 +1396,6 @@ class _TextMessageBubble extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _VoiceMessageBubble extends StatelessWidget {
-  const _VoiceMessageBubble({
-    required this.message,
-    required this.isPlaying,
-    required this.strings,
-    required this.onTogglePlay,
-    this.onRetry,
-  });
-
-  final ChatMessage message;
-  final bool isPlaying;
-  final AppStrings strings;
-  final VoidCallback onTogglePlay;
-  final VoidCallback? onRetry;
-
-  String _fmtDuration(int seconds) {
-    final m = seconds ~/ 60;
-    final s = (seconds % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final maxWidth = MediaQuery.sizeOf(context).width * 0.80;
-
-    return Align(
-      alignment: Alignment.centerRight,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: Container(
-          padding: const EdgeInsets.all(AppSpacing.s12),
-          decoration: BoxDecoration(
-            color: colors.sentBubble,
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(AppRadius.lg),
-              topRight: Radius.circular(AppRadius.lg),
-              bottomLeft: Radius.circular(AppRadius.lg),
-              bottomRight: Radius.circular(4),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  InkWell(
-                    onTap: onTogglePlay,
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: colors.onPrimary.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        isPlaying ? LucideIcons.pause : LucideIcons.play,
-                        size: 16,
-                        color: colors.onPrimary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.s12),
-                  Row(
-                    children: message.waveformBars.map((level) {
-                      return Container(
-                        width: 3,
-                        height: (level.clamp(0.15, 1.0) * 26).toDouble(),
-                        margin: const EdgeInsets.only(right: 3),
-                        decoration: BoxDecoration(
-                          color: colors.onPrimary.withValues(alpha: 0.85),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      );
-                    }).toList(growable: false),
-                  ),
-                  const SizedBox(width: AppSpacing.s8),
-                  Text(
-                    _fmtDuration(message.voiceDurationSeconds),
-                    style: context.appText.bodySmall?.copyWith(
-                      color: colors.onPrimary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
-              if (message.transcript != null &&
-                  message.transcript!.trim().isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.s8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s8,
-                    vertical: AppSpacing.s4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.onPrimary.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                  ),
-                  child: Text(
-                    message.transcript!,
-                    style: context.appText.bodySmall?.copyWith(
-                      color: colors.onPrimary,
-                    ),
-                  ),
-                ),
-              ],
-              if (message.isFailed && onRetry != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: AppSpacing.s4),
-                  child: TextButton(
-                    onPressed: onRetry,
-                    child: Text(
-                      strings.retryLabel,
-                      style: TextStyle(color: colors.onPrimary),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2127,43 +1965,26 @@ class _ComposerBar extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.hasText,
-    required this.isRecording,
     this.is3dAgentOpen = false,
     required this.isSending,
-    required this.recordingSeconds,
-    required this.waveformLevels,
     required this.strings,
     required this.onOpenAttach,
     required this.onSendText,
-    required this.onStartRecording,
-    required this.onCancelRecording,
-    required this.onStopAndSendRecording,
+    required this.onToggleVoiceAgent,
   });
 
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool hasText;
-  final bool isRecording;
   final bool is3dAgentOpen;
   final bool isSending;
-  final int recordingSeconds;
-  final List<double> waveformLevels;
   final AppStrings strings;
   final VoidCallback onOpenAttach;
   final VoidCallback onSendText;
-  final VoidCallback onStartRecording;
-  final VoidCallback onCancelRecording;
-  final VoidCallback onStopAndSendRecording;
-
-  String _fmtTimer(int secs) {
-    final m = secs ~/ 60;
-    final s = (secs % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
+  final VoidCallback onToggleVoiceAgent;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s16),
       child: Center(
@@ -2178,119 +1999,70 @@ class _ComposerBar extends StatelessWidget {
             decoration: BoxDecoration(
               color: HealthOsTokens.bgSurface,
               borderRadius: BorderRadius.circular(AppRadius.full),
-              border: Border.all(
-                color:
-                    isRecording ? colors.danger : HealthOsTokens.borderHairline,
-              ),
+              border: Border.all(color: HealthOsTokens.borderHairline),
               boxShadow: AppShadows.shadow1,
             ),
-            child: isRecording
-                ? Row(
-                    children: [
-                      HealthOsCircleIconButton(
-                        icon: LucideIcons.x,
-                        tooltip: strings.cancelRecordingTooltip,
-                        iconColor: colors.danger,
-                        onPressed: onCancelRecording,
+            child: Row(
+              children: [
+                // Leading circular add button (36px, --bg-surface-muted)
+                HealthOsCircleIconButton(
+                  icon: LucideIcons.plus,
+                  tooltip: strings.manualReportButton,
+                  onPressed: onOpenAttach,
+                ),
+                const SizedBox(width: AppSpacing.s8),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    focusNode: focusNode,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => onSendText(),
+                    style: context.appText.bodyLarge,
+                    decoration: InputDecoration(
+                      filled: false,
+                      hintText: strings.askOrReportHint,
+                      hintStyle: context.appText.bodyLarge?.copyWith(
+                        color: HealthOsTokens.ink400,
                       ),
-                      Expanded(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            ...waveformLevels.map((lvl) {
-                              return Container(
-                                width: 3,
-                                height: (lvl.clamp(0.15, 1.0) * 20).toDouble(),
-                                margin: const EdgeInsets.only(right: 3),
-                                decoration: BoxDecoration(
-                                  color: HealthOsTokens.green500,
-                                  borderRadius: BorderRadius.circular(2),
-                                ),
-                              );
-                            }),
-                            const SizedBox(width: AppSpacing.s8),
-                            Text(
-                              _fmtTimer(recordingSeconds),
-                              style: context.appText.titleMedium?.copyWith(
-                                color: colors.danger,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      HealthOsCircleIconButton(
-                        icon: LucideIcons.arrowUp,
-                        tooltip: strings.sendMessageTooltip,
-                        backgroundColor: HealthOsTokens.ink800,
-                        iconColor: HealthOsTokens.onDark,
-                        onPressed: onStopAndSendRecording,
-                      ),
-                    ],
-                  )
-                : Row(
-                    children: [
-                      // Leading circular add button (36px, --bg-surface-muted)
-                      HealthOsCircleIconButton(
-                        icon: LucideIcons.plus,
-                        tooltip: strings.manualReportButton,
-                        onPressed: onOpenAttach,
-                      ),
-                      const SizedBox(width: AppSpacing.s8),
-                      Expanded(
-                        child: TextField(
-                          controller: controller,
-                          focusNode: focusNode,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => onSendText(),
-                          style: context.appText.bodyLarge,
-                          decoration: InputDecoration(
-                            filled: false,
-                            hintText: strings.askOrReportHint,
-                            hintStyle: context.appText.bodyLarge?.copyWith(
-                              color: HealthOsTokens.ink400,
-                            ),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            isDense: true,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.s8),
-                      // Trailing circular action button (36px, --bg-surface-muted / ink800 when sending)
-                      Semantics(
-                        button: true,
-                        label: hasText
-                            ? strings.sendMessageTooltip
-                            : strings.startRecordingTooltip,
-                        child: HealthOsCircleIconButton(
-                          icon: hasText
-                              ? LucideIcons.arrowUp
-                              : (is3dAgentOpen
-                                  ? LucideIcons.micOff
-                                  : LucideIcons.mic),
-                          tooltip: hasText
-                              ? strings.sendMessageTooltip
-                              : strings.startRecordingTooltip,
-                          backgroundColor: hasText
-                              ? HealthOsTokens.ink800
-                              : (is3dAgentOpen
-                                  ? HealthOsTokens.lav100
-                                  : HealthOsTokens.bgSurfaceMuted),
-                          iconColor: hasText
-                              ? HealthOsTokens.onDark
-                              : HealthOsTokens.ink800,
-                          onPressed: isSending
-                              ? null
-                              : (hasText ? onSendText : onStartRecording),
-                        ),
-                      ),
-                    ],
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                    ),
                   ),
+                ),
+                const SizedBox(width: AppSpacing.s8),
+                // Trailing circular action button (36px, --bg-surface-muted / ink800 when sending)
+                Semantics(
+                  button: true,
+                  label: hasText
+                      ? strings.sendMessageTooltip
+                      : strings.toggleVoiceAssistantTooltip,
+                  child: HealthOsCircleIconButton(
+                    icon: hasText
+                        ? LucideIcons.arrowUp
+                        : (is3dAgentOpen
+                            ? LucideIcons.micOff
+                            : LucideIcons.mic),
+                    tooltip: hasText
+                        ? strings.sendMessageTooltip
+                        : strings.toggleVoiceAssistantTooltip,
+                    backgroundColor: hasText
+                        ? HealthOsTokens.ink800
+                        : (is3dAgentOpen
+                            ? HealthOsTokens.lav100
+                            : HealthOsTokens.bgSurfaceMuted),
+                    iconColor: hasText
+                        ? HealthOsTokens.onDark
+                        : HealthOsTokens.ink800,
+                    onPressed: isSending
+                        ? null
+                        : (hasText ? onSendText : onToggleVoiceAgent),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

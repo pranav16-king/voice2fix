@@ -1,10 +1,14 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:swag_citizen_mobile/core/i18n/app_strings.dart';
+import 'package:swag_citizen_mobile/core/network/api_client.dart';
 import 'package:swag_citizen_mobile/core/theme/app_theme.dart';
 import 'package:swag_citizen_mobile/core/theme/app_tokens.dart';
 import 'package:swag_citizen_mobile/features/chat/ai_agent_planning_card.dart';
@@ -14,6 +18,8 @@ import 'package:swag_citizen_mobile/features/chat/draft_card_widget.dart';
 import 'package:swag_citizen_mobile/features/chat/voice_3d_assistant_sheet.dart';
 import 'package:swag_citizen_mobile/features/chat/voice_chat_screen.dart';
 import 'package:swag_citizen_mobile/features/dashboard/dashboard_models.dart';
+
+class _MockApiClient extends Mock implements ApiClient {}
 
 class _TestChatNotifier extends ChatNotifier {
   @override
@@ -284,6 +290,151 @@ void main() {
     expect(find.text('HIGH'), findsOneWidget);
     expect(find.text('Track status'), findsOneWidget);
     expect(find.text('View details'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Voice3dFloatingAgent hides Listen/Stop buttons and streams live speech straight to /api/chat/message text',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final mockApi = _MockApiClient();
+    registerFallbackValue(RequestOptions(path: '/'));
+    when(
+      () => mockApi.post<dynamic>(
+        '/api/chat/intent',
+        data: any(named: 'data'),
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((_) async => Response<dynamic>(
+          requestOptions: RequestOptions(path: '/api/chat/intent'),
+          statusCode: 200,
+          data: <String, dynamic>{
+            'intent': 'query',
+            'is_grievance': false,
+            'language': 'en',
+          },
+        ));
+
+    Map<String, dynamic>? sentChatPayload;
+    when(
+      () => mockApi.post<dynamic>(
+        '/api/chat/message',
+        data: any(named: 'data'),
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((inv) async {
+      sentChatPayload = inv.namedArguments[#data] as Map<String, dynamic>?;
+      return Response<dynamic>(
+        requestOptions: RequestOptions(path: '/api/chat/message'),
+        statusCode: 200,
+        data: <String, dynamic>{
+          'session_id': 'SES-VOICE-TEXT',
+          'intent': 'query',
+          'reply': 'Your complaint status is IN_REVIEW.',
+          'speak_text': 'Your complaint status is IN_REVIEW.',
+        },
+      );
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.voice2fix.civic/speech'),
+      (call) async {
+        switch (call.method) {
+          case 'isAvailable':
+          case 'startListening':
+            return true;
+          case 'stopListening':
+            return '';
+          default:
+            return null;
+        }
+      },
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.voice2fix.civic/speech_events'),
+      (call) async => null,
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.voice2fix.civic/speech'),
+        null,
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.voice2fix.civic/speech_events'),
+        null,
+      );
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(mockApi),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(AppLanguage.en),
+          home: const VoiceChatScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tap mic button in composer bar -> opens 3D agent & starts listening cleanly
+    await tester.tap(find.byIcon(LucideIcons.mic).last);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
+    expect(find.text('Listening...'), findsOneWidget);
+    expect(find.text('Listen'), findsNothing);
+    expect(find.text('Stop listening'), findsNothing);
+
+    // Emit partial & final speech recognition events directly through EventChannel codec
+    const codec = StandardMethodCodec();
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+      'com.voice2fix.civic/speech_events',
+      codec.encodeSuccessEnvelope(<String, dynamic>{
+        'type': 'partial',
+        'text': 'Check my report',
+      }),
+      (_) {},
+    );
+    await tester.pump();
+    expect(find.text('"Check my report"'), findsOneWidget);
+
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+      'com.voice2fix.civic/speech_events',
+      codec.encodeSuccessEnvelope(<String, dynamic>{
+        'type': 'final',
+        'text': 'Check my report status',
+      }),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+
+    expect(sentChatPayload?['text'], 'Check my report status');
+    expect(sentChatPayload?['source_mode'], 'VOICE');
+    expect(find.text('Check my report status'), findsOneWidget);
+    expect(find.text('Your complaint status is IN_REVIEW.'), findsOneWidget);
+    // Audio playback bubble (play icon) must never render for voice-to-text messages
+    expect(find.byIcon(LucideIcons.play), findsNothing);
+    expect(find.byIcon(LucideIcons.pause), findsNothing);
+
+    // Re-tapping composer micOff closes the 3D agent cleanly
+    await tester.tap(find.byIcon(LucideIcons.micOff));
+    await tester.pumpAndSettle();
+    expect(find.byType(Voice3dFloatingAgent), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

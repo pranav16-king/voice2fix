@@ -8,12 +8,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SQLITE_PATH=/app/data/voice2fix.db \
     QDRANT_LOCAL_PATH=/app/data/qdrant_local \
     UPLOADS_DIR=/app/data/uploads \
-    HF_HOME=/app/data/hf_cache \
     PORT=8000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    libsndfile1 \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -31,7 +28,7 @@ COPY docs/datasets /app/datasets
 
 # Non-root runtime user with writable data volume
 RUN useradd --create-home --uid 10001 --shell /bin/bash appuser \
-    && mkdir -p /app/data/uploads /app/data/qdrant_local /app/data/hf_cache \
+    && mkdir -p /app/data/uploads /app/data/qdrant_local \
     && chown -R appuser:appuser /app
 
 USER appuser
