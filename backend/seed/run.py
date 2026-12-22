@@ -423,6 +423,8 @@ def run_seed(
                         setattr(hist_obj, k, v)
             hist_count += 1
 
+            from app.agents.predictive.stats import normalize_locality
+
             vector_records.append(
                 {
                     "case_id": gid,
@@ -433,21 +435,29 @@ def run_seed(
                     "category": payload_data["category"],
                     "subcategory": payload_data["subcategory"],
                     "department_id": did,
+                    "taluka": taluka,
+                    "locality": locality,
+                    "normalized_locality": normalize_locality(locality),
                     "broad_location_taluka": taluka,
                     "broad_location_locality": locality,
                     "location_id": loc_id,
+                    "submission_date": sub_date.isoformat() if sub_date else None,
+                    "resolution_date": res_date.isoformat() if res_date else None,
                     "status": payload_data["status"],
                     "resolution_text": payload_data["resolution_text"],
                     "citizen_feedback": payload_data["citizen_feedback"],
                     "priority": payload_data["priority"],
                     "sla_days": sla_days,
                     "resolution_days": res_days,
+                    "resolution_duration_days": res_days,
                     "breached": breached,
+                    "sla_breached": breached,
                     "sensitive": payload_data["sensitive"],
                     "identity_hiding": payload_data["identity_hiding"],
                     "resolution_actor": payload_data["resolution_actor"],
                     "ai_auto_closed": payload_data["ai_auto_closed"],
                     "text_scrubbed": scrubbed,
+                    "embedding_version": "hashed_384_v1",
                 }
             )
 

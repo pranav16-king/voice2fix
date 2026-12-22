@@ -17,6 +17,7 @@ class ApiException implements Exception {
     this.fieldErrors = const <String, String>{},
     this.isNetworkError = false,
     this.isTimeout = false,
+    this.isCancelled = false,
   });
 
   final String message;
@@ -25,6 +26,7 @@ class ApiException implements Exception {
   final Map<String, String> fieldErrors;
   final bool isNetworkError;
   final bool isTimeout;
+  final bool isCancelled;
 
   bool get isUnauthorized => statusCode == 401;
 
@@ -294,7 +296,10 @@ class ApiClient {
           isNetworkError: true,
         );
       case DioExceptionType.cancel:
-        return const ApiException(message: 'Request cancelled.');
+        return const ApiException(
+          message: 'Request cancelled.',
+          isCancelled: true,
+        );
       case DioExceptionType.badResponse:
         break;
     }

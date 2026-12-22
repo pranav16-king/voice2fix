@@ -101,7 +101,14 @@ class Settings(BaseSettings):
     groq_fast_llm_model: str = Field(default="qwen/qwen3.8-27b")
     openrouter_model: str = Field(default="openrouter/auto")
     openrouter_vision_model: str = Field(default="openrouter/auto")
-    gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite")
+    gemini_live_model: str = Field(default="gemini-3.1-flash-live-preview")
+    gemini_live_fallback_model: str = Field(default="gemini-3.8-live")
+    gemini_tts_model: str = Field(default="gemini-3.8-flash-lite-tts")
+    gemini_tts_fallback_model: str = Field(default="gemini-3.1-flash-tts-preview")
+    gemini_stt_model: str = Field(default="gemini-3.5-flash-lite")
+    gemini_voice_name: str = Field(default="Aoede")
+    webrtc_ice_servers: str = Field(default="stun:stun.l.google.com:19302")
 
     # SLA & Action / Channels configuration
     sla_scan_interval_min: int = Field(default=15)

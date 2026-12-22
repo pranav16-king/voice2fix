@@ -19,15 +19,41 @@ import {
   fetchPredictiveRisk,
   triggerPredictiveScan,
 } from '../../api/commandCentre';
-import { getApiErrorMessage } from '../../api/client';
+import { getApiErrorMessage, apiClient } from '../../api/client';
+import type { DepartmentPredictionsResponse } from '../../api/departmentPortal';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import { formatConfidence, formatIstShort, formatPercent } from '../../utils/formatters';
 import { EmptyState, ErrorBanner, PageHeader } from '../../components/cmd/CommandPrimitives';
 import { Button, Card, SkeletonCard, StatusChip, UnverifiedAiBadge } from '../../components/ui/Primitives';
+import { PredictiveIntelligencePanel } from '../dept/PredictiveIntelligencePanel';
+
+interface BacktestSummary {
+  status: string;
+  evaluated_cases: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  fpr: number;
+  fnr: number;
+  brier_score: number;
+  baseline_comparison?: {
+    brier_score: number;
+    brier_improvement: number;
+    baseline_mae_days: number | null;
+  };
+  resolution_evaluation?: {
+    evaluated_cases: number;
+    mae_days: number | null;
+    median_ae_days: number | null;
+    p90_coverage: number | null;
+  };
+  data_provenance?: string;
+}
 
 export const PredictiveSlaPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [riskBandFilter, setRiskBandFilter] = useState<string>('ALL');
+  const [predictionWindow, setPredictionWindow] = useState<7 | 30 | 90>(30);
 
   const trTitle = useTr('Predictive SLA');
   const trSub = useTr('Empirical survival baselines, active breach forecasts, and bottleneck insights');
@@ -60,6 +86,58 @@ export const PredictiveSlaPage: React.FC = () => {
     queryFn: () => fetchBottleneckInsights(),
     staleTime: 30_000,
     retry: 1,
+  });
+
+  const summaryQuery = useQuery({
+    queryKey: ['cmd', 'predictive-summary', predictionWindow],
+    queryFn: async () => {
+      const { data } = await apiClient.get<DepartmentPredictionsResponse>('/predict/summary', {
+        params: { window: predictionWindow },
+      });
+      return data;
+    },
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  const backtestQuery = useQuery({
+    queryKey: ['cmd', 'predictive-backtest'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<BacktestSummary>('/predict/backtest');
+      return data;
+    },
+    staleTime: 120_000,
+    retry: 1,
+  });
+
+  const pipelineStatusQuery = useQuery({
+    queryKey: ['cmd', 'predictive-pipeline-status'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<{
+        historical_archive: { total: number; resolved: number; unresolved_right_censored: number };
+        live_grievances_included: { total: number; resolved: number; unresolved_right_censored: number };
+        total_training_free_observations: number;
+        last_run: { ran_at?: string; trigger?: string } | null;
+      }>('/predict/pipeline/status');
+      return data;
+    },
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  const pipelineRunMutation = useMutation({
+    mutationFn: async () => {
+      const { data } = await apiClient.post<{ message: string }>('/predict/pipeline/run');
+      return data;
+    },
+    onSuccess: (res) => {
+      toast.success(res.message);
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'predictive-pipeline-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'predictive-summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'predictive-risk'] });
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'alerts'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, 'Pipeline refresh failed')),
   });
 
   const scanMutation = useMutation({
@@ -143,6 +221,49 @@ export const PredictiveSlaPage: React.FC = () => {
             void insightsQuery.refetch();
           }}
         />
+      ) : null}
+
+      {/* Live Data Feedback Pipeline Bar */}
+      {pipelineStatusQuery.data?.historical_archive &&
+      pipelineStatusQuery.data?.live_grievances_included ? (
+        <Card padding="sm">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 text-[12px]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted">
+              <span className="font-semibold text-ink">
+                <Tr text="Continuous Data Pipeline" />
+              </span>
+              <span>
+                <Tr text="Archive" />:{' '}
+                <strong className="text-ink tabular-nums">
+                  {pipelineStatusQuery.data.historical_archive.total}
+                </strong>{' '}
+                ({pipelineStatusQuery.data.historical_archive.resolved} resolved,{' '}
+                {pipelineStatusQuery.data.historical_archive.unresolved_right_censored} censored)
+              </span>
+              <span>
+                <Tr text="Live grievances included" />:{' '}
+                <strong className="text-allow tabular-nums">
+                  {pipelineStatusQuery.data.live_grievances_included.total}
+                </strong>{' '}
+                ({pipelineStatusQuery.data.live_grievances_included.resolved} resolved)
+              </span>
+              {pipelineStatusQuery.data.last_run?.ran_at ? (
+                <span className="font-mono-code">
+                  Last run: {formatIstShort(pipelineStatusQuery.data.last_run.ran_at)}
+                </span>
+              ) : null}
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={pipelineRunMutation.isPending}
+              onClick={() => pipelineRunMutation.mutate()}
+              icon={<RefreshCw className="w-3.5 h-3.5" strokeWidth={1.75} />}
+            >
+              <Tr text="Sync New Data & Refresh Stats" />
+            </Button>
+          </div>
+        </Card>
       ) : null}
 
       {riskQuery.data && alertsQuery.data && <div className="workspace-metrics">
@@ -477,6 +598,64 @@ export const PredictiveSlaPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      {/* Unified 3-Output Statistical Intelligence (SLA, Recurrence, Resolution) */}
+      {summaryQuery.data?.sla_state_counts && summaryQuery.data?.recurrence ? (
+        <PredictiveIntelligencePanel
+          data={summaryQuery.data}
+          isLoading={summaryQuery.isLoading}
+          isError={summaryQuery.isError}
+          errorText={summaryQuery.isError ? getApiErrorMessage(summaryQuery.error) : undefined}
+          windowDays={predictionWindow}
+          onChangeWindow={setPredictionWindow}
+          onRetry={() => void summaryQuery.refetch()}
+        />
+      ) : summaryQuery.isError ? (
+        <ErrorBanner
+          message={getApiErrorMessage(summaryQuery.error, 'Unable to load predictive summary')}
+          onRetry={() => void summaryQuery.refetch()}
+        />
+      ) : null}
+
+      {/* Chronological Backtest Evaluation Card (No ML Training, Leak-Free) */}
+      {backtestQuery.data && backtestQuery.data.status === 'OK' ? (
+        <Card className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[15px] font-semibold text-ink">
+                <Tr text="Chronological Backtest Evaluation (Leak-Free)" />
+              </h2>
+              <p className="text-[12px] text-muted">
+                {backtestQuery.data.data_provenance || 'SYNTHETIC_ARCHIVE (evaluation only)'}
+              </p>
+            </div>
+            <StatusChip
+              label={`${backtestQuery.data.evaluated_cases} evaluated cases`}
+              tone="neutral"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-center">
+            {[
+              ['Precision', `${Math.round(backtestQuery.data.precision * 100)}%`],
+              ['Recall', `${Math.round(backtestQuery.data.recall * 100)}%`],
+              ['F1 Score', backtestQuery.data.f1.toFixed(2)],
+              ['Brier', backtestQuery.data.brier_score.toFixed(3)],
+              ['Brier Δ', backtestQuery.data.baseline_comparison?.brier_improvement.toFixed(3) ?? '—'],
+              ['MAE (d)', backtestQuery.data.resolution_evaluation?.mae_days ?? '—'],
+              ['MedAE (d)', backtestQuery.data.resolution_evaluation?.median_ae_days ?? '—'],
+              ['P90 Cov.', backtestQuery.data.resolution_evaluation?.p90_coverage != null ? `${Math.round(backtestQuery.data.resolution_evaluation.p90_coverage * 100)}%` : '—'],
+            ].map(([label, val]) => (
+              <div key={String(label)} className="rounded-[8px] bg-raised border border-line p-2.5">
+                <div className="text-[18px] font-semibold tabular-nums text-ink leading-none">
+                  {val}
+                </div>
+                <div className="text-[11px] text-muted mt-1">{label}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
     </div>
   );
 };

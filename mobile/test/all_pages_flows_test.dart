@@ -1078,6 +1078,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
       expect(find.byKey(const ValueKey('dock_orb_close')), findsOneWidget);
+      expect(find.byKey(const ValueKey('composer_mic_active')), findsOneWidget);
+      expect(find.byIcon(LucideIcons.micOff), findsNothing);
       expect(find.text('Listening...'), findsOneWidget);
       expect(find.text('Listen'), findsNothing);
       expect(find.text('Stop listening'), findsNothing);
@@ -1193,12 +1195,21 @@ void main() {
       await _capturePng(tester, '13_ticket_confirmed');
       expect(tester.takeException(), isNull);
 
-      // 8. Dashboard Overview (Tab 0, Blue) + Reports & Plan (Tab 1, Lavender) + Discover Guide Sheet + Notifications Sheet
+      // 8. Dashboard Overview (Tab 0, Blue) + 5th AI orb connects directly to Chat/Mic + Reports & Plan (Tab 1, Lavender)
       await tester.tap(find.byIcon(LucideIcons.activity));
       await tester.pumpAndSettle();
       expect(find.text('Reports Filed'), findsOneWidget);
       expect(find.text('File New Report'), findsOneWidget);
       await _capturePng(tester, '14_dashboard');
+
+      await tester.tap(find.byKey(const ValueKey('dock_orb_open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
+      expect(find.byKey(const ValueKey('composer_mic_active')), findsOneWidget);
+      expect(find.byType(TextField), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('dock_orb_close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Voice3dFloatingAgent), findsNothing);
 
       await tester.tap(find.byIcon(LucideIcons.clipboardList));
       await tester.pumpAndSettle();

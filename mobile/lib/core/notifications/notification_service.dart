@@ -158,7 +158,10 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
 
   Future<void> _connectIfNeeded(String userId, String? token) async {
     if (_disposed || userId.isEmpty || token == null || token.isEmpty) return;
-    if (_connectedUserId == userId && _streamSub != null) return;
+    if (_connectedUserId == userId &&
+        (_streamSub != null || _cancelToken != null)) {
+      return;
+    }
 
     _teardown();
     _connectedUserId = userId;
@@ -180,7 +183,13 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
       );
 
       final body = response.data;
-      if (body == null || _disposed) return;
+      if (body == null || _disposed) {
+        if (identical(_cancelToken, cancelToken)) {
+          _cancelToken = null;
+          _connectedUserId = null;
+        }
+        return;
+      }
       hadActiveStream = true;
       state = true;
 
@@ -216,6 +225,12 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
         cancelOnError: true,
       );
     } catch (_) {
+      if (identical(_cancelToken, cancelToken)) {
+        _cancelToken = null;
+        if (!hadActiveStream) {
+          _connectedUserId = null;
+        }
+      }
       if (mountedSafe) state = false;
       // Only reconnect if a real SSE stream was previously established.
       if (hadActiveStream && !_disposed) {
@@ -231,6 +246,7 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
     _reconnectTimer = Timer(const Duration(seconds: 6), () {
       if (!_disposed && _connectedUserId == userId) {
         _streamSub = null;
+        _cancelToken = null;
         unawaited(_connectIfNeeded(userId, token));
       }
     });

@@ -28,6 +28,142 @@ const LANG_STORAGE_KEY = 'v2f_lang';
 const TR_CACHE_PREFIX = 'v2f_tr_cache_';
 const MAX_CHARS = 4800;
 const DEVANAGARI_REGEX = /[\u0900-\u097F]/;
+const LANG_CACHE_TTL_MS = 60_000;
+const LANG_RETRY_COOLDOWN_MS = 5_000;
+
+interface ChunkFetchResult {
+  values: Record<string, string>;
+  failed: boolean;
+}
+
+interface ItemFetchResult {
+  value: string;
+  failed: boolean;
+}
+
+let inFlightLangFetch: Promise<Lang | null> | null = null;
+let cachedServerLang: { lang: Lang; expiresAt: number } | null = null;
+let langFetchFailedUntil = 0;
+let langWriteEpoch = 0;
+
+const inFlightTranslateChunks = new Map<string, Promise<ChunkFetchResult>>();
+const inFlightTranslateItems = new Map<string, Promise<ItemFetchResult>>();
+
+function fetchServerLanguage(): Promise<Lang | null> {
+  const now = Date.now();
+  if (cachedServerLang && now < cachedServerLang.expiresAt) {
+    return Promise.resolve(cachedServerLang.lang);
+  }
+  if (now < langFetchFailedUntil) {
+    return Promise.resolve(null);
+  }
+  if (inFlightLangFetch) {
+    return inFlightLangFetch;
+  }
+
+  const promise = apiClient
+    .get<{ lang?: string }>('/get-language')
+    .then(({ data }) => {
+      const serverLang = String(data?.lang || '').trim().toLowerCase();
+      if (serverLang === 'en' || serverLang === 'mr' || serverLang === 'hi') {
+        cachedServerLang = { lang: serverLang, expiresAt: Date.now() + LANG_CACHE_TTL_MS };
+        return serverLang;
+      }
+      return null;
+    })
+    .catch(() => {
+      langFetchFailedUntil = Date.now() + LANG_RETRY_COOLDOWN_MS;
+      return null;
+    })
+    .finally(() => {
+      if (inFlightLangFetch === promise) {
+        inFlightLangFetch = null;
+      }
+    });
+
+  inFlightLangFetch = promise;
+  return promise;
+}
+
+function fetchOrJoinTranslateChunk(chunk: string[], targetLang: Lang): Promise<ChunkFetchResult> {
+  const chunkKey = JSON.stringify([targetLang, chunk]);
+  const existing = inFlightTranslateChunks.get(chunkKey);
+  if (existing) {
+    return existing;
+  }
+
+  const promise: Promise<ChunkFetchResult> = apiClient
+    .post<TranslateResponse & { translated?: string[] }>('/translate', {
+      texts: chunk,
+      lang: targetLang,
+      target_lang: targetLang,
+      source_lang: 'auto',
+    })
+    .then(({ data }) => {
+      let mapped: Record<string, string> = {};
+      const arr = Array.isArray(data?.translated)
+        ? data.translated
+        : Array.isArray(data?.translations)
+          ? data.translations
+          : Array.isArray(data?.translated_texts)
+            ? data.translated_texts
+            : null;
+
+      if (arr) {
+        chunk.forEach((src, idx) => {
+          const tr = arr[idx];
+          mapped[src] = typeof tr === 'string' && tr.trim() ? tr : src;
+        });
+      } else if (data?.translations && typeof data.translations === 'object') {
+        mapped = data.translations as Record<string, string>;
+      } else if (Array.isArray(data?.items)) {
+        const itemsArr = data.items;
+        chunk.forEach((src, idx) => {
+          const row = itemsArr[idx];
+          const tr = row?.translated ?? row?.text;
+          mapped[src] = typeof tr === 'string' && tr.trim() ? tr : src;
+        });
+      }
+
+      const values: Record<string, string> = {};
+      chunk.forEach((src) => {
+        values[src] = mapped[src] && mapped[src].trim() ? mapped[src] : src;
+      });
+      return { values, failed: false };
+    })
+    .catch(() => {
+      const values: Record<string, string> = {};
+      chunk.forEach((src) => {
+        values[src] = src;
+      });
+      return { values, failed: true };
+    })
+    .finally(() => {
+      if (inFlightTranslateChunks.get(chunkKey) === promise) {
+        inFlightTranslateChunks.delete(chunkKey);
+      }
+      chunk.forEach((src) => {
+        const itemKey = `${targetLang}::${src}`;
+        if (inFlightTranslateItems.get(itemKey) === itemPromises.get(itemKey)) {
+          inFlightTranslateItems.delete(itemKey);
+        }
+      });
+    });
+
+  const itemPromises = new Map<string, Promise<ItemFetchResult>>();
+  inFlightTranslateChunks.set(chunkKey, promise);
+  chunk.forEach((src) => {
+    const itemKey = `${targetLang}::${src}`;
+    const itemPromise = promise.then((res) => ({
+      value: res.values[src] && res.values[src].trim() ? res.values[src] : src,
+      failed: res.failed,
+    }));
+    itemPromises.set(itemKey, itemPromise);
+    inFlightTranslateItems.set(itemKey, itemPromise);
+  });
+
+  return promise;
+}
 
 declare global {
   interface Window {
@@ -124,18 +260,11 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let active = true;
     const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
     if (!saved) {
-      apiClient
-        .get<{ lang?: string }>('/get-language')
-        .then(({ data }) => {
-          if (!active) return;
-          const serverLang = String(data?.lang || '').trim().toLowerCase();
-          if (serverLang === 'en' || serverLang === 'mr' || serverLang === 'hi') {
-            setLangState(serverLang);
-          }
-        })
-        .catch(() => {
-          // Safe silent fallback when offline/unauthenticated test
-        });
+      const startEpoch = langWriteEpoch;
+      void fetchServerLanguage().then((serverLang) => {
+        if (!active || langWriteEpoch !== startEpoch || !serverLang) return;
+        setLangState(serverLang);
+      });
     }
     return () => {
       active = false;
@@ -160,6 +289,8 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
+    langWriteEpoch += 1;
+    cachedServerLang = { lang: next, expiresAt: Date.now() + LANG_CACHE_TTL_MS };
     setLangState(next);
     apiClient.post('/set-language', { lang: next }).catch(() => {
       // Ignore offline language preference persistence errors
@@ -186,6 +317,11 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const unique = Array.from(new Set(texts.map((x) => x.trim()).filter(Boolean)));
       const result: Record<string, string> = {};
       const missing: string[] = [];
+      const awaitedItems: Array<{
+        item: string;
+        cacheKey: string;
+        promise: Promise<ItemFetchResult>;
+      }> = [];
       const now = Date.now();
 
       for (const item of unique) {
@@ -208,70 +344,68 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           result[item] = item;
           continue;
         }
+        const pendingItem = inFlightTranslateItems.get(cacheKey);
+        if (pendingItem) {
+          awaitedItems.push({ item, cacheKey, promise: pendingItem });
+          continue;
+        }
         missing.push(item);
       }
 
-      if (missing.length === 0) return result;
+      if (missing.length === 0 && awaitedItems.length === 0) return result;
 
       const chunks = splitCharChunks(missing, MAX_CHARS);
       setIsTranslating(true);
+      let anyUpdated = false;
       try {
         for (const chunk of chunks) {
           chunk.forEach((txt) => inFlightRef.current.add(`${targetLang}::${txt}`));
           try {
-            const { data } = await apiClient.post<TranslateResponse & { translated?: string[] }>(
-              '/translate',
-              {
-                texts: chunk,
-                lang: targetLang,
-                target_lang: targetLang,
-                source_lang: 'auto',
-              },
-            );
-
-            let mapped: Record<string, string> = {};
-            const arr = Array.isArray(data?.translated)
-              ? data.translated
-              : Array.isArray(data?.translations)
-                ? data.translations
-                : Array.isArray(data?.translated_texts)
-                  ? data.translated_texts
-                  : null;
-
-            if (arr) {
-              chunk.forEach((src, idx) => {
-                const tr = arr[idx];
-                mapped[src] = typeof tr === 'string' && tr.trim() ? tr : src;
+            const chunkRes = await fetchOrJoinTranslateChunk(chunk, targetLang);
+            if (chunkRes.failed) {
+              const retryTime = Date.now() + 20_000;
+              chunk.forEach((src) => {
+                failedUntilRef.current.set(`${targetLang}::${src}`, retryTime);
+                result[src] = src;
               });
-            } else if (data?.translations && typeof data.translations === 'object') {
-              mapped = data.translations as Record<string, string>;
-            } else if (Array.isArray(data?.items)) {
-              const itemsArr = data.items;
-              chunk.forEach((src, idx) => {
-                const row = itemsArr[idx];
-                const tr = row?.translated ?? row?.text;
-                mapped[src] = typeof tr === 'string' && tr.trim() ? tr : src;
+            } else {
+              chunk.forEach((src) => {
+                const cacheKey = `${targetLang}::${src}`;
+                const val = chunkRes.values[src] && chunkRes.values[src].trim() ? chunkRes.values[src] : src;
+                cacheRef.current.set(cacheKey, val);
+                result[src] = val;
+                anyUpdated = true;
               });
             }
-
-            chunk.forEach((src) => {
-              const cacheKey = `${targetLang}::${src}`;
-              const val = mapped[src] && mapped[src].trim() ? mapped[src] : src;
-              cacheRef.current.set(cacheKey, val);
-              result[src] = val;
-            });
-          } catch {
-            const retryTime = Date.now() + 20_000;
-            chunk.forEach((src) => {
-              failedUntilRef.current.set(`${targetLang}::${src}`, retryTime);
-              result[src] = src;
-            });
           } finally {
             chunk.forEach((txt) => inFlightRef.current.delete(`${targetLang}::${txt}`));
           }
         }
-        persistLangCache(targetLang);
-        setCacheVersion((v) => v + 1);
+
+        if (awaitedItems.length > 0) {
+          const settled = await Promise.all(
+            awaitedItems.map(async ({ item, cacheKey, promise }) => ({
+              item,
+              cacheKey,
+              res: await promise,
+            })),
+          );
+          for (const { item, cacheKey, res } of settled) {
+            if (res.failed) {
+              failedUntilRef.current.set(cacheKey, Date.now() + 20_000);
+              result[item] = item;
+            } else {
+              cacheRef.current.set(cacheKey, res.value);
+              result[item] = res.value;
+              anyUpdated = true;
+            }
+          }
+        }
+
+        if (anyUpdated) {
+          persistLangCache(targetLang);
+          setCacheVersion((v) => v + 1);
+        }
       } finally {
         setIsTranslating(false);
       }
@@ -301,7 +435,13 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (lang === 'en' && !DEVANAGARI_REGEX.test(clean)) return;
 
       const cacheKey = `${lang}::${clean}`;
-      if (cacheRef.current.has(cacheKey) || inFlightRef.current.has(cacheKey)) return;
+      if (
+        cacheRef.current.has(cacheKey) ||
+        inFlightRef.current.has(cacheKey) ||
+        inFlightTranslateItems.has(cacheKey)
+      ) {
+        return;
+      }
       const retryAt = failedUntilRef.current.get(cacheKey) ?? 0;
       if (Date.now() < retryAt) return;
 

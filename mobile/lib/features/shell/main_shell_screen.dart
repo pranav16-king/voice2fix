@@ -278,6 +278,9 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
                           onSelectTab: _selectTab,
                           onToggleAiOrb: () {
                             HapticFeedback.mediumImpact();
+                            if (!isAgentOpen && activeIndex != 2) {
+                              _selectTab(2);
+                            }
                             unawaited(
                               ref
                                   .read(chatProvider.notifier)

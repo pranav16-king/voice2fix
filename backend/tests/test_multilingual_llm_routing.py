@@ -144,6 +144,45 @@ def test_backup_failover_rotates_groq_then_openrouter(isolated_env: pytest.Monke
         assert model2 == "openrouter/auto"
         assert or_attempts == ["sk-or-backup"]
 
+    # Dead 403 / Access denied keys must be disabled immediately and never retried on follow-up calls
+    isolated_env.setenv("GROQ_API_KEY_INTAKE", "gsk_dead_403")
+    isolated_env.setenv("GROQ_API_KEY_FALLBACK", "gsk_live_200")
+    get_settings.cache_clear()
+    reset_llm_client_for_tests()
+    calls_403: list[tuple[str, str, int, str | None]] = []
+
+    def fake_groq_403(api_key: str) -> MagicMock:
+        mock = MagicMock()
+
+        def create(**kwargs):
+            calls_403.append((
+                api_key,
+                kwargs["model"],
+                kwargs["max_tokens"],
+                kwargs.get("reasoning_effort"),
+            ))
+            if api_key == "gsk_dead_403":
+                raise RuntimeError("Error code: 403 - {'error': {'message': 'Access denied. Please check your network settings.'}}")
+            resp = MagicMock()
+            resp.choices = [MagicMock(message=MagicMock(content='{"intent": "query", "confidence": 0.9}'))]
+            return resp
+
+        mock.chat.completions.create.side_effect = create
+        return mock
+
+    with patch("app.core.llm._get_groq_sdk", side_effect=fake_groq_403):
+        p1, m1 = get_llm_client("intake").generate_json("sys", "usr", max_tokens=180, fast_mode=True, prefer_structured=True)
+        assert p1["intent"] == "query"
+        assert m1 == "openai/gpt-oss-20b"
+        p2, _ = get_llm_client("intake").generate_json("sys", "usr2", max_tokens=180, fast_mode=True, prefer_structured=True)
+        assert p2["intent"] == "query"
+
+    dead_hits = [c for c in calls_403 if c[0] == "gsk_dead_403"]
+    live_hits = [c for c in calls_403 if c[0] == "gsk_live_200"]
+    assert len(dead_hits) == 1
+    assert len(live_hits) == 2
+    assert all(tok >= 650 and reff == "low" for _, _, tok, reff in live_hits)
+
 
 def test_audio_upload_endpoint_removed_and_empty_voice_text_rejected(isolated_env: pytest.MonkeyPatch) -> None:
     app = create_app()

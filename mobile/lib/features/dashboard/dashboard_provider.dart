@@ -84,6 +84,8 @@ class DashboardState {
 
 /// Manages citizen dashboard metrics, grievance list, and updates/notifications.
 class DashboardNotifier extends Notifier<DashboardState> {
+  Future<void>? _activeRefresh;
+
   @override
   DashboardState build() => const DashboardState();
 
@@ -94,42 +96,63 @@ class DashboardNotifier extends Notifier<DashboardState> {
   }
 
   Future<void> ensureLoaded() async {
-    if (state.hasLoadedOnce || state.isLoading) return;
-    await refresh();
+    if (state.hasLoadedOnce) return;
+    await (_activeRefresh ?? refresh());
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() {
+    final existing = _activeRefresh;
+    if (existing != null) return existing;
+    late final Future<void> current;
+    current = _performRefresh().whenComplete(() {
+      if (identical(_activeRefresh, current)) {
+        _activeRefresh = null;
+      }
+    });
+    _activeRefresh = current;
+    return current;
+  }
+
+  Future<void> _performRefresh() async {
     state = state.copyWith(isLoading: true, clearError: true);
 
     Map<String, dynamic>? dashboardJson;
     List<GrievanceTicket> fetchedTickets = <GrievanceTicket>[];
     String? lastError;
 
-    // Fetch /api/citizen/dashboard and /api/grievances concurrently.
-    final results = await Future.wait<void>(<Future<void>>[
-      _api.get<dynamic>('/api/citizen/dashboard').then((res) {
-        if (res.data is Map<String, dynamic>) {
-          dashboardJson = res.data as Map<String, dynamic>;
-        }
-      }).catchError((Object err) {
-        if (err is ApiException) {
-          lastError = err.message;
-        } else {
-          lastError = 'Unable to load dashboard summary.';
-        }
-      }),
-      _api.get<dynamic>('/api/grievances').then((res) {
+    // Backend GET /api/citizen/dashboard returns the citizen's full `tickets` list.
+    // Only fall back to GET /api/grievances when the dashboard call fails or omits `tickets`.
+    try {
+      final res = await _api.get<dynamic>('/api/citizen/dashboard');
+      if (res.data is Map<String, dynamic>) {
+        dashboardJson = res.data as Map<String, dynamic>;
+      }
+    } catch (err) {
+      if (err is ApiException) {
+        lastError = err.message;
+      } else {
+        lastError = 'Unable to load dashboard summary.';
+      }
+    }
+
+    if (!ref.mounted) return;
+
+    final hasFullTicketsList =
+        dashboardJson != null && dashboardJson['tickets'] is List;
+    if (hasFullTicketsList) {
+      fetchedTickets = _parseTicketsList(dashboardJson['tickets']);
+    } else {
+      try {
+        final res = await _api.get<dynamic>('/api/grievances');
         fetchedTickets = _parseTicketsList(res.data);
-      }).catchError((Object err) {
+      } catch (err) {
         if (err is ApiException && lastError == null) {
           lastError = err.message;
         } else {
           lastError ??= 'Unable to load grievances.';
         }
-      }),
-    ]);
-    // ignore: unnecessary_statements
-    results;
+      }
+    }
 
     if (!ref.mounted) return;
 

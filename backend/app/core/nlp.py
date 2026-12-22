@@ -29,13 +29,21 @@ _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "C001": ("pothole", "potholes", "road damage", "damaged road", "crater", "asphalt", "two-wheeler", "slipping", "खड्डे", "खड्डा", "रस्ता", "रस्त्यावर", "दुचाकी", "गड्ढे", "सड़क", "khadda", "khadde"),
     "C002": ("footpath", "sidewalk", "pavement", "curb", "pedestrian", "फुटपाथ"),
     "C003": ("pipeline", "pipe", "leak", "leakage", "leaking", "burst", "water main", "पाइपलाइन", "गळती", "रिसाव", "पाणी वाया"),
-    "C004": ("irregular water", "no water", "water supply", "low pressure", "water shortage", "पाणी येत नाही", "पाणीपुरवठा", "पानी नहीं"),
+    "C004": (
+        "irregular water", "no water", "water supply", "low pressure", "water shortage",
+        "पाणी येत नाही", "पाणी आले नाही", "आलेलं नाही", "आलेले नाही", "पाणी बंद", "पाणी नाही",
+        "पाणीपुरवठा", "पानी नहीं",
+    ),
     "C005": ("water quality", "dirty water", "contaminated", "smelly water", "muddy water", "गढूळ", "दूषित पाणी"),
     "C006": ("waste collection", "garbage", "trash", "dustbin", "garbage van", "कचरा", "kachra"),
     "C007": ("open dumping", "litter", "garbage dump", "rubbish", "dumping"),
     "C008": ("drain", "drainage", "sewer", "clogged", "blocked drain", "overflowing gutter", "गटार", "नाली", "gatar"),
     "C009": ("streetlight", "street light", "lamp post", "dark road", "bulb", "दिवा", "स्ट्रीटलाइट"),
-    "C010": ("exposed wire", "live wire", "electric shock", "sparking", "transformer", "electrical hazard", "उघडी तार", "खुला तार", "वीज धोका"),
+    "C010": (
+        "exposed wire", "live wire", "electric shock", "sparking", "transformer", "electrical hazard",
+        "electric pole", "broken pole", "wire", "fallen wire", "उघडी तार", "खुला तार",
+        "वीज धोका", "वीज", "खांब", "तार", "तुटून", "शॉर्ट सर्किट", "करंट",
+    ),
     "C011": ("health centre", "clinic", "phc", "hospital", "doctor absent", "medicine", "रुग्णालय"),
     "C012": ("unsafe sanitation", "mosquito", "stagnant", "epidemic", "public toilet"),
     "C013": ("certificate", "caste certificate", "income certificate", "domicile", "delayed record", "revenue office"),
@@ -59,7 +67,93 @@ _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
 }
 
 _GATE_WARD_RE = re.compile(
-    r"(?:ward\s*(?:no\.?|number)?\s*\d+|वॉर्ड\s*\d+|प्रभाग\s*[\d०-९]+|gate\s*(?:no\.?)?\s*\d+|गेट\s*(?:क्रमांक)?\s*[\d०-९]+|sector\s*\d+|colony\s+[a-z]+)",
+    r"(?:ward\s*(?:no\.?|number)?\s*\d+|वॉर्ड\s*\d+|प्रभाग\s*[\d०-९]+|gate\s*(?:no\.?)?\s*\d+|गेट\s*(?:क्रमांक)?\s*[\d०-९]+|sector\s*\d+)",
+    re.IGNORECASE,
+)
+
+# Canonical Nanded district localities mapping MR/HI/EN spelling variants to dataset entities.
+_NANDED_LOCALITY_ALIASES: dict[str, str] = {
+    "cidco": "CIDCO",
+    "सिडको": "CIDCO",
+    "सिडकोत": "CIDCO",
+    "सिड़को": "CIDCO",
+    "itwara": "Itwara",
+    "इतवारा": "Itwara",
+    "ईतवारा": "Itwara",
+    "shivaji nagar": "Shivaji Nagar",
+    "shivajinagar": "Shivaji Nagar",
+    "शिवाजी नगर": "Shivaji Nagar",
+    "शिवाजीनगर": "Shivaji Nagar",
+    "taroda": "Taroda",
+    "तरोडा": "Taroda",
+    "तरोड़ा": "Taroda",
+    "vazirabad": "Vazirabad",
+    "wazirabad": "Vazirabad",
+    "वजिराबाद": "Vazirabad",
+    "वजीराबाद": "Vazirabad",
+}
+
+_GENERIC_LOCALITY_WORDS = frozenset({
+    "colony", "road", "nagar", "marg", "lane", "area", "society",
+    "sector", "street", "chowk", "stop", "village",
+})
+_LOCALITY_STOPWORDS = frozenset({
+    "the", "a", "an", "this", "that", "our", "my", "your", "their", "his", "her",
+    "near", "at", "in", "on", "from", "around", "for", "of", "to", "by", "with",
+    "is", "are", "was", "were", "no", "not", "has", "have", "had",
+    "hai", "hain", "raha", "rahi", "rahe", "humse", "hamare", "mera", "meri", "mere",
+    "ke", "ki", "ka", "ko", "se", "me", "mein", "par", "pe", "per",
+    "ahe", "aahe", "nahi", "majha", "majhi", "majhya", "aamchya", "aamcha", "aamchi",
+    "mandi",
+})
+
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_WORD_NUMBERS: dict[str, int] = {
+    "one": 1, "एक": 1,
+    "two": 2, "दोन": 2, "दो": 2,
+    "three": 3, "तीन": 3,
+    "four": 4, "चार": 4,
+    "five": 5, "पाच": 5, "पाँच": 5, "पांच": 5,
+    "six": 6, "सहा": 6, "छह": 6, "छे": 6,
+    "seven": 7, "सात": 7,
+    "eight": 8, "आठ": 8,
+    "nine": 9, "नऊ": 9, "नौ": 9,
+    "ten": 10, "दहा": 10, "दस": 10,
+    "twelve": 12, "बारा": 12, "बारह": 12,
+    "fifteen": 15, "पंधरा": 15, "पंद्रह": 15,
+    "twenty": 20, "वीस": 20, "बीस": 20,
+    "twenty-five": 25, "twenty five": 25, "पंचवीस": 25, "पच्चीस": 25,
+    "thirty": 30, "तीस": 30,
+    "forty": 40, "चाळीस": 40, "चालीस": 40,
+    "fifty": 50, "पन्नास": 50, "पचास": 50,
+    "sixty": 60, "साठ": 60,
+    "seventy": 70, "सत्तर": 70,
+    "seventy-five": 75, "seventy five": 75, "पंच्याहत्तर": 75, "पचहत्तर": 75,
+    "eighty": 80, "ऐंशी": 80, "अस्सी": 80,
+    "ninety": 90, "नव्वद": 90, "नब्बे": 90,
+    "hundred": 100, "शंभर": 100, "सौ": 100,
+    "दीडशे": 150, "दोनशे": 200, "दो सौ": 200,
+    "पाचशे": 500, "पाँच सौ": 500, "पांच सौ": 500,
+}
+_NUM_PATTERN = "|".join(re.escape(k) for k in sorted(_WORD_NUMBERS, key=len, reverse=True))
+_DURATION_UNIT_MAP: tuple[tuple[str, str], ...] = (
+    ("दिवसांपासून|दिवसांचे|दिवसांची|दिवसां|दिवस|दिनों\\s+से|दिन\\s+से|दिन|days|day", "day"),
+    ("आठवड्यांपासून|आठवड्या|आठवडे|हफ्तों\\s+से|हफ्ते\\s+से|हफ्ते|हफ्ता|weeks|week", "week"),
+    ("महिन्यांपासून|महिन्या|महिने|महीनों\\s+से|महीने\\s+से|महीने|महीना|months|month", "month"),
+    ("तासांपासून|तासां|तास|घंटों\\s+से|घंटे\\s+से|घंटे|घंटा|hours|hour", "hour"),
+)
+_DURATION_RES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (
+        re.compile(
+            rf"(?:^|[\s,.;:।()\-])(?P<num>\d+|{_NUM_PATTERN})\s+(?:{units})(?:$|[\s,.;:।()\-])",
+            re.IGNORECASE,
+        ),
+        singular,
+    )
+    for units, singular in _DURATION_UNIT_MAP
+)
+_HOUSEHOLDS_RE = re.compile(
+    rf"(?:^|[\s,.;:।()\-])(?P<num>\d+|{_NUM_PATTERN})\s+(?:घरांना|घरांची|घरांचा|घरां|घरे|कुटुंबांना|कुटुंबे|घरों|घर|परिवारों|परिवार|households|household|houses|house|homes|home|families|family)(?:$|[\s,.;:।()\-])",
     re.IGNORECASE,
 )
 
@@ -107,8 +201,87 @@ _SENSITIVE_HINT_KEYWORDS: tuple[str, ...] = (
     "harassment", "harass", "ragging", "abuse", "assault", "stalking", "molest",
     "threat", "threaten", "violence", "child", "minor", "women safety", "domestic",
     "bribe", "corruption", "live wire", "exposed wire", "electrocution", "confidential",
-    "छळ", "छळवणूक", "धमकी", "बाल", "महिला", "उत्पीड़न", "बच्चों", "उघडी तार",
+    "electric pole", "fallen wire", "तार तुटून", "उघडी तार", "वीज धोका", "current",
+    "छळ", "छळवणूक", "धमकी", "बाल", "महिला", "उत्पीड़न", "बच्चों",
 )
+
+_ELECTRICAL_CURRENT_RE = re.compile(
+    r"\b(?:electric(?:al)?\s+current|current\s+(?:shock|leak|flow|wire|pole)|(?:wire|pole|shock|transformer|वीज|तार|खांब).{0,25}\bcurrent\b)",
+    re.IGNORECASE,
+)
+
+
+def normalize_locality_alias(name: str) -> str:
+    """Normalize known Nanded locality variants (e.g. Wazirabad -> Vazirabad, सिडको -> CIDCO)."""
+    clean = (name or "").strip()
+    if not clean:
+        return ""
+    return _NANDED_LOCALITY_ALIASES.get(clean.lower(), clean)
+
+
+def is_valid_locality_name(name: str, taluka: str = "") -> bool:
+    """Reject bare generic locality terms and stopword-only phrases."""
+    clean = (name or "").strip(" ,.-")
+    if not clean or len(clean) < 4:
+        return False
+    if taluka and clean.lower() == taluka.lower():
+        return False
+    if clean.lower() in _NANDED_LOCALITY_ALIASES:
+        return True
+    if not clean.isascii():
+        return True
+    tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9\-']+", clean)]
+    if not tokens:
+        return False
+    if len(tokens) == 1 and tokens[0] in _GENERIC_LOCALITY_WORDS:
+        return False
+    if all(t in _GENERIC_LOCALITY_WORDS or t in _LOCALITY_STOPWORDS for t in tokens):
+        return False
+    head_tokens = tokens[:-1] if tokens[-1] in _GENERIC_LOCALITY_WORDS else tokens
+    if not head_tokens or all(t in _GENERIC_LOCALITY_WORDS or t in _LOCALITY_STOPWORDS for t in head_tokens):
+        return False
+    return True
+
+
+def _parse_numeric_token(token: str) -> int | None:
+    norm = (token or "").strip().lower()
+    if not norm:
+        return None
+    if norm in _WORD_NUMBERS:
+        return _WORD_NUMBERS[norm]
+    if norm.isdigit():
+        val = int(norm)
+        return val if val > 0 else None
+    return None
+
+
+def extract_duration_and_households(text: str) -> dict[str, str | int | None]:
+    """Extract grounded duration_text and affected_households from citizen text without inventing numbers."""
+    raw = (text or "").translate(_DEVANAGARI_DIGITS).strip()
+    if not raw:
+        return {"duration_text": None, "affected_households": None}
+
+    duration_text: str | None = None
+    for pat, singular in _DURATION_RES:
+        m = pat.search(raw)
+        if m:
+            num = _parse_numeric_token(m.group("num"))
+            if num and num > 0:
+                unit = singular if num == 1 else f"{singular}s"
+                duration_text = f"{num} {unit}"
+                break
+
+    affected_households: int | None = None
+    m_hh = _HOUSEHOLDS_RE.search(raw)
+    if m_hh:
+        num = _parse_numeric_token(m_hh.group("num"))
+        if num and num > 0:
+            affected_households = num
+
+    return {
+        "duration_text": duration_text,
+        "affected_households": affected_households,
+    }
 
 
 def detect_language(text: str, hint: str | None = None) -> str:
@@ -177,24 +350,43 @@ def extract_taluka_and_locality(
             loc_id = f"JURISDICTION-{canonical.upper().replace(' ', '_')}"
             break
 
-    # 2. Match known localities from GrievanceHistory + explicit area/road/ward/gate phrases.
-    known_localities = [
-        str(r[0]).strip()
-        for r in db.query(GrievanceHistory.broad_location_locality).distinct().all()
-        if r[0] and str(r[0]).strip()
-    ]
+    # 2. Match canonical Nanded locality aliases FIRST, then GrievanceHistory rows, then guarded phrases.
     matched_locs: list[str] = []
-    for cand in sorted(known_localities, key=len, reverse=True):
-        if len(cand) < 4:
-            continue
-        if re.search(rf"\b{re.escape(cand.lower())}\b", lower):
-            matched_locs.append(cand)
+    for alias, canonical in sorted(_NANDED_LOCALITY_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if alias.isascii():
+            if re.search(rf"\b{re.escape(alias)}\b", lower):
+                matched_locs.append(canonical)
+                break
+        elif alias in lower:
+            matched_locs.append(canonical)
             break
 
-    for m in _LOCALITY_PHRASE_RE.finditer(raw):
-        phrase = re.sub(r"^(?:near|at|in|on|from|around|for)\s+", "", m.group(1).strip(), flags=re.IGNORECASE).strip()
-        if phrase and phrase.lower() != taluka.lower() and phrase not in matched_locs:
-            matched_locs.append(phrase)
+    if not matched_locs:
+        known_localities = [
+            str(r[0]).strip()
+            for r in db.query(GrievanceHistory.broad_location_locality).distinct().all()
+            if r[0] and str(r[0]).strip()
+        ]
+        for cand in sorted(known_localities, key=len, reverse=True):
+            if len(cand) < 4:
+                continue
+            if re.search(rf"\b{re.escape(cand.lower())}\b", lower):
+                canonical = normalize_locality_alias(cand)
+                if is_valid_locality_name(canonical, taluka):
+                    matched_locs.append(canonical)
+                    break
+
+    if not matched_locs:
+        for m in _LOCALITY_PHRASE_RE.finditer(raw):
+            phrase = re.sub(
+                r"^(?:(?:near|at|in|on|from|around|for|the|a|an|our|my|this|that|raha|rahi|rahe|hai|hain|to|of|by|me|mein|se|ke|ki|ka)\s+)+",
+                "",
+                m.group(1).strip(),
+                flags=re.IGNORECASE,
+            ).strip()
+            phrase = normalize_locality_alias(phrase)
+            if is_valid_locality_name(phrase, taluka) and phrase not in matched_locs:
+                matched_locs.append(phrase)
 
     qualifiers = [m.group(0).strip() for m in _GATE_WARD_RE.finditer(raw)]
     if matched_locs:
@@ -233,10 +425,12 @@ def extract_urgency(text_en: str, text_orig: str) -> str:
         w in combined
         for w in (
             "critical", "emergency", "life threatening", "exposed wire", "live wire",
-            "electric shock", "child", "minor", "assault", "harassment", "threat",
+            "electric shock", "electric pole", "fallen wire", "broken pole", "short circuit",
+            "तार तुटून", "उघडी तार", "वीज धोका", "शॉर्ट सर्किट", "करंट",
+            "child", "minor", "assault", "harassment", "threat",
             "flood", "collapsed", "unconscious", "fire", "अत्यंत", "गंभीर", "धोका",
         )
-    ):
+    ) or ("wire" in combined and any(t in combined for t in ("तुटून", "fallen", "broken", "down", "hanging"))):
         return "CRITICAL"
     if any(
         w in combined
@@ -357,7 +551,13 @@ def detect_possibly_sensitive(text_en: str, text_orig: str, master_row: Category
     if master_row and (master_row.sensitive or master_row.identity_hiding):
         return True
     combined = f"{text_en} {text_orig}".lower()
-    return any(kw in combined for kw in _SENSITIVE_HINT_KEYWORDS)
+    for kw in _SENSITIVE_HINT_KEYWORDS:
+        if kw == "current":
+            if _ELECTRICAL_CURRENT_RE.search(combined):
+                return True
+        elif kw in combined:
+            return True
+    return False
 
 
 def sanitize_free_text(text: str) -> str:

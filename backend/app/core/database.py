@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
+_init_lock = threading.RLock()
+_initialized_url: str | None = None
 _mongo_client: Any = None
 _mongo_async_client: Any = None
 _mongo_available: bool = False
@@ -34,7 +37,10 @@ def _configure_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) ->
     cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute("PRAGMA foreign_keys=ON;")
-    cursor.execute("PRAGMA busy_timeout=5000;")
+    cursor.execute("PRAGMA busy_timeout=15000;")
+    cursor.execute("PRAGMA cache_size=-32000;")
+    cursor.execute("PRAGMA temp_store=MEMORY;")
+    cursor.execute("PRAGMA wal_autocheckpoint=1000;")
     cursor.close()
 
 
@@ -44,18 +50,32 @@ def get_engine() -> Engine:
     if _engine is not None:
         return _engine
 
-    settings = get_settings()
-    url = settings.effective_database_url
-    connect_args: dict[str, Any] = {}
-    if settings.is_sqlite:
-        connect_args["check_same_thread"] = False
+    with _init_lock:
+        if _engine is not None:
+            return _engine
+        settings = get_settings()
+        url = settings.effective_database_url
+        connect_args: dict[str, Any] = {}
+        engine_kwargs: dict[str, Any] = {"pool_pre_ping": True, "future": True}
+        if settings.is_sqlite:
+            connect_args["check_same_thread"] = False
+            connect_args["timeout"] = 15.0
+            if ":memory:" not in url:
+                engine_kwargs["pool_size"] = 20
+                engine_kwargs["max_overflow"] = 30
+                engine_kwargs["pool_timeout"] = 15
+        else:
+            engine_kwargs["pool_size"] = 20
+            engine_kwargs["max_overflow"] = 30
+            engine_kwargs["pool_timeout"] = 15
+            engine_kwargs["pool_recycle"] = 1800
 
-    _engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True, future=True)
-    if settings.is_sqlite:
-        event.listen(_engine, "connect", _configure_sqlite_pragmas)
+        _engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
+        if settings.is_sqlite:
+            event.listen(_engine, "connect", _configure_sqlite_pragmas)
 
-    _SessionLocal = sessionmaker(bind=_engine, autoflush=False, autocommit=False, expire_on_commit=False)
-    return _engine
+        _SessionLocal = sessionmaker(bind=_engine, autoflush=False, autocommit=False, expire_on_commit=False)
+        return _engine
 
 
 def get_session_factory() -> sessionmaker[Session]:
@@ -66,50 +86,74 @@ def get_session_factory() -> sessionmaker[Session]:
     return _SessionLocal
 
 
-def init_db() -> None:
-    """Create tables, safely add new columns if upgrading, and enforce audit_log triggers."""
-    engine = get_engine()
-    Base.metadata.create_all(bind=engine)
+def init_db(*, force: bool = False) -> None:
+    """Create tables, safely add columns/indexes, and enforce audit_log triggers (once per DB URL)."""
+    global _initialized_url
     settings = get_settings()
-    if settings.is_sqlite:
-        with engine.begin() as conn:
-            for tbl in ("drafts", "tickets"):
-                cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({tbl});")).fetchall()}
-                if "broad_location_taluka" not in cols:
-                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN broad_location_taluka VARCHAR(120) NOT NULL DEFAULT '';"))
-                if "broad_location_locality" not in cols:
-                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN broad_location_locality VARCHAR(160) NOT NULL DEFAULT '';"))
-            conn.execute(
-                text(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
-                    BEFORE UPDATE ON audit_log
-                    BEGIN
-                        SELECT RAISE(ABORT, 'audit_log is append-only');
-                    END;
-                    """
+    url = settings.effective_database_url
+    if not force and _initialized_url == url and _engine is not None:
+        return
+    with _init_lock:
+        if not force and _initialized_url == url and _engine is not None:
+            return
+        engine = get_engine()
+        Base.metadata.create_all(bind=engine)
+        if settings.is_sqlite:
+            with engine.begin() as conn:
+                for tbl in ("drafts", "tickets"):
+                    cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({tbl});")).fetchall()}
+                    if "broad_location_taluka" not in cols:
+                        conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN broad_location_taluka VARCHAR(120) NOT NULL DEFAULT '';"))
+                    if "broad_location_locality" not in cols:
+                        conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN broad_location_locality VARCHAR(160) NOT NULL DEFAULT '';"))
+                # Hot composite read indexes for dashboard/listing scale.
+                for idx_sql in (
+                    "CREATE INDEX IF NOT EXISTS ix_tickets_user_created ON tickets(user_id, created_at DESC);",
+                    "CREATE INDEX IF NOT EXISTS ix_tickets_status_priority ON tickets(status, priority_score DESC);",
+                    "CREATE INDEX IF NOT EXISTS ix_drafts_user_updated ON drafts(user_id, updated_at DESC);",
+                ):
+                    conn.execute(text(idx_sql))
+                # DB-level duplicate-ticket guard (safe if legacy duplicates exist).
+                try:
+                    conn.execute(
+                        text("CREATE UNIQUE INDEX IF NOT EXISTS uq_tickets_draft_id ON tickets(draft_id) WHERE draft_id IS NOT NULL;")
+                    )
+                except Exception as exc:
+                    logger.warning("Skipping uq_tickets_draft_id index (existing duplicates?): %s", exc)
+                conn.execute(
+                    text(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
+                        BEFORE UPDATE ON audit_log
+                        BEGIN
+                            SELECT RAISE(ABORT, 'audit_log is append-only');
+                        END;
+                        """
+                    )
                 )
-            )
-            conn.execute(
-                text(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
-                    BEFORE DELETE ON audit_log
-                    BEGIN
-                        SELECT RAISE(ABORT, 'audit_log is append-only');
-                    END;
-                    """
+                conn.execute(
+                    text(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+                        BEFORE DELETE ON audit_log
+                        BEGIN
+                            SELECT RAISE(ABORT, 'audit_log is append-only');
+                        END;
+                        """
+                    )
                 )
-            )
+        _initialized_url = url
 
 
 def reset_engine_for_tests() -> None:
     """Dispose current engine/session factory (used by tests overriding settings)."""
-    global _engine, _SessionLocal, _mongo_client, _mongo_async_client, _mongo_available, _mongo_retry_after, _mongo_last_error
-    if _engine is not None:
-        _engine.dispose()
-    _engine = None
-    _SessionLocal = None
+    global _engine, _SessionLocal, _initialized_url, _mongo_client, _mongo_async_client, _mongo_available, _mongo_retry_after, _mongo_last_error
+    with _init_lock:
+        if _engine is not None:
+            _engine.dispose()
+        _engine = None
+        _SessionLocal = None
+        _initialized_url = None
     if _mongo_client is not None:
         try:
             _mongo_client.close()
@@ -198,7 +242,7 @@ def get_mongo_db() -> Any | None:
         _mongo_last_error = None
         return _mongo_client[settings.mongodb_db_name]
     except Exception as exc:
-        _mongo_last_error = str(exc)
+        _mongo_last_error = type(exc).__name__
         _mongo_retry_after = time.monotonic() + 300.0
         short_err = _mongo_last_error.splitlines()[0]
         if len(short_err) > 160:
@@ -241,7 +285,7 @@ def mirror_to_mongo(collection_name: str, doc_id: str, document: dict[str, Any])
         mongo_db[collection_name].replace_one({"_id": str(doc_id)}, payload, upsert=True)
         return True
     except Exception as exc:
-        logger.warning("MongoDB mirror write failed for %s/%s: %s", collection_name, doc_id, exc)
+        logger.warning("MongoDB mirror write failed for %s (%s)", collection_name, type(exc).__name__)
         return False
 
 
@@ -277,7 +321,10 @@ def bulk_mirror_to_mongo(
 
 
 def _orm_row_to_dict(row: Any) -> dict[str, Any]:
-    return {col.name: getattr(row, col.name) for col in row.__table__.columns}
+    # SQL is the authentication authority. Public profile mirrors must never
+    # contain a password verifier, even during a bulk reconciliation.
+    return {col.name: getattr(row, col.name) for col in row.__table__.columns
+            if col.name != "password_hash"}
 
 
 def sync_sqlite_to_mongo(db: Session) -> dict[str, Any]:

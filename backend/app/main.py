@@ -16,13 +16,16 @@ if str(_BACKEND_DIR) not in sys.path:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import classification, assets, assets_3d, auth, chat, grievances, intelligence, media, operations, translate
+from app.api import classification, assets, assets_3d, auth, chat, department_portal, grievances, intelligence, media, operations, translate
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, mongo_status
 from app.core.llm import get_llm_client
 from app.core.tracing import langfuse_health
 from app.db.models import CategoryMaster, Incident, Ticket
 from app.services.vector import get_vector_store
+from app.services.grievance_index import IndexWorker
+from app.voice.router import gemini_voice_configured, router as voice_router
+from app.voice.config import CONFIG as voice_config, VOICES as VOICE_MAP
 
 logger = logging.getLogger("voice2fix.main")
 
@@ -31,7 +34,29 @@ logger = logging.getLogger("voice2fix.main")
 async def lifespan(_app: FastAPI):
     """Initialize database schema cleanly on startup."""
     init_db()
-    yield
+    if get_settings().app_env == "test":
+        yield
+        return
+    worker = IndexWorker()
+    worker.start()
+
+    def _warm_telemetry() -> None:
+        try:
+            from app.core.llm import _ensure_openinference
+            from app.core.tracing import get_langfuse_client
+
+            get_langfuse_client()
+            _ensure_openinference()
+        except Exception:
+            pass
+
+    import threading
+
+    threading.Thread(target=_warm_telemetry, daemon=True, name="ai-warmup").start()
+    try:
+        yield
+    finally:
+        worker.close()
 
 
 def create_app() -> FastAPI:
@@ -73,10 +98,12 @@ def create_app() -> FastAPI:
         translate.router,
         media.router,
         chat.router,
+        voice_router,
         classification.router,
         grievances.router,
         intelligence.router,
         operations.router,
+        department_portal.router,
         assets_3d.router,
     ):
         application.include_router(r)
@@ -84,7 +111,6 @@ def create_app() -> FastAPI:
     @application.get("/health", tags=["health"])
     @application.get("/api/health", tags=["health"])
     def health_check() -> dict[str, Any]:
-        init_db()
         db = get_session_factory()()
         try:
             counts = {
@@ -109,7 +135,23 @@ def create_app() -> FastAPI:
             "vector_store": get_vector_store().status(),
             "langfuse": langfuse_health(verify_live=False),
             "llm": get_llm_client().health(),
-            "tts": {"provider": "client_tts", "mode": "normal_voice", "ready": True},
+            "tts": (
+                {
+                    "provider": voice_config.provider,
+                    "framework": voice_config.framework,
+                    "mode": settings.gemini_tts_model,
+                    "live_model": settings.gemini_live_model,
+                    "stt_model": settings.gemini_stt_model,
+                    "voice": settings.gemini_voice_name,
+                    "voices": VOICE_MAP,
+                    "vad": "silero",
+                    "webrtc": True,
+                    "ready": True,
+                    "fallback": "client_tts",
+                }
+                if gemini_voice_configured()
+                else {"provider": "client_tts", "mode": "normal_voice", "ready": True}
+            ),
             "counts": counts,
             "data_provenance": {
                 "status": "synthetic_evaluation_data" if is_synthetic_dataset else "operator_source_unverified",

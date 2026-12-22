@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -23,6 +25,8 @@ from app.agents.intake import (
     serialize_draft,
     skip_photo_for_draft,
 )
+from app.agents.intake.agent import prepare_conversational_stream
+from app.voice.streaming import SentenceChunker
 from app.agents.rag import index_attachment
 from app.api.grievances import _serialize_ticket_for_caller
 from app.core.audit import log_ai_audit, log_human_audit
@@ -42,6 +46,8 @@ class ChatMessageRequest(BaseModel):
     session_id: str | None = None
     draft_id: str | None = None
     language: str | None = None
+    response_language: str | None = Field(default=None, max_length=16)
+    verbatim_transcript: str | None = Field(default=None, max_length=1500)
     source_mode: str = Field(default="TEXT")
     intent: str | None = None
     intent_ms: int | None = None
@@ -227,6 +233,8 @@ def chat_message(
             session_id=session.session_id,
             draft_id=body.draft_id,
             language_hint=body.language,
+            response_language=body.response_language,
+            verbatim_transcript=body.verbatim_transcript,
             source_mode=body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT",
             intent_hint=body.intent,
             intent_ms=body.intent_ms,
@@ -244,6 +252,189 @@ def chat_message(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/chat/stream")
+def chat_stream(
+    body: ChatMessageRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Real-time NDJSON streaming endpoint for conversational AI replies ONLY.
+
+    Grievance draft generation and open-draft updates are NEVER streamed as prose;
+    they execute the full existing 6-agent pipeline and return a single `final` frame.
+    """
+    import json
+
+    def _ndjson(obj: dict[str, Any]) -> str:
+        return json.dumps(obj, ensure_ascii=False) + "\n"
+
+    session = _ensure_chat_session(db, user, body.session_id)
+    src_mode = body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT"
+
+    # Draft actions, open drafts, and explicit grievance turns stay strictly on the 6-agent path.
+    draft_action = _draft_action(db, user, session, body.draft_id, body.text)
+    # Check BOTH explicit draft_id AND any open draft in this session so follow-up
+    # voice details are NEVER misrouted to prose Q&A streaming.
+    has_open_draft = False
+    if body.draft_id:
+        d_row = db.get(Draft, body.draft_id)
+        if d_row is not None and d_row.user_id == user.user_id and d_row.status not in {"CANCELLED", "SUBMITTED", "CONFIRMED"}:
+            has_open_draft = True
+    if not has_open_draft:
+        sess_draft = (
+            db.query(Draft)
+            .filter(
+                Draft.user_id == user.user_id,
+                Draft.session_id == session.session_id,
+                Draft.status.notin_(["CANCELLED", "SUBMITTED", "CONFIRMED"]),
+            )
+            .order_by(Draft.updated_at.desc())
+            .first()
+        )
+        if sess_draft is not None:
+            has_open_draft = True
+
+    intent_hint = (body.intent or "").strip().lower()
+    is_query_turn = False
+    if not draft_action and not has_open_draft and intent_hint != "grievance":
+        if intent_hint == "query":
+            is_query_turn = True
+        else:
+            cls = classify_intent_via_ai(
+                db,
+                user=user,
+                text=body.text,
+                session_id=session.session_id,
+                draft_id=body.draft_id,
+                language_hint=body.language,
+            )
+            is_query_turn = str(cls.get("intent") or "").strip().lower() == "query"
+
+    if not is_query_turn:
+        response = draft_action or process_intake_message(
+            db,
+            user=user,
+            text=body.text,
+            session_id=session.session_id,
+            draft_id=body.draft_id,
+            language_hint=body.language,
+            response_language=body.response_language,
+            verbatim_transcript=body.verbatim_transcript,
+            source_mode=src_mode,
+            intent_hint="grievance" if not draft_action and not has_open_draft else body.intent,
+            intent_ms=body.intent_ms,
+            intent_reason=body.intent_reason,
+            progress_id=body.progress_id,
+        )
+        _persist_chat_turn(db, session=session, user_text=body.text, source_mode=src_mode, response=response)
+        response["session_id"] = session.session_id
+        return StreamingResponse(
+            iter([_ndjson({"type": "final", "data": response})]),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    ctx = prepare_conversational_stream(
+        db,
+        user=user,
+        text=body.text,
+        session_id=session.session_id,
+        language_hint=body.language,
+        response_language=body.response_language,
+        source_mode=src_mode,
+    )
+    reply_lang = ctx["reply_language"]
+    det_lang = ctx["detected_language"]
+    sess_id = session.session_id
+    user_id = user.user_id
+    db.commit()
+
+    def _event_gen():
+        t0 = time.perf_counter()
+        chunker = SentenceChunker()
+        parts: list[str] = []
+        delta_seq = 0
+        sent_seq = 0
+        used_model = "stream"
+        yield _ndjson({
+            "type": "start",
+            "session_id": sess_id,
+            "intent": "query",
+            "language": reply_lang,
+            "detected_language": det_lang,
+        })
+        llm = get_llm_client("intake")
+        for delta, model_name in llm.stream_text(
+            ctx["system_prompt"],
+            ctx["cleaned_text"],
+            temperature=0.25,
+            max_tokens=320,
+            fallback_text_fn=ctx["fallback_text_fn"],
+        ):
+            if not delta:
+                continue
+            used_model = model_name
+            parts.append(delta)
+            delta_seq += 1
+            yield _ndjson({"type": "delta", "seq": delta_seq, "text": delta})
+            for seg in chunker.push(delta):
+                sent_seq += 1
+                yield _ndjson({
+                    "type": "sentence",
+                    "seq": sent_seq,
+                    "text": seg,
+                    "language": reply_lang,
+                })
+        for tail in chunker.flush():
+            sent_seq += 1
+            yield _ndjson({
+                "type": "sentence",
+                "seq": sent_seq,
+                "text": tail,
+                "language": reply_lang,
+            })
+
+        full_text = "".join(parts).strip()
+        if not full_text:
+            full_text = ctx["fallback_text_fn"]()
+            sent_seq += 1
+            yield _ndjson({"type": "delta", "seq": delta_seq + 1, "text": full_text})
+            yield _ndjson({"type": "sentence", "seq": sent_seq, "text": full_text, "language": reply_lang})
+
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        response = {
+            "session_id": sess_id,
+            "intent": "query",
+            "reply": full_text,
+            "bot_message": full_text,
+            "speak_text": full_text,
+            "agent_emotion": "happy" if ctx["ticket_count"] else "neutral",
+            "streamed": True,
+            "sentence_count": sent_seq,
+            "elapsed_ms": elapsed_ms,
+            "model": used_model,
+            "analysis": {
+                "intent": "query",
+                "detected_language": det_lang,
+                "response_language": reply_lang,
+                "model": used_model,
+            },
+        }
+        # Persist once on its own short session so DB connections never stay pinned during streaming.
+        from app.core.database import get_session_factory
+        with get_session_factory()() as write_db:
+            w_sess = write_db.get(ChatSession, sess_id)
+            if w_sess is not None and w_sess.user_id == user_id:
+                _persist_chat_turn(write_db, session=w_sess, user_text=body.text, source_mode=src_mode, response=response)
+        yield _ndjson({"type": "done", "data": response})
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/chat/sessions")

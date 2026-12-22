@@ -295,6 +295,8 @@ def evaluate_policy(
                     sys_prompt,
                     usr_prompt,
                     temperature=0.1,
+                    fast_mode=True,
+                    prefer_structured=True,
                     fallback_fn=_fallback_crosscheck,
                     fallback_model_name="policy-rule-engine-v1",
                 )

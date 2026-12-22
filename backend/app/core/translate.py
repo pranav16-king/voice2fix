@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 import time
 from collections import OrderedDict
 from typing import Any
@@ -26,8 +27,19 @@ _LANG_CODE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$", re.IGNORECASE)
 # Bounded in-memory LRU cache to avoid redundant DB/network lookups on hot UI strings
 _MEM_CACHE_MAX = 4096
 _MEM_CACHE: OrderedDict[str, tuple[str, str]] = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+_INFLIGHT: dict[str, "_InFlightEntry"] = {}
+_INFLIGHT_WAIT_TIMEOUT_S = 30.0
 _GOOGLE_COOLDOWN_UNTIL: float = 0.0
 _GOOGLE_COOLDOWN_IMPL_ID: int | None = None
+
+
+class _InFlightEntry:
+    __slots__ = ("event", "result")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.result: tuple[str, str] | None = None
 
 
 def _call_llm_chunk(
@@ -105,17 +117,20 @@ def make_cache_key(source: str, target: str, text: str) -> str:
 
 
 def _mem_get(key: str) -> tuple[str, str] | None:
-    if key not in _MEM_CACHE:
-        return None
-    _MEM_CACHE.move_to_end(key)
-    return _MEM_CACHE[key]
+    with _CACHE_LOCK:
+        val = _MEM_CACHE.get(key)
+        if val is None:
+            return None
+        _MEM_CACHE.move_to_end(key)
+        return val
 
 
 def _mem_set(key: str, translated: str, provider: str) -> None:
-    _MEM_CACHE[key] = (translated, provider)
-    _MEM_CACHE.move_to_end(key)
-    while len(_MEM_CACHE) > _MEM_CACHE_MAX:
-        _MEM_CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _MEM_CACHE[key] = (translated, provider)
+        _MEM_CACHE.move_to_end(key)
+        while len(_MEM_CACHE) > _MEM_CACHE_MAX:
+            _MEM_CACHE.popitem(last=False)
 
 
 def _persist_cache_rows(
@@ -210,10 +225,11 @@ def _call_google_chunk(
     global _GOOGLE_COOLDOWN_UNTIL, _GOOGLE_COOLDOWN_IMPL_ID
     if not chunk:
         return [], "google_translator"
-    current_impl_id = id(GoogleTranslator.translate)
-    google_cooled_down = (
-        _GOOGLE_COOLDOWN_IMPL_ID == current_impl_id and time.time() < _GOOGLE_COOLDOWN_UNTIL
-    )
+    with _CACHE_LOCK:
+        current_impl_id = id(GoogleTranslator.translate)
+        google_cooled_down = (
+            _GOOGLE_COOLDOWN_IMPL_ID == current_impl_id and time.time() < _GOOGLE_COOLDOWN_UNTIL
+        )
 
     placeholder_text = [f"__TXT{i}__{t}" for i, t in enumerate(chunk)]
     joined = "\n".join(placeholder_text)
@@ -228,21 +244,16 @@ def _call_google_chunk(
                     break
                 return _extract_marker_spans(translated, chunk), "google_translator"
             except TooManyRequests as exc:
-                logger.warning(
-                    "GoogleTranslator TooManyRequests (attempt %s/%s): %s",
-                    attempt + 1,
-                    max_retries + 1,
-                    exc,
-                )
-                _GOOGLE_COOLDOWN_UNTIL = time.time() + 15.0
-                _GOOGLE_COOLDOWN_IMPL_ID = current_impl_id
-                if attempt < max_retries:
-                    time.sleep(delay)
-                    delay *= 2
+                logger.warning("GoogleTranslator TooManyRequests (%s); switching to fast AI fallback.", exc)
+                with _CACHE_LOCK:
+                    _GOOGLE_COOLDOWN_UNTIL = time.time() + 180.0
+                    _GOOGLE_COOLDOWN_IMPL_ID = current_impl_id
+                break
             except Exception as exc:
                 logger.warning("GoogleTranslator failed (%s); checking AI fallback.", exc)
-                _GOOGLE_COOLDOWN_UNTIL = time.time() + 10.0
-                _GOOGLE_COOLDOWN_IMPL_ID = current_impl_id
+                with _CACHE_LOCK:
+                    _GOOGLE_COOLDOWN_UNTIL = time.time() + 60.0
+                    _GOOGLE_COOLDOWN_IMPL_ID = current_impl_id
                 break
 
     return _call_llm_chunk(chunk, source, target)
@@ -287,7 +298,6 @@ def translate_texts(
     results: dict[int, str] = {}
     providers_used: set[str] = set()
     cache_hits = 0
-    uncached_indices_by_text: dict[str, list[int]] = {}
     db_keys_needed: dict[str, list[tuple[int, str]]] = {}
 
     for idx, txt in enumerate(texts):
@@ -321,31 +331,84 @@ def translate_texts(
         except Exception as exc:
             logger.debug("TranslationCache DB lookup skipped: %s", exc)
 
-    for _key, idx_txt_list in db_keys_needed.items():
-        sample_txt = idx_txt_list[0][1]
-        uncached_indices_by_text.setdefault(sample_txt, []).extend(idx for idx, _ in idx_txt_list)
+    # Coalesce concurrent upstream fetches per (source, target, text) cache key.
+    # Fetch owned keys BEFORE waiting on other threads' keys so cycles cannot deadlock.
+    owned: dict[str, _InFlightEntry] = {}
+    owned_indices_by_text: dict[str, list[int]] = {}
+    waiting: list[tuple[str, _InFlightEntry, str, list[int]]] = []
 
-    unique_pending = list(uncached_indices_by_text.keys())
+    if db_keys_needed:
+        with _CACHE_LOCK:
+            for key, idx_txt_list in db_keys_needed.items():
+                mem = _MEM_CACHE.get(key)
+                if mem is not None:
+                    _MEM_CACHE.move_to_end(key)
+                    for idx, _ in idx_txt_list:
+                        results[idx] = mem[0]
+                    providers_used.add(mem[1])
+                    cache_hits += len(idx_txt_list)
+                    continue
+                sample_txt = idx_txt_list[0][1]
+                idxs = [idx for idx, _ in idx_txt_list]
+                existing_entry = _INFLIGHT.get(key)
+                if existing_entry is not None:
+                    waiting.append((key, existing_entry, sample_txt, idxs))
+                else:
+                    entry = _InFlightEntry()
+                    _INFLIGHT[key] = entry
+                    owned[key] = entry
+                    owned_indices_by_text.setdefault(sample_txt, []).extend(idxs)
+
     to_persist: list[tuple[str, str, str, str, str, str]] = []
+    if owned:
+        try:
+            unique_pending = list(owned_indices_by_text.keys())
+            for chunk in split_chunks(unique_pending, max_chars=MAX_CHARS):
+                chunk_res = _call_google_chunk(chunk, src, tgt)
+                if chunk_res is not None:
+                    translated_chunk, prov_label = chunk_res
+                    for orig, trans in zip(chunk, translated_chunk):
+                        key = make_cache_key(src, tgt, orig)
+                        _mem_set(key, trans, prov_label)
+                        if key in owned:
+                            owned[key].result = (trans, prov_label)
+                        to_persist.append((key, src, tgt, orig, trans, prov_label))
+                        for idx in owned_indices_by_text[orig]:
+                            results[idx] = trans
+                        providers_used.add(prov_label)
+                else:
+                    for orig in chunk:
+                        for idx in owned_indices_by_text[orig]:
+                            results[idx] = orig
+                        providers_used.add("passthrough_fallback")
 
-    for chunk in split_chunks(unique_pending, max_chars=MAX_CHARS):
-        chunk_res = _call_google_chunk(chunk, src, tgt)
-        if chunk_res is not None:
-            translated_chunk, prov_label = chunk_res
-            for orig, trans in zip(chunk, translated_chunk):
-                key = make_cache_key(src, tgt, orig)
-                _mem_set(key, trans, prov_label)
-                to_persist.append((key, src, tgt, orig, trans, prov_label))
-                for idx in uncached_indices_by_text[orig]:
-                    results[idx] = trans
-                providers_used.add(prov_label)
+            _persist_cache_rows(db, to_persist)
+        finally:
+            with _CACHE_LOCK:
+                for key, entry in owned.items():
+                    if _INFLIGHT.get(key) is entry:
+                        _INFLIGHT.pop(key, None)
+                    entry.event.set()
+
+    for key, entry, orig, idxs in waiting:
+        entry.event.wait(timeout=_INFLIGHT_WAIT_TIMEOUT_S)
+        if entry.result is not None:
+            trans, prov_label = entry.result
+            for idx in idxs:
+                results[idx] = trans
+            providers_used.add(prov_label)
+            cache_hits += len(idxs)
         else:
-            for orig in chunk:
-                for idx in uncached_indices_by_text[orig]:
+            mem = _mem_get(key)
+            if mem is not None:
+                for idx in idxs:
+                    results[idx] = mem[0]
+                providers_used.add(mem[1])
+                cache_hits += len(idxs)
+            else:
+                for idx in idxs:
                     results[idx] = orig
                 providers_used.add("passthrough_fallback")
-
-    _persist_cache_rows(db, to_persist)
 
     ordered = [results[i] for i in range(len(texts))]
     primary_provider = ", ".join(sorted(providers_used)) if providers_used else "none"

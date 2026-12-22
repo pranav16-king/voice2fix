@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
@@ -143,11 +144,16 @@ def get_langfuse_client() -> Any | None:
 
         client = get_client()
         _langfuse_client = client
-        try:
-            _langfuse_online = bool(client.auth_check())
-        except Exception as exc:
-            logger.warning("Langfuse auth_check offline/failed (%s); local tracing active.", exc)
-            _langfuse_online = False
+
+        def _bg_auth_check() -> None:
+            global _langfuse_online
+            try:
+                _langfuse_online = bool(client.auth_check())
+            except Exception as exc:
+                logger.debug("Langfuse background auth_check offline (%s); local tracing active.", exc)
+                _langfuse_online = False
+
+        threading.Thread(target=_bg_auth_check, daemon=True, name="langfuse-auth").start()
         return _langfuse_client
     except Exception as exc:
         logger.warning("Langfuse client initialization failed (%s); falling back to no-op spans.", exc)

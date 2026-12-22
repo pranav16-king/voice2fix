@@ -102,12 +102,52 @@ def _serialize_workorder_item(db: Session, wo: WorkOrder, caller_role: str) -> d
     if is_restricted and caller_role == "officer":
         summary_en = "[RESTRICTED CASE — Sensitive Cell access required]"
         location = "Restricted"
+        locality = None
+        taluka = None
+        location_id = "RESTRICTED"
+        latitude = None
+        longitude = None
+        reporter_label = "RESTRICTED"
     elif is_restricted and caller_role == "department":
         summary_en = f"[Confidential {t.category if t else 'Protection'} Referral — Identity Protected]"
-        location = (t.location if t else "District") if not (t and t.identity_hiding) else "Protected Area"
+        hide_loc = bool(t and t.identity_hiding)
+        location = "Protected Area" if hide_loc else ((t.location or "").strip() if t else "")
+        locality = None if hide_loc else ((t.broad_location_locality or "").strip() or None if t else None)
+        taluka = None if hide_loc else ((t.broad_location_taluka or "").strip() or None if t else None)
+        location_id = "PROTECTED" if hide_loc else ((t.location_id or "").strip() or None if t else None)
+        latitude = None if hide_loc else (t.latitude if t else None)
+        longitude = None if hide_loc else (t.longitude if t else None)
+        reporter_label = "ANON-PROTECTED" if hide_loc else (t.citizen_pseudonym if t else None)
     else:
         summary_en = (t.summary_en if t else wo.notes) or wo.notes
-        location = t.location if t else "Nanded"
+        location = (t.location or "").strip() if t else ""
+        locality = ((t.broad_location_locality or "").strip() or None) if t else None
+        taluka = ((t.broad_location_taluka or "").strip() or None) if t else None
+        location_id = ((t.location_id or "").strip() or None) if t else None
+        latitude = t.latitude if t else None
+        longitude = t.longitude if t else None
+        reporter_label = t.citizen_pseudonym if t else None
+
+    attachments_out: list[dict[str, Any]] = []
+    if not hide_details and t is not None:
+        att_rows = (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id == t.ticket_id)
+            .order_by(Attachment.created_at.asc())
+            .limit(8)
+            .all()
+        )
+        for att in att_rows:
+            attachments_out.append({
+                "att_id": att.att_id,
+                "url": att.file_uri,
+                "thumbnail_url": att.thumbnail_uri,
+                "filename": att.filename,
+                "content_type": att.content_type,
+            })
+
+    priority_factors = (t.priority_factors_json or {}) if (t and not hide_details) else {}
+    sentiment_info = (t.sentiment_json or {}) if (t and not hide_details) else {}
 
     return {
         "workorder_id": wo.work_order_id,
@@ -124,8 +164,22 @@ def _serialize_workorder_item(db: Session, wo: WorkOrder, caller_role: str) -> d
         "original_lang": t.language if t else "en",
         "ai_summary_unverified": True,
         "location": location,
+        "locality": locality,
+        "taluka": taluka,
+        "location_id": location_id,
+        "latitude": latitude,
+        "longitude": longitude,
+        "urgency": t.urgency if t else None,
+        "citizen_pseudonym": reporter_label,
+        "ticket_status": t.status if t else wo.status,
+        "ticket_created_at": t.created_at.isoformat() if (t and t.created_at) else None,
         "priority_score": t.priority_score if t else 50,
         "priority_band": t.priority_band if t else "MEDIUM",
+        "priority_rationale": priority_factors.get("rationale") if isinstance(priority_factors, dict) else None,
+        "sentiment_label": sentiment_info.get("label") if isinstance(sentiment_info, dict) else None,
+        "sensitive": bool(t.sensitive) if t else False,
+        "identity_hiding": bool(t.identity_hiding) if t else False,
+        "restricted": is_restricted,
         "status": wo.status,
         "sla_deadline": t.sla_deadline.isoformat() if (t and t.sla_deadline) else None,
         "sla_days": t.sla_days if t else 5,
@@ -134,6 +188,7 @@ def _serialize_workorder_item(db: Session, wo: WorkOrder, caller_role: str) -> d
         "dispute_count": t.reopen_count if t else (1 if is_disputed else 0),
         "before_photo_url": None if hide_details else wo.before_photo_url,
         "after_photo_url": wo.after_photo_url,
+        "attachments": attachments_out,
         "resolution_note": wo.notes,
         "ai_photo_check": wo.ai_verification_json,
         "created_at": wo.created_at.isoformat() if wo.created_at else None,

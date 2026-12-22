@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator
@@ -26,12 +27,29 @@ class _Subscriber:
     citizen_only_user_id: str | None = None
 
 
+_MAX_SUBSCRIBERS = 2000
+_sub_lock = threading.Lock()
 _subscribers: dict[str, _Subscriber] = {}
 _recent_events: deque[dict[str, Any]] = deque(maxlen=150)
 
 
-def _sanitize_event_for_subscriber(event: dict[str, Any], sub: _Subscriber) -> dict[str, Any] | None:
-    """Enforce RBAC and Identity-Hiding masking on streamed SSE events."""
+def _make_restricted_copy(event: dict[str, Any]) -> dict[str, Any]:
+    out = dict(event)
+    out["summary"] = "Restricted case update (Sensitive Cell access required)"
+    out["message"] = f"Restricted update for {out.get('ticket_id') or 'ticket'}"
+    out["location"] = "Restricted"
+    out["citizen_pseudonym"] = "ANON-RESTRICTED"
+    out["reasoning"] = "Details withheld for non-privileged role."
+    return redact_dict(out)
+
+
+def _sanitize_event_for_subscriber(
+    event: dict[str, Any],
+    sub: _Subscriber,
+    *,
+    restricted_copy: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Enforce RBAC and Identity-Hiding masking on streamed SSE events (O(1) per subscriber)."""
     target_user = event.get("citizen_user_id")
     if sub.citizen_only_user_id:
         if target_user != sub.citizen_only_user_id:
@@ -42,15 +60,9 @@ def _sanitize_event_for_subscriber(event: dict[str, Any], sub: _Subscriber) -> d
         if dept and dept != sub.department_id:
             return None
 
-    restricted = bool(event.get("restricted"))
-    out = dict(event)
-    if restricted and sub.role not in SENSITIVE_ROLES and not sub.citizen_only_user_id:
-        out["summary"] = "Restricted case update (Sensitive Cell access required)"
-        out["message"] = f"Restricted update for {out.get('ticket_id') or 'ticket'}"
-        out["location"] = "Restricted"
-        out["citizen_pseudonym"] = "ANON-RESTRICTED"
-        out["reasoning"] = "Details withheld for non-privileged role."
-    return redact_dict(out)
+    if bool(event.get("restricted")) and sub.role not in SENSITIVE_ROLES and not sub.citizen_only_user_id:
+        return restricted_copy if restricted_copy is not None else _make_restricted_copy(event)
+    return event
 
 
 def publish_event(
@@ -84,9 +96,12 @@ def publish_event(
         }
     )
     _recent_events.append(event)
+    restricted_copy = _make_restricted_copy(event) if restricted else None
 
-    for sub in list(_subscribers.values()):
-        filtered = _sanitize_event_for_subscriber(event, sub)
+    with _sub_lock:
+        snapshot = list(_subscribers.values())
+    for sub in snapshot:
+        filtered = _sanitize_event_for_subscriber(event, sub, restricted_copy=restricted_copy)
         if filtered is None:
             continue
         try:
@@ -150,7 +165,12 @@ async def stream_sse_events(
         department_id=department_id,
         citizen_only_user_id=citizen_only_user_id,
     )
-    _subscribers[sub_id] = sub
+    with _sub_lock:
+        if len(_subscribers) >= _MAX_SUBSCRIBERS:
+            oldest_key = next(iter(_subscribers), None)
+            if oldest_key is not None:
+                _subscribers.pop(oldest_key, None)
+        _subscribers[sub_id] = sub
     try:
         hello = {
             "event_type": "stream.connected",

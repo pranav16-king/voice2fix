@@ -3,22 +3,29 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.multilingual import detect_language_with_confidence
 from app.core.nlp import (
     compute_missing_details,
     compute_sentiment,
     detect_language,
     detect_possibly_sensitive,
+    extract_duration_and_households,
     extract_location,
     extract_taluka_and_locality,
     extract_urgency,
+    is_valid_locality_name,
     match_category_master,
+    normalize_locality_alias,
     normalize_to_english,
     strip_prompt_injections,
 )
@@ -42,33 +49,54 @@ from app.db.models import (
 from app.services.events import publish_event
 
 
+_id_lock = threading.Lock()
+_id_counters: dict[tuple[str, str], int] = {}
+
+
+def _next_sequence_id(db: Session, model_col: Any, prefix: str) -> str:
+    bind_url = str(getattr(db.get_bind(), "url", "default"))
+    key = (bind_url, prefix)
+    with _id_lock:
+        if key not in _id_counters:
+            rows = db.query(model_col).filter(model_col.like(f"{prefix}%")).all()
+            max_seq = 0
+            for (val,) in rows:
+                try:
+                    max_seq = max(max_seq, int(str(val).split("-")[-1]))
+                except (ValueError, IndexError):
+                    pass
+            _id_counters[key] = max_seq
+        _id_counters[key] += 1
+        seq = _id_counters[key]
+    return f"{prefix}{seq:04d}"
+
+
 def _next_draft_id(db: Session) -> str:
     prefix = f"DRF-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    existing = [r[0] for r in db.query(Draft.draft_id).filter(Draft.draft_id.like(f"{prefix}%")).all()]
-    max_seq = 0
-    for did in existing:
-        try:
-            max_seq = max(max_seq, int(did.split("-")[-1]))
-        except ValueError:
-            pass
-    return f"{prefix}{max_seq + 1:04d}"
+    return _next_sequence_id(db, Draft.draft_id, prefix)
 
 
 def _next_ticket_id(db: Session) -> str:
     prefix = f"GRV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    existing = [r[0] for r in db.query(Ticket.ticket_id).filter(Ticket.ticket_id.like(f"{prefix}%")).all()]
-    max_seq = 0
-    for tid in existing:
-        try:
-            max_seq = max(max_seq, int(tid.split("-")[-1]))
-        except ValueError:
-            pass
-    return f"{prefix}{max_seq + 1:04d}"
+    return _next_sequence_id(db, Ticket.ticket_id, prefix)
+
+
+def _resolve_response_language(response_language: str | None, confirmed_lang: str) -> str:
+    norm = (response_language or "").strip().lower()
+    if norm in {"en", "mr", "hi"}:
+        return norm
+    return confirmed_lang if confirmed_lang in {"en", "mr", "hi"} else "en"
 
 
 def serialize_draft(db: Session, draft: Draft) -> dict[str, Any]:
     """Serialize Draft including versions and linked attachments."""
     from .analyzer import draft_routing
+
+    payload = draft.payload_json or {}
+    draft_lang = draft.language if draft.language in {"en", "mr", "hi"} else "en"
+    detected_speech_lang = payload.get("detected_speech_language") or draft_lang
+    confirmed_speech_lang = payload.get("confirmed_speech_language") or draft_lang
+    resolved_resp_lang = _resolve_response_language(payload.get("response_language"), confirmed_speech_lang)
 
     atts = db.query(Attachment).filter(Attachment.draft_id == draft.draft_id).order_by(Attachment.created_at.asc()).all()
     versions = (
@@ -84,6 +112,14 @@ def serialize_draft(db: Session, draft: Draft) -> dict[str, Any]:
         "status": draft.status,
         "version": draft.version,
         "language": draft.language,
+        "draft_language": draft.language,
+        "detected_speech_language": detected_speech_lang,
+        "confirmed_speech_language": confirmed_speech_lang,
+        "response_language": resolved_resp_lang,
+        "verbatim_transcript": payload.get("verbatim_transcript"),
+        "corrected_transcript": payload.get("corrected_transcript") or draft.description,
+        "duration_text": payload.get("duration_text"),
+        "affected_households": payload.get("affected_households"),
         **draft_routing(db, draft),
         "description": draft.description,
         "complaint_text": draft.description,
@@ -137,6 +173,82 @@ def _strip_markdown_plain_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _recent_session_context(
+    db: Session,
+    *,
+    user: User,
+    session_id: str | None,
+    limit: int = 6,
+) -> list[str]:
+    """Fetch recent chat turns for multi-turn intent classification & grounded Q&A."""
+    if not session_id:
+        return []
+    try:
+        from app.db.models import ChatSession, ChatSessionMessage
+
+        sess = db.get(ChatSession, session_id)
+        if sess is None or sess.user_id != user.user_id:
+            return []
+        rows = (
+            db.query(ChatSessionMessage)
+            .filter(
+                ChatSessionMessage.session_id == session_id,
+                ChatSessionMessage.kind == "text",
+            )
+            .order_by(ChatSessionMessage.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        out: list[str] = []
+        for r in reversed(rows):
+            txt = " ".join(str(r.content or "").split()).strip()[:220]
+            if txt:
+                role = "User" if r.sender == "user" else "Assistant"
+                out.append(f"{role}: {txt}")
+        return out
+    except Exception:
+        return []
+
+
+_GRIEVANCE_INTENT_LABELS = frozenset({
+    "grievance",
+    "complaint",
+    "report",
+    "issue",
+    "civic_issue",
+    "civic_complaint",
+    "grievance_report",
+    "draft_update",
+})
+
+
+def _format_ticket_summary(tickets: list[Ticket]) -> list[str]:
+    out: list[str] = []
+    for t in tickets:
+        parts = [f"{t.ticket_id}: {t.category}"]
+        if getattr(t, "subcategory", None):
+            parts.append(f"sub={t.subcategory}")
+        parts.append(f"status={t.status}")
+        parts.append(f"dept={t.department}")
+        if getattr(t, "location", None):
+            parts.append(f"loc={t.location}")
+        if getattr(t, "urgency", None):
+            parts.append(f"urgency={t.urgency}")
+        if getattr(t, "sla_days", None):
+            parts.append(f"sla={t.sla_days}d")
+        out.append(" | ".join(parts))
+    return out
+
+
+def _normalize_intent_label(raw_intent: object, fallback: str = "query") -> str:
+    val = str(raw_intent or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if val in _GRIEVANCE_INTENT_LABELS:
+        return "grievance"
+    if val in {"query", "question", "chat", "status", "greeting", "help"}:
+        return "query"
+    return fallback
+
+
 def classify_intent_via_ai(
     db: Session,
     *,
@@ -164,13 +276,13 @@ def classify_intent_via_ai(
             .filter(
                 Draft.user_id == user.user_id,
                 Draft.session_id == session_id,
-                Draft.status.notin_(["SUBMITTED", "CANCELLED"]),
+                Draft.status.notin_(["SUBMITTED", "CANCELLED", "CONFIRMED"]),
             )
             .order_by(Draft.updated_at.desc())
             .first()
         )
     if existing_draft is not None and (
-        existing_draft.user_id != user.user_id or existing_draft.status in {"SUBMITTED", "CANCELLED"}
+        existing_draft.user_id != user.user_id or existing_draft.status in {"SUBMITTED", "CANCELLED", "CONFIRMED"}
     ):
         existing_draft = None
 
@@ -179,6 +291,9 @@ def classify_intent_via_ai(
         if existing_draft is not None
         else "None"
     )
+    categories = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
+    cat_summary = list(dict.fromkeys(c.category for c in categories))[:25]
+    recent_turns = _recent_session_context(db, user=user, session_id=session_id, limit=4)
 
     def _offline_intent_fallback() -> dict[str, Any]:
         desc_en = normalize_to_english(cleaned_text, source_lang=lang, db=db)
@@ -198,26 +313,46 @@ def classify_intent_via_ai(
 
     llm = get_llm_client("intake")
     sys_prompt = (
-        "You are Voice2Fix AI Intent Classifier. Decide strictly whether the user input is:\n"
-        "- 'query': greeting, small talk, asking about ticket/draft status, SLA/process/civic questions, or help request.\n"
-        "- 'grievance': reporting a civic problem/hazard/complaint OR providing location/complaint details to file or update a grievance.\n"
-        f"Language detected: '{lang}'. Active open draft: {active_draft_context}.\n"
+        "You are Voice2Fix AI Intent Classifier for a municipal civic grievance platform.\n"
+        "Classify the citizen's latest message (which may be a live Marathi, Hindi, English, or code-mixed voice transcript with imperfect punctuation/ASR typos) strictly as:\n"
+        "- 'grievance': describing/reporting ANY real civic problem, outage, leak, damage, hazard, blockage, garbage, streetlight, road, water, power, sanitation, or safety issue — OR supplying location/duration/details in reply to a grievance prompt.\n"
+        "- 'query': greeting, casual chat, asking for existing ticket/report status/count/history/details, asking SLA/process/help questions, or confirming how the app works.\n"
+        f"Language detected: '{lang}'.\n"
+        f"Active open draft: {active_draft_context}.\n"
+        f"Known civic categories in DB: {cat_summary}.\n"
+        f"Recent conversation turns: {recent_turns or ['None']}.\n"
+        "When unsure between reporting a problem and casual chat, prefer 'grievance' if the user describes something broken, missing, leaking, hazardous, or problematic in an area (never classify ticket-status questions as grievance).\n"
         'Return ONLY valid JSON: {"intent":"query|grievance","confidence":0.95,"reason":"concise 1-line explanation"}'
     )
     res, model_used = llm.generate_json(
         sys_prompt,
         cleaned_text,
         temperature=0.05,
-        max_tokens=180,
+        max_tokens=200,
         fast_mode=True,
+        prefer_structured=True,
         fallback_fn=_offline_intent_fallback,
         fallback_model_name="ai-intent-classifier-v1",
     )
-    intent_val = str(res.get("intent") or "query").strip().lower()
-    if intent_val not in {"query", "grievance"}:
-        intent_val = "query"
+    intent_val = _normalize_intent_label(res.get("intent"), fallback="query")
     conf_val = max(0.0, min(1.0, float(res.get("confidence") or 0.0)))
     reason_val = str(res.get("reason") or f"AI classified as {intent_val} via {model_used}.").strip()
+
+    # DB-grounded rescue ONLY when the AI returned low-confidence 'query' on a non-question:
+    # avoids misrouting Marathi/Hindi voice complaints as generic Q&A without hardcoding keywords.
+    if (
+        intent_val == "query"
+        and conf_val < 0.72
+        and not cleaned_text.strip().endswith("?")
+    ):
+        desc_en = normalize_to_english(cleaned_text, source_lang=lang, db=db)
+        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text)
+        loc_str, _, _, _ = extract_location(db, cleaned_text)
+        if existing_draft is not None or (m_row is not None and float(cat_conf or 0.0) >= 0.55) or bool(loc_str):
+            intent_val = "grievance"
+            conf_val = max(conf_val, float(cat_conf or 0.6))
+            reason_val = "Rescued as grievance from DB Category Master / active draft context."
+
     elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
 
     return {
@@ -244,6 +379,8 @@ def _classify_and_maybe_answer_via_ai(
     stt_info: dict[str, Any] | None,
     requested_intent: str | None = None,
     intent_reason_override: str | None = None,
+    source_mode: str = "TEXT",
+    response_language: str | None = None,
 ) -> tuple[str, float, str, dict[str, Any] | None]:
     """Use AI LLM API directly to classify citizen input ('query' vs 'grievance') and answer civic/general queries."""
     req = (requested_intent or "").strip().lower()
@@ -251,20 +388,19 @@ def _classify_and_maybe_answer_via_ai(
         reason_txt = (intent_reason_override or "").strip() or "Verified grievance intent via AI router."
         return "grievance", 0.92, reason_txt, None
 
+    reply_lang = _resolve_response_language(response_language, lang)
     t0 = time.perf_counter()
     tickets = (
         db.query(Ticket)
         .filter(Ticket.user_id == user.user_id)
         .order_by(Ticket.created_at.desc())
-        .limit(5)
+        .limit(10)
         .all()
     )
     categories = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
     cat_summary = list(dict.fromkeys(c.category for c in categories))
-    ticket_summary = [
-        f"{t.ticket_id}: {t.category} | status={t.status} | dept={t.department}"
-        for t in tickets
-    ]
+    ticket_summary = _format_ticket_summary(tickets)
+    recent_turns = _recent_session_context(db, user=user, session_id=sess_id, limit=6)
     active_draft_context = (
         f"Active open draft {existing_draft.draft_id} ({existing_draft.category}, location='{existing_draft.location}')"
         if existing_draft is not None
@@ -290,16 +426,16 @@ def _classify_and_maybe_answer_via_ai(
         if intent_val == "query":
             if tickets:
                 latest = tickets[0]
-                if lang == "mr":
+                if reply_lang == "mr":
                     msg = f"तुमच्या {len(tickets)} तक्रारी नोंदवल्या आहेत. अलीकडील {latest.ticket_id} ({latest.category}) '{latest.status}' स्थितीत आहे."
-                elif lang == "hi":
+                elif reply_lang == "hi":
                     msg = f"आपकी {len(tickets)} शिकायतें दर्ज हैं। नवीनतम {latest.ticket_id} ({latest.category}) की स्थिति '{latest.status}' है।"
                 else:
                     msg = f"You have {len(tickets)} ticket(s). Latest: {latest.ticket_id} ({latest.category}) is currently '{latest.status}'."
             else:
-                if lang == "mr":
+                if reply_lang == "mr":
                     msg = "मी Voice2Fix AI सहाय्यक आहे. तुम्ही प्रश्न विचारू शकता, किंवा तक्रार व ठिकाण सांगून नवीन तक्रार नोंदवू शकता."
-                elif lang == "hi":
+                elif reply_lang == "hi":
                     msg = "मैं Voice2Fix AI सहायक हूँ। आप कोई भी प्रश्न पूछ सकते हैं या समस्या और स्थान बताकर शिकायत दर्ज कर सकते हैं।"
                 else:
                     msg = "I am the Voice2Fix AI Assistant. Ask any civic question, or share a civic issue and location to draft a grievance."
@@ -334,13 +470,19 @@ def _classify_and_maybe_answer_via_ai(
         "or ticket status question ('query'), OR whether the user is reporting a real civic problem/hazard/complaint or providing "
         "details to create/update a grievance draft ('grievance'). "
         f"{forced_clause}\n"
-        f"Preferred language for answer: '{lang}' ('mr'=Marathi, 'hi'=Hindi, 'en'=English).\n"
+        f"Preferred language for answer: '{reply_lang}' ('mr'=Marathi, 'hi'=Hindi, 'en'=English).\n"
         f"Active open draft context: {active_draft_context}\n"
+        f"Recent conversation turns: {recent_turns or ['None']}\n"
         f"User's real tickets in DB: {ticket_summary or ['None']}\n"
         f"Available civic categories & SLAs: {cat_summary}\n"
         "Rules:\n"
-        "- If intent='query': answer naturally, accurately, and concisely in the SAME language using ONLY facts above or general civic knowledge; do NOT fabricate fake ticket numbers or fake records.\n"
-        "- Format answers as clean plain text (never use Markdown asterisks **bold**, # headings, or backticks).\n"
+        f"- If intent='query': answer naturally, accurately, and concisely in '{reply_lang}' using ONLY facts above or general civic knowledge; do NOT fabricate fake ticket numbers or fake records.\n"
+        + (
+            "- This is a live VOICE conversation: keep reply and speak_text super crisp and natural (1-2 short spoken sentences, under 35 words) for immediate audio playback.\n"
+            if source_mode == "VOICE"
+            else ""
+        )
+        + "- Format answers as clean plain text (never use Markdown asterisks **bold**, # headings, or backticks).\n"
         "- Set \"emotion\": \"sad\" ONLY when the citizen asked to look up tickets/records/data and 0 matching records were found or something could not be fulfilled; set \"happy\" for helpful answers or found records; otherwise \"neutral\".\n"
         "- If intent='grievance': set intent='grievance' so the specialized Grievance Intake & 6-Agent pipeline generates the structured report.\n"
         'Return ONLY valid JSON: {"intent":"query|grievance","confidence":0.92,"reason":"...",'
@@ -352,25 +494,36 @@ def _classify_and_maybe_answer_via_ai(
         temperature=0.15,
         max_tokens=320,
         fast_mode=True,
+        prefer_structured=True,
         fallback_fn=_offline_router_fallback,
         fallback_model_name="ai-intent-router-v1",
     )
 
-    intent_val = "query" if req == "query" else str(res.get("intent") or "grievance").strip().lower()
-    if intent_val not in {"query", "grievance"}:
-        intent_val = "grievance"
+    intent_val = "query" if req == "query" else _normalize_intent_label(res.get("intent"), fallback="grievance")
     conf_val = max(0.0, min(1.0, float(res.get("confidence") or 0.0)))
     reason_val = str(res.get("reason") or f"AI classified as {intent_val} via {model_used}.").strip()
 
     if intent_val == "grievance":
         return "grievance", conf_val, reason_val, None
 
-    fb = _offline_router_fallback()
-    reply_text = _strip_markdown_plain_text(str(res.get("reply") or fb["reply"]))
+    fb: dict[str, Any] | None = None
+
+    def _get_fb() -> dict[str, Any]:
+        nonlocal fb
+        if fb is None:
+            fb = _offline_router_fallback()
+        return fb
+
+    raw_reply = str(res.get("reply") or "").strip()
+    reply_text = _strip_markdown_plain_text(raw_reply if raw_reply else _get_fb()["reply"])
     speak_text = _strip_markdown_plain_text(str(res.get("speak_text") or reply_text))
     suggest_action = str(res.get("suggest_action") or "none").strip()
-    raw_emotion = str(res.get("emotion") or fb.get("emotion") or "neutral").strip().lower()
+    raw_emotion = str(res.get("emotion") or (fb.get("emotion") if fb else "neutral") or "neutral").strip().lower()
     emotion_val = raw_emotion if raw_emotion in {"happy", "neutral", "sad"} else "neutral"
+    if not raw_emotion and not raw_reply:
+        fb_emotion = str(_get_fb().get("emotion") or "neutral").lower()
+        if fb_emotion in {"happy", "neutral", "sad"}:
+            emotion_val = fb_emotion
     if not tickets and any(w in reply_text.lower() for w in ("not found", "no ticket", "no record", "no active", "0 ticket", "could not find", "couldn't find")):
         emotion_val = "sad"
     total_ms = max(1, int((time.perf_counter() - t0) * 1000))
@@ -428,6 +581,9 @@ def _classify_and_maybe_answer_via_ai(
             "speak_text": speak_text,
             "analysis": {
                 "detected_language": lang,
+                "detected_speech_language": lang,
+                "confirmed_speech_language": lang,
+                "response_language": reply_lang,
                 "transcript": raw_text,
                 "intent": "query",
                 "category_id": "QUERY",
@@ -461,6 +617,8 @@ def process_intake_message(
     session_id: str | None = None,
     draft_id: str | None = None,
     language_hint: str | None = None,
+    response_language: str | None = None,
+    verbatim_transcript: str | None = None,
     source_mode: str = "TEXT",
     stt_info: dict[str, Any] | None = None,
     intent_hint: str | None = None,
@@ -477,7 +635,10 @@ def process_intake_message(
         raise ValueError("Complaint text cannot be empty.")
 
     cleaned_text, injection_seen = strip_prompt_injections(raw_text)
-    lang = detect_language(cleaned_text, hint=language_hint or user.preferred_language)
+    detected_speech_lang, speech_lang_conf = detect_language_with_confidence(
+        cleaned_text, hint=language_hint or user.preferred_language
+    )
+    lang = detected_speech_lang
     sess_id = session_id or f"SES-{uuid.uuid4().hex[:12].upper()}"
 
     existing_draft = db.get(Draft, draft_id) if draft_id else None
@@ -512,6 +673,8 @@ def process_intake_message(
         stt_info=stt_info,
         requested_intent=intent_hint,
         intent_reason_override=intent_reason,
+        source_mode=source_mode,
+        response_language=response_language,
     )
     router_ms = int(intent_ms) if (intent_ms is not None and intent_ms > 0) else max(1, int((time.perf_counter() - t_route) * 1000))
     if detected_intent == "query" and query_payload is not None:
@@ -625,28 +788,18 @@ def process_intake_message(
             fallback_model_name="multilingual-nlp-intake-v1",
         )
 
-        # Deterministic validation (Code validates LLM output against CategoryMaster & citizen words)
-        fb = _fallback_extract()
-        eff_lang = str(extracted.get("language") or (existing_draft.language if existing_draft else lang)).lower()
-        if eff_lang not in {"en", "mr", "hi"}:
+        # Deterministic validation without triggering redundant GoogleTranslator HTTP calls when LLM succeeded.
+        # Keep draft.language strictly equal to the confirmed grievance language; never override with response_language.
+        proposed_lang = str(extracted.get("language") or "").strip().lower()
+        if speech_lang_conf >= 0.70 and detected_speech_lang in {"mr", "hi"}:
+            eff_lang = detected_speech_lang
+        elif proposed_lang in {"en", "mr", "hi"}:
+            eff_lang = proposed_lang
+        elif existing_draft is not None and existing_draft.language in {"en", "mr", "hi"}:
+            eff_lang = existing_draft.language
+        else:
             eff_lang = lang
-
-        m_row = None
-        req_cid = str(extracted.get("category_id") or "")
-        if req_cid:
-            m_row = db.get(CategoryMaster, req_cid)
-        if m_row is None and extracted.get("category"):
-            m_row, _, _ = match_category_master(
-                db,
-                str(extracted.get("description_en") or fb["description_en"]),
-                cleaned_text,
-                requested_category=str(extracted.get("category") or ""),
-                requested_subcategory=str(extracted.get("subcategory") or ""),
-            )
-        if m_row is None and fb["category_id"] != "UNMAPPED":
-            m_row = db.get(CategoryMaster, fb["category_id"])
-        elif m_row is None and existing_draft is not None and existing_draft.category_id and existing_draft.category_id != "UNMAPPED":
-            m_row = db.get(CategoryMaster, existing_draft.category_id)
+        resolved_response_lang = _resolve_response_language(response_language, eff_lang)
 
         raw_desc_extracted = str(extracted.get("description") or "").strip()
         if existing_draft is not None and existing_draft.description.strip():
@@ -670,6 +823,28 @@ def process_intake_message(
                 else normalize_to_english(desc_orig, source_lang=eff_lang, db=db)
             )
 
+        fb_row, fb_conf, fb_reason = match_category_master(db, desc_en, cleaned_text)
+        fb_urg = extract_urgency(desc_en, cleaned_text)
+        fb_sens = detect_possibly_sensitive(desc_en, cleaned_text, fb_row)
+        fb_sent = compute_sentiment(desc_en, cleaned_text, fb_urg)
+
+        m_row = None
+        req_cid = str(extracted.get("category_id") or "")
+        if req_cid:
+            m_row = db.get(CategoryMaster, req_cid)
+        if m_row is None and extracted.get("category"):
+            m_row, _, _ = match_category_master(
+                db,
+                desc_en,
+                cleaned_text,
+                requested_category=str(extracted.get("category") or ""),
+                requested_subcategory=str(extracted.get("subcategory") or ""),
+            )
+        if m_row is None and fb_row is not None:
+            m_row = fb_row
+        elif m_row is None and existing_draft is not None and existing_draft.category_id and existing_draft.category_id != "UNMAPPED":
+            m_row = db.get(CategoryMaster, existing_draft.category_id)
+
         stated_location, det_taluka, det_locality, loc_id, lat, lng = extract_taluka_and_locality(db, cleaned_text)
         proposed_taluka = str(extracted.get("broad_location_taluka") or "").strip()
         proposed_locality = str(extracted.get("broad_location_locality") or "").strip()
@@ -680,9 +855,17 @@ def process_intake_message(
             or (proposed_taluka if proposed_taluka and (proposed_taluka.casefold() in cleaned_text.casefold() or proposed_taluka.casefold() in desc_orig.casefold()) else "")
             or (existing_draft.broad_location_taluka if existing_draft else "")
         ).strip()
+        raw_proposed_locality = (
+            proposed_locality
+            if proposed_locality and (proposed_locality.casefold() in cleaned_text.casefold() or proposed_locality.casefold() in desc_orig.casefold())
+            else ""
+        )
+        valid_proposed_locality = normalize_locality_alias(raw_proposed_locality)
+        if valid_proposed_locality and not is_valid_locality_name(valid_proposed_locality, eff_taluka):
+            valid_proposed_locality = ""
         eff_locality = (
             det_locality
-            or (proposed_locality if proposed_locality and (proposed_locality.casefold() in cleaned_text.casefold() or proposed_locality.casefold() in desc_orig.casefold()) else "")
+            or valid_proposed_locality
             or (existing_draft.broad_location_locality if existing_draft else "")
         ).strip()
 
@@ -717,26 +900,28 @@ def process_intake_message(
             else:
                 loc_id = "UNKNOWN"
 
-        urg = str(extracted.get("urgency") or (existing_draft.urgency if existing_draft else fb["urgency"])).upper()
+        urg = str(extracted.get("urgency") or (existing_draft.urgency if existing_draft else fb_urg)).upper()
         if urg not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
-            urg = fb["urgency"]
+            urg = fb_urg
+        if fb_urg == "CRITICAL":
+            urg = "CRITICAL"
 
         extracted_confidence = extracted.get("confidence")
         conf = max(
             0.0,
-            min(1.0, float(extracted_confidence if isinstance(extracted_confidence, (int, float)) else fb["confidence"])),
+            min(1.0, float(extracted_confidence if isinstance(extracted_confidence, (int, float)) else fb_conf)),
         )
-        sens_hint = bool(extracted.get("is_possibly_sensitive")) or fb["is_possibly_sensitive"]
+        sens_hint = bool(extracted.get("is_possibly_sensitive")) or fb_sens
         if m_row and (m_row.sensitive or m_row.identity_hiding):
             sens_hint = True
 
-        sent = extracted.get("sentiment") if isinstance(extracted.get("sentiment"), dict) else fb["sentiment"]
+        sent = extracted.get("sentiment") if isinstance(extracted.get("sentiment"), dict) else fb_sent
         sentiment_score = sent.get("score")
         sent = {
             "label": str(sent.get("label") or "NEUTRAL").upper(),
             "score": max(
                 0.0,
-                min(1.0, float(sentiment_score if isinstance(sentiment_score, (int, float)) else fb["sentiment"]["score"])),
+                min(1.0, float(sentiment_score if isinstance(sentiment_score, (int, float)) else fb_sent["score"])),
             ),
             "verified": False,
         }
@@ -761,6 +946,28 @@ def process_intake_message(
                     continue
                 missing.append(item)
 
+        prev_payload = (existing_draft.payload_json or {}) if existing_draft is not None else {}
+        verbatim_val = prev_payload.get("verbatim_transcript") or (
+            verbatim_transcript.strip() if verbatim_transcript and verbatim_transcript.strip() else None
+        )
+        extracted_facts = extract_duration_and_households(cleaned_text)
+        if (extracted_facts["duration_text"] is None or extracted_facts["affected_households"] is None) and desc_orig != cleaned_text:
+            desc_facts = extract_duration_and_households(desc_orig)
+            if extracted_facts["duration_text"] is None:
+                extracted_facts["duration_text"] = desc_facts["duration_text"]
+            if extracted_facts["affected_households"] is None:
+                extracted_facts["affected_households"] = desc_facts["affected_households"]
+        duration_text = (
+            extracted_facts["duration_text"]
+            if extracted_facts["duration_text"] is not None
+            else prev_payload.get("duration_text")
+        )
+        affected_households = (
+            extracted_facts["affected_households"]
+            if extracted_facts["affected_households"] is not None
+            else prev_payload.get("affected_households")
+        )
+
         payload_json: dict[str, Any] = {
             "category_id": m_row.category_id if m_row else "UNMAPPED",
             "category": m_row.category if m_row else "Other",
@@ -768,6 +975,14 @@ def process_intake_message(
             "description": desc_orig,
             "description_en": desc_en,
             "original_text": existing_draft.description if existing_draft else raw_text,
+            "detected_speech_language": detected_speech_lang,
+            "confirmed_speech_language": eff_lang,
+            "response_language": resolved_response_lang,
+            "draft_language": eff_lang,
+            "verbatim_transcript": verbatim_val,
+            "corrected_transcript": desc_orig,
+            "duration_text": duration_text,
+            "affected_households": affected_households,
             "location": loc_str,
             "broad_location_taluka": eff_taluka,
             "broad_location_locality": eff_locality,
@@ -862,7 +1077,7 @@ def process_intake_message(
 
         extract_ms = max(1, int((time.perf_counter() - t_extract) * 1000))
 
-        reasoning = str(extracted.get("reasoning") or fb["reasoning"])
+        reasoning = str(extracted.get("reasoning") or fb_reason)
         if injection_seen:
             reasoning = f"[Untrusted prompt-injection phrasing ignored] {reasoning}"
 
@@ -899,6 +1114,7 @@ def process_intake_message(
         draft=draft,
         transcript=raw_text,
         stt_result=stt_info,
+        response_language=resolved_response_lang,
     )
     policy_ms = max(1, int((time.perf_counter() - t_policy) * 1000))
     publish(user.user_id, progress_id, "synth", intent=router_ms, extract=extract_ms, catalog=policy_ms)
@@ -917,6 +1133,7 @@ def process_intake_message(
             top_k=3,
             actor_role="citizen",
             trace_id=trace_id,
+            synthesize=False,
         )
         similar_cases = [
             {
@@ -942,7 +1159,7 @@ def process_intake_message(
             "hi": " नोट: इस संवेदनशील शिकायत को अधिकृत अधिकारी द्वारा गोपनीय रूप से देखा जाएगा।",
             "en": " Note: This concern will be handled confidentially by an authorised human officer.",
         }
-        note = sens_notes.get(draft.language or "en", sens_notes["en"])
+        note = sens_notes.get(resolved_response_lang, sens_notes["en"])
         bot_msg += note
         speak_text += note
 
@@ -1092,6 +1309,8 @@ def patch_draft_by_instruction(
         sys_prompt,
         f"Current draft: { {k: v for k, v in (draft.payload_json or {}).items() if k not in ('latitude', 'longitude')} }\nInstruction: {cleaned_instr}",
         temperature=0.1,
+        fast_mode=True,
+        prefer_structured=True,
         fallback_fn=_fallback_patch,
         fallback_model_name="multilingual-patch-v1",
     )
@@ -1274,6 +1493,8 @@ def polish_text_for_draft(
         sys_prompt,
         raw_txt,
         temperature=0.1,
+        fast_mode=True,
+        prefer_structured=True,
         fallback_fn=_fallback_polish,
         fallback_model_name="multilingual-polish-v1",
     )
@@ -1723,6 +1944,17 @@ def cancel_draft(db: Session, *, user: User, draft: Draft) -> dict[str, Any]:
     return serialize_draft(db, draft)
 
 
+_confirm_locks_guard = threading.Lock()
+_confirm_locks: dict[str, threading.Lock] = {}
+
+
+def _get_draft_confirm_lock(draft_id: str) -> threading.Lock:
+    with _confirm_locks_guard:
+        if len(_confirm_locks) > 4096:
+            _confirm_locks.clear()
+        return _confirm_locks.setdefault(draft_id, threading.Lock())
+
+
 @observe_agent(name="intake_confirm_and_pipeline", as_type="chain")
 def confirm_draft_and_run_pipeline(
     db: Session,
@@ -1737,6 +1969,29 @@ def confirm_draft_and_run_pipeline(
 
     if draft.user_id != user.user_id and user.role != "admin":
         raise PermissionError("Draft belongs to a different user.")
+    with _get_draft_confirm_lock(draft.draft_id):
+        db.expire(draft)
+        db.refresh(draft)
+        return _confirm_draft_locked(
+            db,
+            user=user,
+            draft=draft,
+            submit_anyway=submit_anyway,
+            skip_external_email=skip_external_email,
+            serialize_ticket=_serialize_ticket_for_caller,
+        )
+
+
+def _confirm_draft_locked(
+    db: Session,
+    *,
+    user: User,
+    draft: Draft,
+    submit_anyway: bool,
+    skip_external_email: bool,
+    serialize_ticket: Any,
+) -> dict[str, Any]:
+    _serialize_ticket_for_caller = serialize_ticket
     if draft.status == "CANCELLED":
         raise ValueError("Cannot confirm a cancelled draft.")
     if draft.status == "SUBMITTED":
@@ -1793,44 +2048,66 @@ def confirm_draft_and_run_pipeline(
         input_data={"draft_id": draft.draft_id, "ticket_id": ticket_id},
         make_public=True,
     ):
-        ticket = Ticket(
-            ticket_id=ticket_id,
-            draft_id=draft.draft_id,
-            user_id=user.user_id,
-            citizen_pseudonym=user.pseudonym,
-            category_id=master.category_id if master else (draft.category_id or "UNMAPPED"),
-            category=master.category if master else (draft.category or "Other"),
-            subcategory=master.subcategory if master else (draft.subcategory or "Needs Review"),
-            department_id=dept_id,
-            department=dept_name,
-            assignee_id=assignee_id,
-            status="RECEIVED",
-            urgency=draft.urgency or "MEDIUM",
-            priority_score=50.0,
-            priority_band=(master.default_priority if master else (draft.urgency or "MEDIUM")).upper(),
-            priority_factors_json={"excludes_group_count": True},
-            description=draft.description,
-            description_scrubbed=scrubbed_desc,
-            summary_en=scrubbed_en,
-            language=draft.language or "en",
-            location=draft.location or ", ".join(filter(None, (locality_val, taluka_val))),
-            broad_location_taluka=taluka_val,
-            broad_location_locality=locality_val,
-            location_id=draft.location_id or "UNKNOWN",
-            latitude=payload.get("latitude"),
-            longitude=payload.get("longitude"),
-            sentiment_json=dict(draft.sentiment_json or {"label": "NEUTRAL", "score": 0.5, "verified": False}),
-            sensitive=sensitive,
-            identity_hiding=identity_hiding,
-            restricted=restricted,
-            sla_days=sla_days,
-            sla_deadline=now + timedelta(days=sla_days),
-            last_actor="CITIZEN",
-            trace_id=trace_id,
-        )
-        db.add(ticket)
-        draft.status = "SUBMITTED"
-        db.flush()
+        ticket = None
+        for attempt in range(3):
+            ticket_id = _next_ticket_id(db) if attempt > 0 else ticket_id
+            ticket = Ticket(
+                ticket_id=ticket_id,
+                draft_id=draft.draft_id,
+                user_id=user.user_id,
+                citizen_pseudonym=user.pseudonym,
+                category_id=master.category_id if master else (draft.category_id or "UNMAPPED"),
+                category=master.category if master else (draft.category or "Other"),
+                subcategory=master.subcategory if master else (draft.subcategory or "Needs Review"),
+                department_id=dept_id,
+                department=dept_name,
+                assignee_id=assignee_id,
+                status="RECEIVED",
+                urgency=draft.urgency or "MEDIUM",
+                priority_score=50.0,
+                priority_band=(master.default_priority if master else (draft.urgency or "MEDIUM")).upper(),
+                priority_factors_json={"excludes_group_count": True},
+                description=draft.description,
+                description_scrubbed=scrubbed_desc,
+                summary_en=scrubbed_en,
+                language=draft.language or "en",
+                location=draft.location or ", ".join(filter(None, (locality_val, taluka_val))),
+                broad_location_taluka=taluka_val,
+                broad_location_locality=locality_val,
+                location_id=draft.location_id or "UNKNOWN",
+                latitude=payload.get("latitude"),
+                longitude=payload.get("longitude"),
+                sentiment_json=dict(draft.sentiment_json or {"label": "NEUTRAL", "score": 0.5, "verified": False}),
+                sensitive=sensitive,
+                identity_hiding=identity_hiding,
+                restricted=restricted,
+                sla_days=sla_days,
+                sla_deadline=now + timedelta(days=sla_days),
+                last_actor="CITIZEN",
+                trace_id=trace_id,
+            )
+            db.add(ticket)
+            draft.status = "SUBMITTED"
+            try:
+                db.flush()
+                break
+            except IntegrityError:
+                db.rollback()
+                existing_ticket = db.query(Ticket).filter(Ticket.draft_id == draft.draft_id).first()
+                if existing_ticket is not None:
+                    return {
+                        "already_submitted": True,
+                        "ticket_id": existing_ticket.ticket_id,
+                        "department": existing_ticket.department,
+                        "status": existing_ticket.status,
+                        "trace_id": existing_ticket.trace_id,
+                        "ticket": _serialize_ticket_for_caller(existing_ticket, user.role, user.user_id, db=db),
+                    }
+                # Otherwise retry with a fresh monotonic ticket_id (multi-worker PK collision).
+                draft = db.get(Draft, draft.draft_id) or draft
+                if attempt == 2:
+                    raise
+        assert ticket is not None
 
         # Carry over draft attachments to the confirmed GRV ticket (V9)
         atts = db.query(Attachment).filter(Attachment.draft_id == draft.draft_id).all()
@@ -1877,7 +2154,8 @@ def confirm_draft_and_run_pipeline(
         # Hand-off across Agents 3 -> 4 -> 2 -> 6 -> 5 on the SAME trace_id
         from app.agents import action, duplicate, policy, predictive, rag
 
-        rag.index_ticket(db, ticket, trace_id=trace_id)
+        # The index worker reads the committed ticket with its final policy,
+        # incident and status. A rollback must never publish a live point.
         for att in atts:
             rag.index_attachment(
                 db,
@@ -1987,4 +2265,70 @@ def confirm_draft_and_run_pipeline(
         "policy": pol_result,
         "actions": act_result,
         "risk": risk_result,
+    }
+
+
+def prepare_conversational_stream(
+    db: Session,
+    *,
+    user: User,
+    text: str,
+    session_id: str | None = None,
+    language_hint: str | None = None,
+    response_language: str | None = None,
+    source_mode: str = "VOICE",
+) -> dict[str, Any]:
+    """Build grounded prompt context + offline fallback for streaming conversational queries ONLY."""
+    cleaned_raw, _ = strip_prompt_injections(text or "")
+    cleaned_text = cleaned_raw.strip()
+    lang, _ = detect_language_with_confidence(cleaned_text, hint=language_hint)
+    reply_lang = _resolve_response_language(response_language, lang)
+    tickets = (
+        db.query(Ticket)
+        .filter(Ticket.user_id == user.user_id)
+        .order_by(Ticket.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    categories = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
+    cat_summary = list(dict.fromkeys(c.category for c in categories))
+    ticket_summary = _format_ticket_summary(tickets)
+    recent_turns = _recent_session_context(db, user=user, session_id=session_id, limit=6)
+
+    def _fallback_text() -> str:
+        if tickets:
+            latest = tickets[0]
+            if reply_lang == "mr":
+                return f"तुमच्या {len(tickets)} तक्रारी नोंदवल्या आहेत. अलीकडील {latest.ticket_id} ({latest.category}) '{latest.status}' स्थितीत आहे."
+            if reply_lang == "hi":
+                return f"आपकी {len(tickets)} शिकायतें दर्ज हैं। नवीनतम {latest.ticket_id} ({latest.category}) की स्थिति '{latest.status}' है।"
+            return f"You have {len(tickets)} ticket(s). Latest: {latest.ticket_id} ({latest.category}) is currently '{latest.status}'."
+        if reply_lang == "mr":
+            return "मी Voice2Fix AI सहाय्यक आहे. तुम्ही प्रश्न विचारू शकता, किंवा तक्रार व ठिकाण सांगून नवीन तक्रार नोंदवू शकता."
+        if reply_lang == "hi":
+            return "मैं Voice2Fix AI सहायक हूँ। आप कोई भी प्रश्न पूछ सकते हैं या समस्या और स्थान बताकर शिकायत दर्ज कर सकते हैं।"
+        return "I am the Voice2Fix AI Assistant. Ask any civic question, or share a civic issue and location to draft a grievance."
+
+    voice_clause = (
+        "This is a live VOICE conversation: keep your answer natural, helpful, and concise (2-3 short spoken sentences).\n"
+        if source_mode == "VOICE"
+        else ""
+    )
+    sys_prompt = (
+        "You are Voice2Fix Conversational Civic Assistant. "
+        f"Answer ONLY in '{reply_lang}' ('mr'=Marathi Devanagari, 'hi'=Hindi Devanagari, 'en'=English). "
+        f"{voice_clause}"
+        "Use clean plain text only — NO Markdown bold (**), NO headings (#), NO backticks, NO JSON.\n"
+        f"Recent conversation turns: {recent_turns or ['None']}\n"
+        f"User's real tickets in DB (newest first, numbered 1..{len(tickets)}): {ticket_summary or ['None']}\n"
+        f"Available civic categories: {cat_summary}\n"
+        "Never fabricate ticket numbers, statuses, locations, or fake records. Only cite ticket details present above."
+    )
+    return {
+        "cleaned_text": cleaned_text,
+        "detected_language": lang,
+        "reply_language": reply_lang,
+        "system_prompt": sys_prompt,
+        "fallback_text_fn": _fallback_text,
+        "ticket_count": len(tickets),
     }

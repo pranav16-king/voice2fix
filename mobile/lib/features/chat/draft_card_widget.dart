@@ -76,6 +76,13 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
     }
   }
 
+  String _draftLanguageLabel(String rawCode, AppStrings strings) {
+    final code = rawCode.trim().toLowerCase();
+    if (code.startsWith('mr')) return strings.languageDisplayName('mr');
+    if (code.startsWith('hi')) return strings.languageDisplayName('hi');
+    return strings.languageDisplayName('en');
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -107,7 +114,7 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header: DRAFT ID + version + bilingual switch
+          // Header: DRAFT ID + version + confirmed language badge + bilingual toggle
           Row(
             children: [
               Icon(LucideIcons.fileText, size: 18, color: colors.primary),
@@ -136,16 +143,47 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                       child: Text(
                         'v${draft.version}',
                         style: context.appText.labelSmall?.copyWith(
-                          color: colors.primary,
+                          color: colors.accentInk,
                           fontWeight: FontWeight.w700,
                         ),
+                      ),
+                    ),
+                    Container(
+                      key: const ValueKey('draft_language_badge'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.s8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.primaryLight,
+                        borderRadius: BorderRadius.circular(AppRadius.full),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            LucideIcons.globe,
+                            size: 11,
+                            color: colors.accentInk,
+                          ),
+                          const SizedBox(width: AppSpacing.s4),
+                          Text(
+                            _draftLanguageLabel(draft.language, strings),
+                            style: context.appText.labelSmall?.copyWith(
+                              color: colors.accentInk,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
-              if (hasBilingualDiff)
+              if (hasBilingualDiff) ...[
+                const SizedBox(width: AppSpacing.s8),
                 InkWell(
+                  key: const ValueKey('draft_bilingual_toggle'),
                   borderRadius: BorderRadius.circular(AppRadius.full),
                   onTap: () => setState(() => _showEnglish = !_showEnglish),
                   child: Container(
@@ -158,16 +196,29 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                       borderRadius: BorderRadius.circular(AppRadius.full),
                       border: Border.all(color: colors.border),
                     ),
-                    child: Text(
-                      _showEnglish
-                          ? strings.bilingualOriginal
-                          : strings.bilingualEnglish,
-                      style: context.appText.labelSmall?.copyWith(
-                        color: colors.primary,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          LucideIcons.languages,
+                          size: 12,
+                          color: colors.primaryDark,
+                        ),
+                        const SizedBox(width: AppSpacing.s4),
+                        Text(
+                          _showEnglish
+                              ? strings.bilingualOriginal
+                              : strings.bilingualShowEn,
+                          style: context.appText.labelSmall?.copyWith(
+                            color: colors.primaryDark,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: AppSpacing.s4),
@@ -356,6 +407,57 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
               ],
             ),
           ),
+
+          if (draft.durationText.isNotEmpty ||
+              draft.affectedHouseholds.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (draft.durationText.isNotEmpty)
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strings.durationField,
+                          style: context.appText.bodySmall,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          draft.durationText,
+                          style: context.appText.bodyLarge?.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (draft.durationText.isNotEmpty &&
+                    draft.affectedHouseholds.isNotEmpty)
+                  const SizedBox(width: AppSpacing.s12),
+                if (draft.affectedHouseholds.isNotEmpty)
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strings.householdsField,
+                          style: context.appText.bodySmall,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          draft.affectedHouseholds,
+                          style: context.appText.bodyLarge?.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
 
           const SizedBox(height: AppSpacing.s12),
 

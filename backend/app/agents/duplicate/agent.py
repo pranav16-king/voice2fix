@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -30,7 +30,7 @@ from app.db.models import (
     WorkOrder,
 )
 from app.services.events import publish_event
-from app.services.vector import deterministic_hashed_embedding
+from app.services.vector import deterministic_hashed_embedding, get_vector_store
 
 _CLOSED_TICKET_STATUSES = frozenset({"CLOSED", "CLOSED_AUTO"})
 
@@ -124,6 +124,40 @@ def _semantic_score(a: Ticket, b: Ticket) -> float:
     va = deterministic_hashed_embedding(txt_a, dim=dim)
     vb = deterministic_hashed_embedding(txt_b, dim=dim)
     return round(max(0.0, min(1.0, sum(x * y for x, y in zip(va, vb)))), 4)
+
+
+def _candidate_tickets(db: Session, ticket: Ticket) -> tuple[list[Ticket], set[str]]:
+    """Retrieve older matches too. SQL owns eligibility, even for stale vector hits."""
+    horizon = timedelta(hours=_CATEGORY_WINDOW_HOURS.get(ticket.category, 168.0))
+    eligible = db.query(Ticket).filter(
+        Ticket.ticket_id != ticket.ticket_id,
+        Ticket.status.notin_(tuple(_CLOSED_TICKET_STATUSES)),
+        Ticket.restricted.is_(False), Ticket.sensitive.is_(False), Ticket.identity_hiding.is_(False),
+        Ticket.created_at.between(ticket.created_at - horizon, ticket.created_at + horizon),
+    )
+    latest = eligible.order_by(Ticket.created_at.desc()).limit(40).all()
+    ids = [r[0] for r in eligible.with_entities(Ticket.ticket_id)]
+    if not ids:
+        return latest, set()
+    query = f"{ticket.category} {ticket.subcategory} {ticket.location} {ticket.summary_en or ticket.description_scrubbed}"
+    scores = {}
+    try:
+        store = get_vector_store()
+        for offset in range(0, len(ids), 512):
+            hits = store.search(query, limit=32, case_ids=ids[offset:offset+512])
+            for hit in hits:
+                if hit["payload"].get("source_type") == "LIVE" and not hit["payload"].get("restricted"):
+                    scores[hit["case_id"]] = hit["score"]
+    except Exception:
+        # SQL also covers a new complaint not yet visible in the cloud.
+        return eligible.all(), set()
+    matches = sorted(scores, key=scores.get, reverse=True)[:32]
+    rows = {row.ticket_id: row for row in latest}
+    if matches:
+        rows.update({row.ticket_id: row for row in eligible.filter(Ticket.ticket_id.in_(matches))})
+    elif len(ids) > len(latest):
+        return eligible.all(), set()
+    return list(rows.values()), set(matches)
 
 
 def _get_dedup_thresholds(db: Session) -> tuple[float, float]:
@@ -392,20 +426,7 @@ def evaluate_duplicates(
                 "suggestion": None,
             }
 
-        # Find open non-restricted candidate tickets
-        candidates = (
-            db.query(Ticket)
-            .filter(
-                Ticket.ticket_id != ticket.ticket_id,
-                Ticket.status.notin_(tuple(_CLOSED_TICKET_STATUSES)),
-                Ticket.restricted.is_(False),
-                Ticket.sensitive.is_(False),
-                Ticket.identity_hiding.is_(False),
-            )
-            .order_by(Ticket.created_at.desc())
-            .limit(40)
-            .all()
-        )
+        candidates, vector_ids = _candidate_tickets(db, ticket)
 
         best_candidate: Ticket | None = None
         best_score = 0.0
@@ -438,6 +459,7 @@ def evaluate_duplicates(
                 best_candidate = cand
                 best_factors = {
                     "semantic": sem,
+                    "qdrant_match": cand.ticket_id in vector_ids,
                     "geo": geo,
                     "time": t_sc,
                     "category": cat_sc,
@@ -573,6 +595,8 @@ def evaluate_duplicates(
                 f"A: {ticket.category} | {ticket.location} | {ticket.summary_en}\n"
                 f"B: {best_candidate.category} | {best_candidate.location} | {best_candidate.summary_en}",
                 temperature=0.1,
+                fast_mode=True,
+                prefer_structured=True,
                 fallback_fn=_fallback_pair,
                 fallback_model_name="composite-dedup-v1",
             )

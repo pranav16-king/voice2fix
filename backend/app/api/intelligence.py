@@ -371,6 +371,8 @@ def list_incidents(
     category: str | None = Query(default=None),
     department_id: str | None = Query(default=None),
     chronic: bool | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     user: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -381,8 +383,14 @@ def list_incidents(
         q = q.filter(Incident.department_id == department_id)
     if chronic is not None:
         q = q.filter(Incident.is_chronic.is_(chronic))
-    rows = q.order_by(Incident.member_count.desc(), Incident.priority_score.desc(), Incident.created_at.desc()).all()
-    return {"incidents": [_serialize_incident(db, inc, user.role) for inc in rows], "total": len(rows)}
+    total = q.count()
+    rows = (
+        q.order_by(Incident.member_count.desc(), Incident.priority_score.desc(), Incident.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return {"incidents": [_serialize_incident(db, inc, user.role) for inc in rows], "total": total}
 
 
 @router.get("/incidents/{incident_id}")
@@ -826,6 +834,111 @@ def get_predictive_backtest(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return predictive.run_backtest(db)
+
+
+@router.get("/predict/summary")
+def get_predictive_summary(
+    window: int = Query(default=30, ge=7, le=90),
+    department_id: str | None = Query(default=None),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return unified 3-output Predictive Intelligence summary (SLA, Recurrence, Resolution)."""
+    return predictive.build_predictive_summary(
+        db,
+        department_id=department_id,
+        window_days=window,
+        actor_role=user.role,
+    )
+
+
+@router.get("/predict/recurrence")
+def get_predictive_recurrence(
+    window: int = Query(default=30, ge=7, le=90),
+    department_id: str | None = Query(default=None),
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    profiles = predictive.get_historical_profiles(db)
+    return predictive.predict_recurrence_cohorts(
+        db,
+        profiles=profiles,
+        window_days=window,
+        department_id=department_id,
+    )
+
+
+@router.get("/predict/resolution")
+def get_predictive_resolution(
+    department_id: str | None = Query(default=None),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    summary = predictive.build_predictive_summary(
+        db,
+        department_id=department_id,
+        window_days=30,
+        actor_role=user.role,
+    )
+    return {
+        "department_id": department_id,
+        "calculated_at": summary["calculated_at"],
+        "data_provenance": summary["data_provenance"],
+        "subcategory_profiles": summary["subcategory_profiles"],
+        "ticket_estimates": [
+            {
+                "ticket_id": tf["ticket_id"],
+                "category": tf["category"],
+                "subcategory": tf["subcategory"],
+                "status": tf["status"],
+                "expected_resolution": tf["expected_resolution"],
+            }
+            for tf in summary["ticket_forecasts"]
+        ],
+    }
+
+
+@router.post("/predict/explain/{ticket_id}")
+def explain_ticket_prediction_endpoint(
+    ticket_id: str,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Generate grounded LLM explanation strictly over deterministic statistical outputs + Qdrant evidence."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    if (ticket.restricted or ticket.sensitive or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted case.")
+    res = predictive.assess_ticket_risk(
+        db,
+        ticket,
+        persist=False,
+        create_alerts=False,
+        include_ai_explanation=True,
+        actor_role=user.role,
+    )
+    return res
+
+
+@router.get("/predict/pipeline/status")
+def get_prediction_pipeline_status(
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Inspect historical archive + newly added live grievances feeding Agent 05 & Qdrant."""
+    return predictive.get_pipeline_status(db)
+
+
+@router.post("/predict/pipeline/run")
+def run_prediction_pipeline_endpoint(
+    _staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reconcile new live/archive grievances into Qdrant, refresh stats profiles, and scan open tickets."""
+    res = predictive.run_full_prediction_pipeline(db, trigger="api_manual", refresh_qdrant=True)
+    db.commit()
+    return {"message": f"Pipeline synced {res['total_observations_included']} observations", **res}
 
 
 @router.get("/alerts")

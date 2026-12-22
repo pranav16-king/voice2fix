@@ -256,6 +256,11 @@ class GrievanceDraft {
     this.changedFields = const <String>[],
     this.previousValues = const <String, String>{},
     this.versions = const <DraftVersionEntry>[],
+    this.durationText = '',
+    this.affectedHouseholds = '',
+    this.verbatimTranscript = '',
+    this.correctedTranscript = '',
+    this.confirmedLanguage = '',
   });
 
   final String draftId;
@@ -284,6 +289,11 @@ class GrievanceDraft {
   final List<String> changedFields;
   final Map<String, String> previousValues;
   final List<DraftVersionEntry> versions;
+  final String durationText;
+  final String affectedHouseholds;
+  final String verbatimTranscript;
+  final String correctedTranscript;
+  final String confirmedLanguage;
 
   bool get isCancelled => status.trim().toUpperCase() == 'CANCELLED';
   bool get isConfirmed => status.trim().toUpperCase() == 'CONFIRMED';
@@ -316,6 +326,11 @@ class GrievanceDraft {
     List<String>? changedFields,
     Map<String, String>? previousValues,
     List<DraftVersionEntry>? versions,
+    String? durationText,
+    String? affectedHouseholds,
+    String? verbatimTranscript,
+    String? correctedTranscript,
+    String? confirmedLanguage,
   }) {
     return GrievanceDraft(
       draftId: draftId ?? this.draftId,
@@ -345,6 +360,11 @@ class GrievanceDraft {
       changedFields: changedFields ?? this.changedFields,
       previousValues: previousValues ?? this.previousValues,
       versions: versions ?? this.versions,
+      durationText: durationText ?? this.durationText,
+      affectedHouseholds: affectedHouseholds ?? this.affectedHouseholds,
+      verbatimTranscript: verbatimTranscript ?? this.verbatimTranscript,
+      correctedTranscript: correctedTranscript ?? this.correctedTranscript,
+      confirmedLanguage: confirmedLanguage ?? this.confirmedLanguage,
     );
   }
 
@@ -496,14 +516,23 @@ class GrievanceDraft {
     final finalVersions = versions.isNotEmpty
         ? versions
         : (previous?.versions ?? const <DraftVersionEntry>[]);
+    final resolvedLanguage = pickStr(
+      <String>['language', 'detected_language'],
+      previous?.language ?? 'en',
+    );
+    final resolvedConfirmedLanguage = pickStr(
+      <String>['confirmed_speech_language', 'draft_language', 'language'],
+      previous?.confirmedLanguage.isNotEmpty == true
+          ? previous!.confirmedLanguage
+          : resolvedLanguage,
+    );
 
     return GrievanceDraft(
       draftId: pickStr(<String>['draft_id', 'id'], previous?.draftId ?? ''),
       sessionId: pickStr(<String>['session_id'], previous?.sessionId ?? ''),
       version: newVersion,
       status: pickStr(<String>['status'], previous?.status ?? 'DRAFT'),
-      language: pickStr(<String>['language', 'detected_language'],
-          previous?.language ?? 'en'),
+      language: resolvedLanguage,
       categoryId: newCategoryId,
       department: department,
       category: newCategory,
@@ -543,6 +572,23 @@ class GrievanceDraft {
       changedFields: computedChanged,
       previousValues: prevDiffs,
       versions: finalVersions,
+      durationText: pickStr(
+        <String>['duration_text'],
+        previous?.durationText ?? '',
+      ),
+      affectedHouseholds: pickStr(
+        <String>['affected_households'],
+        previous?.affectedHouseholds ?? '',
+      ),
+      verbatimTranscript: pickStr(
+        <String>['verbatim_transcript'],
+        previous?.verbatimTranscript ?? '',
+      ),
+      correctedTranscript: pickStr(
+        <String>['corrected_transcript'],
+        previous?.correctedTranscript ?? '',
+      ),
+      confirmedLanguage: resolvedConfirmedLanguage,
     );
   }
 }

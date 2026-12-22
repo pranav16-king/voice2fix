@@ -67,9 +67,25 @@ interface RawWorkOrderRecord {
   ai_summary_unverified?: boolean;
   location?: string;
   location_name?: string;
+  locality?: string | null;
+  broad_location_locality?: string | null;
+  taluka?: string | null;
+  broad_location_taluka?: string | null;
+  location_id?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  urgency?: string | null;
+  citizen_pseudonym?: string | null;
+  ticket_status?: string | null;
+  ticket_created_at?: string | null;
   priority_score?: number;
   priority?: number | { score?: number; band?: string };
   priority_band?: string;
+  priority_rationale?: string | null;
+  sentiment_label?: string | null;
+  sensitive?: boolean;
+  identity_hiding?: boolean;
+  restricted?: boolean;
   status?: string;
   sla_deadline?: string | null;
   sla_days?: number;
@@ -79,6 +95,7 @@ interface RawWorkOrderRecord {
   dispute_count?: number;
   before_photo_url?: string | null;
   after_photo_url?: string | null;
+  attachments?: WorkOrder['attachments'];
   resolution_note?: string | null;
   ai_photo_check?: WorkOrder['ai_photo_check'];
   created_at?: string;
@@ -120,9 +137,23 @@ function normalizeWorkOrder(raw: RawWorkOrderRecord): WorkOrder {
     summary_original: raw.summary_original ?? null,
     original_lang: raw.original_lang ?? null,
     ai_summary_unverified: raw.ai_summary_unverified ?? true,
-    location: raw.location ?? raw.location_name ?? 'Unspecified',
+    location: (raw.location ?? raw.location_name ?? '').trim(),
+    locality: (raw.locality ?? raw.broad_location_locality ?? null) || null,
+    taluka: (raw.taluka ?? raw.broad_location_taluka ?? null) || null,
+    location_id: raw.location_id ?? null,
+    latitude: typeof raw.latitude === 'number' ? raw.latitude : null,
+    longitude: typeof raw.longitude === 'number' ? raw.longitude : null,
+    urgency: raw.urgency ?? null,
+    citizen_pseudonym: raw.citizen_pseudonym ?? null,
+    ticket_status: raw.ticket_status ?? null,
+    ticket_created_at: raw.ticket_created_at ?? null,
     priority_score: Math.round(priorityScore),
     priority_band: normalizePriorityBand(rawBand, priorityScore),
+    priority_rationale: raw.priority_rationale ?? null,
+    sentiment_label: raw.sentiment_label ?? null,
+    sensitive: Boolean(raw.sensitive),
+    identity_hiding: Boolean(raw.identity_hiding),
+    restricted: Boolean(raw.restricted),
     status,
     sla_deadline: raw.sla_deadline ?? null,
     sla_days: raw.sla_days,
@@ -131,6 +162,7 @@ function normalizeWorkOrder(raw: RawWorkOrderRecord): WorkOrder {
     dispute_count: raw.dispute_count ?? (isDisputed ? 1 : 0),
     before_photo_url: raw.before_photo_url ?? null,
     after_photo_url: raw.after_photo_url ?? null,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     resolution_note: raw.resolution_note ?? null,
     ai_photo_check: raw.ai_photo_check ?? null,
     created_at: raw.created_at ?? new Date().toISOString(),

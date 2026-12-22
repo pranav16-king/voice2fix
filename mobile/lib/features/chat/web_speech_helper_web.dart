@@ -30,7 +30,8 @@ String _toLocaleTag(String languageCode) {
   return switch (languageCode.trim().toLowerCase()) {
     'mr' || 'mr-in' => 'mr-IN',
     'hi' || 'hi-in' => 'hi-IN',
-    _ => 'en-IN',
+    'en' || 'en-in' => 'en-IN',
+    _ => '',
   };
 }
 
@@ -44,7 +45,10 @@ Future<bool> startWebSpeechListening({required String languageCode}) async {
 
   try {
     final rec = ctor.callAsConstructor<JSObject>();
-    rec['lang'] = _toLocaleTag(languageCode).toJS;
+    final localeTag = _toLocaleTag(languageCode);
+    if (localeTag.isNotEmpty) {
+      rec['lang'] = localeTag.toJS;
+    }
     rec['interimResults'] = true.toJS;
     rec['continuous'] = false.toJS;
     rec['maxAlternatives'] = 1.toJS;
@@ -83,6 +87,11 @@ Future<bool> startWebSpeechListening({required String languageCode}) async {
       if (combined.isEmpty) return;
       _lastPartial = combined;
       if (hasFinal) {
+        _lastPartial = '';
+        _activeRec = null;
+        try {
+          rec.callMethod<JSAny?>('stop'.toJS);
+        } catch (_) {}
         _webController.add(
           LiveSpeechEvent(type: 'final', text: combined),
         );
@@ -100,7 +109,10 @@ Future<bool> startWebSpeechListening({required String languageCode}) async {
     }).toJS;
 
     rec['onerror'] = ((JSAny? errAny) {
-      if (_userStopped || _activeRec == null) return;
+      if (_userStopped || _activeRec != rec) return;
+      final partial = _lastPartial;
+      _lastPartial = '';
+      _activeRec = null;
       var codeStr = 'error';
       if (errAny != null && errAny.isA<JSObject>()) {
         final eVal = (errAny as JSObject)['error'];
@@ -108,12 +120,11 @@ Future<bool> startWebSpeechListening({required String languageCode}) async {
           codeStr = (eVal as JSString).toDart;
         }
       }
-      // If no-speech happened, fall back cleanly if nothing captured
       _webController.add(
         LiveSpeechEvent(
           type: 'error',
           errorMessage: codeStr,
-          partialText: _lastPartial,
+          partialText: partial,
           errorCode: codeStr == 'not-allowed' || codeStr == 'service-not-allowed'
               ? 9
               : 7,
@@ -122,13 +133,17 @@ Future<bool> startWebSpeechListening({required String languageCode}) async {
     }).toJS;
 
     rec['onend'] = (() {
-      if (_activeRec == rec && !_userStopped && _lastPartial.isNotEmpty) {
-        final captured = _lastPartial;
-        _lastPartial = '';
-        _activeRec = null;
+      if (_activeRec != rec) return;
+      final captured = _lastPartial;
+      _lastPartial = '';
+      _activeRec = null;
+      if (_userStopped) return;
+      if (captured.isNotEmpty) {
         _webController.add(LiveSpeechEvent(type: 'final', text: captured));
-      } else if (_activeRec == rec) {
-        _activeRec = null;
+      } else {
+        // Notify listener so continuous voice mode re-arms immediately instead
+        // of leaving isListening=true on a dead Chrome SpeechRecognition handle.
+        _webController.add(const LiveSpeechEvent(type: 'ended'));
       }
     }).toJS;
 

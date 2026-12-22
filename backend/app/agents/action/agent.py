@@ -1029,6 +1029,8 @@ def execute_policy_plan(
                 f"Ticket: {ticket.ticket_id} | Language: {ticket.language} | Category: {ticket.category} > {ticket.subcategory}\n"
                 f"Location: {ticket.location} | Precedents: {[p.get('resolution_text') for p in precedents[:3] if isinstance(p, dict)]}",
                 temperature=0.15,
+                fast_mode=True,
+                prefer_structured=True,
                 fallback_fn=_fallback_action_summary,
                 fallback_model_name=model,
             )
@@ -1289,9 +1291,7 @@ def handle_citizen_confirm_resolution(
         reasoning=note,
         approved_override=True,
     )
-    from app.agents.rag import index_ticket
-
-    index_ticket(db, ticket, trace_id=trace_id or ticket.trace_id)
+    # Committed ticket changes wake the grievance index worker.
     return res
 
 

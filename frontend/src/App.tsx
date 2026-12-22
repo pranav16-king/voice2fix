@@ -101,6 +101,8 @@ export const App: React.FC = () => {
         <Route element={<ProtectedShell allowedRoles={['department']} />}>
           <Route path="/dept" element={<DepartmentPortalPage view="workspace" />} />
           <Route path="/dept/work-orders" element={<DepartmentPortalPage view="work-orders" />} />
+          <Route path="/dept/geo" element={<DepartmentPortalPage view="geo" />} />
+          <Route path="/dept/analytics" element={<DepartmentPortalPage view="analytics" />} />
           <Route path="/dept/account" element={<DepartmentPortalPage view="account" />} />
         </Route>
 

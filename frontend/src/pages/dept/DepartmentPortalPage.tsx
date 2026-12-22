@@ -24,6 +24,12 @@ import {
   updateDepartmentEmail,
   updateWorkOrderStatus,
 } from '../../api/department';
+import {
+  fetchDepartmentContext,
+  fetchDepartmentDashboard,
+  fetchDepartmentGeo,
+  fetchDepartmentGrievanceDetail,
+} from '../../api/departmentPortal';
 import { getApiErrorMessage } from '../../api/client';
 import type { WorkOrder } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
@@ -39,9 +45,13 @@ import {
   UnverifiedAiBadge,
 } from '../../components/ui/Primitives';
 import { AccountSecurityModal } from '../auth/AccountSecurityModal';
+import { DepartmentOverviewSection } from './DepartmentOverviewSection';
+import { DepartmentGeoSection } from './DepartmentGeoSection';
+import { DepartmentAnalyticsSection } from './DepartmentAnalyticsSection';
+import { DepartmentCaseSidePanel } from './DepartmentCaseSidePanel';
 
 export interface DepartmentPortalPageProps {
-  view?: 'workspace' | 'work-orders' | 'account';
+  view?: 'workspace' | 'work-orders' | 'geo' | 'analytics' | 'account';
 }
 
 type QueueFilter = 'ALL' | 'PENDING_ACCEPT' | 'IN_PROGRESS' | 'AT_RISK' | 'DISPUTED' | 'RESOLVED';
@@ -113,7 +123,11 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [filter, setFilter] = useState<QueueFilter>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
+  const [dashboardDays, setDashboardDays] = useState<number>(7);
+  const [geoDays, setGeoDays] = useState<number>(30);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [inspectOrder, setInspectOrder] = useState<WorkOrder | null>(null);
   const [resolveOrder, setResolveOrder] = useState<WorkOrder | null>(null);
   const [afterPhotoFile, setAfterPhotoFile] = useState<File | null>(null);
@@ -126,13 +140,13 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     view === 'account'
       ? 'Department Account & Email'
       : view === 'work-orders'
-        ? 'Work Orders'
-        : 'Department Workspace',
+        ? 'Grievance Management'
+        : view === 'geo'
+          ? 'Geo Intelligence & Operations'
+          : view === 'analytics'
+            ? 'Analytics, SLA & Reports'
+            : 'Department Overview',
   );
-  const trAssignedKpi = useTr('Assigned Work Orders');
-  const trInProgressKpi = useTr('In Progress');
-  const trSlaRiskKpi = useTr('SLA At-Risk');
-  const trDisputedKpi = useTr('Disputed / Reopened');
   const trSearchPlaceholder = useTr('Search ticket, summary, location');
   const trResolveTitle = useTr('Upload After-Photo & Resolve');
   const trResolveNotes = useTr('Resolution notes');
@@ -176,6 +190,30 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     if (nextEmail) setDeptEmailInput(nextEmail);
   }, [currentDepartment?.contact_email, user?.email]);
 
+  const contextQuery = useQuery({
+    queryKey: ['department', 'context', effectiveDeptId],
+    queryFn: () => fetchDepartmentContext(effectiveDeptId || undefined),
+    enabled: Boolean(effectiveDeptId || user?.department_id),
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const dashboardQuery = useQuery({
+    queryKey: ['department', 'dashboard', effectiveDeptId, dashboardDays],
+    queryFn: () => fetchDepartmentDashboard(dashboardDays, effectiveDeptId || undefined),
+    enabled: (view === 'workspace' || view === 'analytics') && Boolean(effectiveDeptId || user?.department_id),
+    staleTime: 20_000,
+    retry: 1,
+  });
+
+  const geoQuery = useQuery({
+    queryKey: ['department', 'geo', effectiveDeptId, geoDays],
+    queryFn: () => fetchDepartmentGeo(geoDays, effectiveDeptId || undefined),
+    enabled: view === 'geo' && Boolean(effectiveDeptId || user?.department_id),
+    staleTime: 20_000,
+    retry: 1,
+  });
+
   const workOrdersQuery = useQuery({
     queryKey: ['department', 'workorders', effectiveDeptId],
     queryFn: () => fetchDepartmentWorkOrders(effectiveDeptId || undefined),
@@ -184,10 +222,13 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     retry: 1,
   });
 
-  // Live SSE auto-refresh listener
+  // Live SSE auto-refresh listener across all department queries
   useEffect(() => {
     const onSse = () => {
       void queryClient.invalidateQueries({ queryKey: ['department', 'workorders'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'geo'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'detail'] });
     };
     window.addEventListener('v2f:sse', onSse);
     return () => window.removeEventListener('v2f:sse', onSse);
@@ -226,6 +267,9 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
           ),
       );
       toast.success(`Work order ${updated.workorder_id} updated to ${updated.status}`);
+      void queryClient.invalidateQueries({ queryKey: ['department', 'dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'geo'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'detail'] });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Unable to update work order status'));
@@ -251,6 +295,9 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
           ),
       );
       toast.success(`Work order ${updated.workorder_id} marked resolved`);
+      void queryClient.invalidateQueries({ queryKey: ['department', 'dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'geo'] });
+      void queryClient.invalidateQueries({ queryKey: ['department', 'detail'] });
       setResolveOrder(null);
       setAfterPhotoFile(null);
       setAfterPhotoPreview(null);
@@ -300,21 +347,41 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
 
   const workOrders = workOrdersQuery.data ?? [];
 
-  const kpis = useMemo(() => {
-    let activeCount = 0;
-    let inProgressCount = 0;
-    let atRiskCount = 0;
-    let disputedCount = 0;
+  const filterCounts = useMemo(() => {
+    let pendingAccept = 0;
+    let inProgress = 0;
+    let atRisk = 0;
+    let disputed = 0;
+    let resolved = 0;
 
     for (const wo of workOrders) {
-      if (!isResolvedStatus(wo)) activeCount += 1;
-      if (wo.status.toUpperCase() === 'IN_PROGRESS') inProgressCount += 1;
+      if (isPendingAccept(wo)) pendingAccept += 1;
+      if (wo.status.toUpperCase() === 'IN_PROGRESS') inProgress += 1;
       const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
-      if (!isResolvedStatus(wo) && sla.atRisk) atRiskCount += 1;
-      if (wo.is_disputed) disputedCount += 1;
+      if (!isResolvedStatus(wo) && sla.atRisk) atRisk += 1;
+      if (wo.is_disputed) disputed += 1;
+      if (isResolvedStatus(wo)) resolved += 1;
     }
-    return { activeCount, inProgressCount, atRiskCount, disputedCount };
+    return {
+      ALL: workOrders.length,
+      PENDING_ACCEPT: pendingAccept,
+      IN_PROGRESS: inProgress,
+      AT_RISK: atRisk,
+      DISPUTED: disputed,
+      RESOLVED: resolved,
+    };
   }, [workOrders, nowMs]);
+
+  const subcategoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of contextQuery.data?.categories ?? []) {
+      if (c.subcategory) set.add(c.subcategory);
+    }
+    for (const wo of workOrders) {
+      if (wo.subcategory) set.add(wo.subcategory);
+    }
+    return Array.from(set).sort();
+  }, [contextQuery.data?.categories, workOrders]);
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -327,6 +394,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
         const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
         if (isResolvedStatus(wo) || !sla.atRisk) return false;
       }
+      if (categoryFilter !== 'ALL' && wo.subcategory !== categoryFilter) return false;
       if (q) {
         const hay = [
           wo.workorder_id,
@@ -335,6 +403,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
           wo.subcategory,
           wo.summary_en,
           wo.location,
+          wo.locality ?? '',
+          wo.taluka ?? '',
         ]
           .join(' ')
           .toLowerCase();
@@ -342,7 +412,24 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       }
       return true;
     });
-  }, [workOrders, filter, search, nowMs]);
+  }, [workOrders, filter, categoryFilter, search, nowMs]);
+
+  const activeSelectedOrder = useMemo(() => {
+    if (view !== 'work-orders') return null;
+    if (selectedTicketId) {
+      const found = filteredOrders.find((wo) => wo.ticket_id === selectedTicketId);
+      if (found) return found;
+    }
+    return filteredOrders[0] ?? null;
+  }, [view, selectedTicketId, filteredOrders]);
+
+  const detailQuery = useQuery({
+    queryKey: ['department', 'detail', activeSelectedOrder?.ticket_id],
+    queryFn: () => fetchDepartmentGrievanceDetail(activeSelectedOrder!.ticket_id),
+    enabled: view === 'work-orders' && Boolean(activeSelectedOrder?.ticket_id),
+    staleTime: 15_000,
+    retry: 1,
+  });
 
   const handleQuickPasswordReset = async () => {
     const targetEmail = deptEmailInput || user?.email;
@@ -382,8 +469,18 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => workOrdersQuery.refetch()}
-              loading={workOrdersQuery.isFetching}
+              onClick={() => {
+                void workOrdersQuery.refetch();
+                void contextQuery.refetch();
+                if (view === 'workspace' || view === 'analytics') void dashboardQuery.refetch();
+                if (view === 'geo') void geoQuery.refetch();
+                if (view === 'work-orders' && activeSelectedOrder) void detailQuery.refetch();
+              }}
+              loading={
+                workOrdersQuery.isFetching ||
+                dashboardQuery.isFetching ||
+                geoQuery.isFetching
+              }
               icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
             >
               <Tr text="Refresh" />
@@ -400,80 +497,85 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
         </div>
       </div>
 
-      {/* KPI Row + Work Orders Table */}
-      {view !== 'account' ? (
+      {/* Page 1: Department Overview */}
+      {view === 'workspace' ? (
+        <DepartmentOverviewSection
+          context={contextQuery.data}
+          dashboard={dashboardQuery.data}
+          isLoading={dashboardQuery.isLoading}
+          isError={dashboardQuery.isError}
+          errorText={dashboardQuery.isError ? getApiErrorMessage(dashboardQuery.error) : undefined}
+          days={dashboardDays}
+          onChangeDays={setDashboardDays}
+          onRetry={() => void dashboardQuery.refetch()}
+        />
+      ) : null}
+
+      {/* Page 3: Geo Intelligence & Operations */}
+      {view === 'geo' ? (
+        <DepartmentGeoSection
+          geo={geoQuery.data}
+          isLoading={geoQuery.isLoading}
+          isError={geoQuery.isError}
+          errorText={geoQuery.isError ? getApiErrorMessage(geoQuery.error) : undefined}
+          days={geoDays}
+          onChangeDays={setGeoDays}
+          onRetry={() => void geoQuery.refetch()}
+          workOrders={workOrders}
+          pendingWorkorderId={statusMutation.isPending ? statusMutation.variables?.workorderId : null}
+          onAcceptOrder={(wo) =>
+            statusMutation.mutate({
+              workorderId: wo.workorder_id,
+              status: 'ACCEPTED',
+              reason: 'Accepted by department officer',
+            })
+          }
+          onProgressOrder={(wo) =>
+            statusMutation.mutate({
+              workorderId: wo.workorder_id,
+              status: 'IN_PROGRESS',
+              reason: 'Field crew dispatched',
+            })
+          }
+          onResolveOrder={(wo) => {
+            setResolveOrder(wo);
+            setResolutionNote('');
+            handlePhotoSelect(null);
+          }}
+          onInspectOrder={(wo) => setInspectOrder(wo)}
+        />
+      ) : null}
+
+      {/* Page 4: Analytics, SLA & Reports */}
+      {view === 'analytics' ? (
+        <DepartmentAnalyticsSection
+          context={contextQuery.data}
+          dashboard={dashboardQuery.data}
+          isLoading={dashboardQuery.isLoading}
+          isError={dashboardQuery.isError}
+          errorText={dashboardQuery.isError ? getApiErrorMessage(dashboardQuery.error) : undefined}
+          days={dashboardDays}
+          effectiveDeptId={effectiveDeptId}
+          onChangeDays={setDashboardDays}
+          onRetry={() => void dashboardQuery.refetch()}
+        />
+      ) : null}
+
+      {/* Page 2: Grievance Management & Case View (split layout on desktop) */}
+      {view === 'work-orders' ? (
         <>
-          {/* 4 Compact Equal-Height KPI Cards (tabular-nums, no sparklines) */}
-          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-6">
-            <Card className="min-h-[88px]">
-              <div className="text-[13px] font-semibold text-muted">
-                {trAssignedKpi}
-              </div>
-              <div className="text-[28px] font-semibold leading-none mt-2 tabular-nums text-ink">
-                {kpis.activeCount}
-              </div>
-              <div className="text-[12px] mt-2 tabular-nums text-muted">
-                {workOrders.length} <Tr text="total assigned" />
-              </div>
-            </Card>
-
-            <Card className="min-h-[88px]">
-              <div className="text-[13px] font-semibold text-muted">
-                {trInProgressKpi}
-              </div>
-              <div className="text-[28px] font-semibold leading-none mt-2 tabular-nums text-ink">
-                {kpis.inProgressCount}
-              </div>
-              <div className="text-[12px] mt-2 text-muted">
-                <Tr text="Field execution active" />
-              </div>
-            </Card>
-
-            <Card className="min-h-[88px]">
-              <div className="text-[13px] font-semibold text-muted">
-                {trSlaRiskKpi}
-              </div>
-              <div
-                className={`text-[28px] font-semibold leading-none mt-2 tabular-nums ${
-                  kpis.atRiskCount > 0 ? 'text-ask' : 'text-ink'
-                }`}
-              >
-                {kpis.atRiskCount}
-              </div>
-              <div className="text-[12px] mt-2 text-muted">
-                <Tr text="Due within 24h or overdue" />
-              </div>
-            </Card>
-
-            <Card className="min-h-[88px]">
-              <div className="text-[13px] font-semibold text-muted">
-                {trDisputedKpi}
-              </div>
-              <div
-                className={`text-[28px] font-semibold leading-none mt-2 tabular-nums ${
-                  kpis.disputedCount > 0 ? 'text-block' : 'text-ink'
-                }`}
-              >
-                {kpis.disputedCount}
-              </div>
-              <div className="text-[12px] mt-2 text-muted">
-                <Tr text="Citizen disputes requiring review" />
-              </div>
-            </Card>
-          </section>
-
           {/* Filter & Search Toolbar */}
           <Card padding="sm">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
               <div className="flex items-center gap-1.5 flex-wrap">
                 {(
                   [
-                    { id: 'ALL', label: 'All' },
-                    { id: 'PENDING_ACCEPT', label: 'Pending Accept' },
-                    { id: 'IN_PROGRESS', label: 'In Progress' },
-                    { id: 'AT_RISK', label: 'SLA At-Risk' },
-                    { id: 'DISPUTED', label: 'Disputed' },
-                    { id: 'RESOLVED', label: 'Resolved' },
+                    { id: 'ALL', label: `All (${filterCounts.ALL})` },
+                    { id: 'PENDING_ACCEPT', label: `Pending Accept (${filterCounts.PENDING_ACCEPT})` },
+                    { id: 'IN_PROGRESS', label: `In Progress (${filterCounts.IN_PROGRESS})` },
+                    { id: 'AT_RISK', label: `SLA At-Risk (${filterCounts.AT_RISK})` },
+                    { id: 'DISPUTED', label: `Disputed (${filterCounts.DISPUTED})` },
+                    { id: 'RESOLVED', label: `Resolved (${filterCounts.RESOLVED})` },
                   ] as Array<{ id: QueueFilter; label: string }>
                 ).map((item) => {
                   const active = filter === item.id;
@@ -495,314 +597,372 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                 })}
               </div>
 
-              <div className="w-full lg:w-72">
-                <Input
-                  placeholder={trSearchPlaceholder}
-                  aria-label={trSearchPlaceholder}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  leftIcon={<Search className="w-4 h-4" strokeWidth={1.75} />}
-                />
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                {subcategoryOptions.length > 0 ? (
+                  <select
+                    aria-label="Filter by subcategory"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="h-9 px-2.5 rounded-[8px] text-[12px] font-medium bg-surface border border-line text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+                  >
+                    <option value="ALL">All subcategories</option>
+                    {subcategoryOptions.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+
+                <div className="w-full sm:w-64">
+                  <Input
+                    placeholder={trSearchPlaceholder}
+                    aria-label={trSearchPlaceholder}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    leftIcon={<Search className="w-4 h-4" strokeWidth={1.75} />}
+                  />
+                </div>
               </div>
             </div>
           </Card>
 
-          {/* Work Orders Data Surface */}
-          {workOrdersQuery.isLoading ? (
-            <div className="grid grid-cols-1 gap-4">
-              <SkeletonCard lines={3} />
-              <SkeletonCard lines={3} />
-            </div>
-          ) : workOrdersQuery.isError ? (
-            <Card>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-block" strokeWidth={1.75} />
-                  <div>
-                    <div className="text-[14px] font-semibold text-ink">
-                      <Tr text="Unable to load department work orders" />
+          {/* Split Desktop Grid: Queue Table (left) + Contextual Case Details & AI Panel (right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-8 flex flex-col gap-4">
+              {workOrdersQuery.isLoading ? (
+                <div className="grid grid-cols-1 gap-4">
+                  <SkeletonCard lines={3} />
+                  <SkeletonCard lines={3} />
+                </div>
+              ) : workOrdersQuery.isError ? (
+                <Card>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-block" strokeWidth={1.75} />
+                      <div>
+                        <div className="text-[14px] font-semibold text-ink">
+                          <Tr text="Unable to load department work orders" />
+                        </div>
+                        <p className="text-[13px] mt-0.5 text-muted">
+                          {getApiErrorMessage(workOrdersQuery.error)}
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-[13px] mt-0.5 text-muted">
-                      {getApiErrorMessage(workOrdersQuery.error)}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => workOrdersQuery.refetch()}
+                      icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
+                    >
+                      <Tr text="Retry" />
+                    </Button>
+                  </div>
+                </Card>
+              ) : filteredOrders.length === 0 ? (
+                <Card>
+                  <div className="py-8 text-center flex flex-col items-center gap-2">
+                    <ClipboardCheck className="w-8 h-8 text-muted" strokeWidth={1.75} />
+                    <p className="text-[14px] font-semibold text-ink">
+                      <Tr text="No work orders match the current filter" />
+                    </p>
+                    <p className="text-[13px] text-muted">
+                      <Tr text="Switch filters or refresh to check for newly assigned civic work orders" />
                     </p>
                   </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => workOrdersQuery.refetch()}
-                  icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
-                >
-                  <Tr text="Retry" />
-                </Button>
-              </div>
-            </Card>
-          ) : filteredOrders.length === 0 ? (
-            <Card>
-              <div className="py-8 text-center flex flex-col items-center gap-2">
-                <ClipboardCheck className="w-8 h-8 text-muted" strokeWidth={1.75} />
-                <p className="text-[14px] font-semibold text-ink">
-                  <Tr text="No work orders match the current filter" />
-                </p>
-                <p className="text-[13px] text-muted">
-                  <Tr text="Switch filters or refresh to check for newly assigned civic work orders" />
-                </p>
-              </div>
-            </Card>
-          ) : (
-            <>
-              {/* Desktop & Tablet Table (>= 768px) */}
-              <Card padding="none" className="hidden md:block overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead className="sticky top-0 z-10 bg-raised">
-                      <tr className="h-9 bg-raised border-b border-line text-[12px] font-semibold text-muted">
-                        <th className="px-3 whitespace-nowrap"><Tr text="Work Order / Ticket" /></th>
-                        <th className="px-3"><Tr text="Category & Summary" /></th>
-                        <th className="px-3 whitespace-nowrap"><Tr text="Priority" /></th>
-                        <th className="px-3 whitespace-nowrap"><Tr text="SLA Countdown" /></th>
-                        <th className="px-3 whitespace-nowrap"><Tr text="Status" /></th>
-                        <th className="px-3 text-right whitespace-nowrap"><Tr text="Actions" /></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {filteredOrders.map((wo) => {
-                        const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
-                        const pendingAccept = isPendingAccept(wo);
-                        const resolved = isResolvedStatus(wo);
-                        const canProgress =
-                          wo.status.toUpperCase() === 'ACCEPTED' ||
-                          wo.status.toUpperCase() === 'DISPUTED' ||
-                          wo.status.toUpperCase() === 'REOPENED';
-                        const rowTint = wo.is_disputed
-                          ? 'bg-block-bg/40 hover:bg-block-bg/65'
-                          : sla.atRisk && !resolved
-                            ? 'bg-ask-bg/40 hover:bg-ask-bg/65'
-                            : 'hover:bg-raised/70';
+                </Card>
+              ) : (
+                <>
+                  {/* Desktop & Tablet Table (>= 768px) */}
+                  <Card padding="none" className="hidden md:block overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead className="sticky top-0 z-10 bg-raised">
+                          <tr className="h-9 bg-raised border-b border-line text-[12px] font-semibold text-muted">
+                            <th className="px-3 whitespace-nowrap"><Tr text="Work Order / Ticket" /></th>
+                            <th className="px-3"><Tr text="Category & Summary" /></th>
+                            <th className="px-3 whitespace-nowrap"><Tr text="Priority" /></th>
+                            <th className="px-3 whitespace-nowrap"><Tr text="SLA Countdown" /></th>
+                            <th className="px-3 whitespace-nowrap"><Tr text="Status" /></th>
+                            <th className="px-3 text-right whitespace-nowrap"><Tr text="Actions" /></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {filteredOrders.map((wo) => {
+                            const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
+                            const pendingAccept = isPendingAccept(wo);
+                            const resolved = isResolvedStatus(wo);
+                            const canProgress =
+                              wo.status.toUpperCase() === 'ACCEPTED' ||
+                              wo.status.toUpperCase() === 'DISPUTED' ||
+                              wo.status.toUpperCase() === 'REOPENED';
+                            const isSelected = activeSelectedOrder?.ticket_id === wo.ticket_id;
+                            const rowTint = isSelected
+                              ? 'bg-accent/12'
+                              : wo.is_disputed
+                                ? 'bg-block-bg/40 hover:bg-block-bg/65'
+                                : sla.atRisk && !resolved
+                                  ? 'bg-ask-bg/40 hover:bg-ask-bg/65'
+                                  : 'hover:bg-raised/70';
 
-                        return (
-                          <tr
-                            key={wo.workorder_id}
-                            className={`transition-colors duration-120 ${rowTint}`}
-                          >
-                            <td className="px-3 py-3 align-top whitespace-nowrap">
-                              <div className="font-mono-code text-[13px] font-semibold text-ink">
-                                {wo.workorder_id}
-                              </div>
-                              <div className="font-mono-code text-[12px] mt-0.5 text-muted">
-                                {wo.ticket_id}
-                              </div>
-                            </td>
+                            return (
+                              <tr
+                                key={wo.workorder_id}
+                                onClick={() => setSelectedTicketId(wo.ticket_id)}
+                                className={`transition-colors duration-120 cursor-pointer ${rowTint}`}
+                              >
+                                <td className="px-3 py-3 align-top whitespace-nowrap">
+                                  <div className="font-mono-code text-[13px] font-semibold text-ink">
+                                    {wo.workorder_id}
+                                  </div>
+                                  <div className="font-mono-code text-[12px] mt-0.5 text-muted">
+                                    {wo.ticket_id}
+                                  </div>
+                                </td>
 
-                            <td className="px-3 py-3 align-top max-w-[300px]">
-                              <WorkOrderSummaryText wo={wo} />
-                              <div className="inline-flex items-center gap-1 text-[12px] mt-1.5 text-muted">
-                                <MapPin
-                                  className="w-3.5 h-3.5 shrink-0"
-                                  strokeWidth={1.75}
-                                />
-                                <span>{wo.location}</span>
-                              </div>
-                            </td>
+                                <td className="px-3 py-3 align-top max-w-[260px]">
+                                  <WorkOrderSummaryText wo={wo} />
+                                  <div className="inline-flex items-center gap-1 text-[12px] mt-1.5 text-muted">
+                                    <MapPin
+                                      className="w-3.5 h-3.5 shrink-0"
+                                      strokeWidth={1.75}
+                                    />
+                                    <span>
+                                      {wo.location ||
+                                        [wo.locality, wo.taluka].filter(Boolean).join(', ') ||
+                                        'Location not provided'}
+                                    </span>
+                                  </div>
+                                </td>
 
-                            <td className="px-3 py-3 align-top whitespace-nowrap">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono-code text-[13px] font-semibold tabular-nums">
-                                  {wo.priority_score}
-                                </span>
-                                <StatusChip label={wo.priority_band} />
-                              </div>
-                            </td>
+                                <td className="px-3 py-3 align-top whitespace-nowrap">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono-code text-[13px] font-semibold tabular-nums">
+                                      {wo.priority_score}
+                                    </span>
+                                    <StatusChip label={wo.priority_band} />
+                                  </div>
+                                </td>
 
-                            <td className="px-3 py-3 align-top whitespace-nowrap">
+                                <td className="px-3 py-3 align-top whitespace-nowrap">
+                                  <StatusChip
+                                    label={sla.text}
+                                    tone={resolved ? 'success' : sla.tone}
+                                    icon={<Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />}
+                                  />
+                                </td>
+
+                                <td className="px-3 py-3 align-top whitespace-nowrap">
+                                  <div className="flex flex-col items-start gap-1">
+                                    <StatusChip label={wo.status} />
+                                    {wo.is_disputed ? (
+                                      <StatusChip
+                                        label={`Disputed${wo.dispute_count ? ` (${wo.dispute_count})` : ''}`}
+                                        tone="danger"
+                                      />
+                                    ) : null}
+                                  </div>
+                                </td>
+
+                                <td
+                                  className="px-3 py-3 align-top whitespace-nowrap text-right"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {pendingAccept ? (
+                                      <Button
+                                        size="sm"
+                                        variant="primary"
+                                        title="Accept Work Order"
+                                        loading={
+                                          statusMutation.isPending &&
+                                          statusMutation.variables?.workorderId === wo.workorder_id
+                                        }
+                                        onClick={() =>
+                                          statusMutation.mutate({
+                                            workorderId: wo.workorder_id,
+                                            status: 'ACCEPTED',
+                                            reason: 'Accepted by department officer',
+                                          })
+                                        }
+                                        icon={<CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.75} />}
+                                      >
+                                        <Tr text="Accept" />
+                                      </Button>
+                                    ) : null}
+
+                                    {canProgress ? (
+                                      <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        title="Mark In Progress"
+                                        loading={
+                                          statusMutation.isPending &&
+                                          statusMutation.variables?.workorderId === wo.workorder_id
+                                        }
+                                        onClick={() =>
+                                          statusMutation.mutate({
+                                            workorderId: wo.workorder_id,
+                                            status: 'IN_PROGRESS',
+                                            reason: 'Field crew dispatched',
+                                          })
+                                        }
+                                        icon={<Play className="w-3.5 h-3.5" strokeWidth={1.75} />}
+                                      >
+                                        <Tr text="In Progress" />
+                                      </Button>
+                                    ) : null}
+
+                                    {!resolved ? (
+                                      <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        title="Upload After-Photo & Resolve"
+                                        onClick={() => {
+                                          setResolveOrder(wo);
+                                          setResolutionNote('');
+                                          handlePhotoSelect(null);
+                                        }}
+                                        icon={<Camera className="w-3.5 h-3.5" strokeWidth={1.75} />}
+                                      >
+                                        <Tr text="Resolve" />
+                                      </Button>
+                                    ) : null}
+
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => setInspectOrder(wo)}
+                                      icon={<Eye className="w-3.5 h-3.5" strokeWidth={1.75} />}
+                                    >
+                                      <Tr text="Inspect" />
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+
+                  {/* Mobile Stacked Cards (< 768px) */}
+                  <div className="flex flex-col gap-3 md:hidden">
+                    {filteredOrders.map((wo) => {
+                      const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
+                      const pendingAccept = isPendingAccept(wo);
+                      const resolved = isResolvedStatus(wo);
+                      const canProgress =
+                        wo.status.toUpperCase() === 'ACCEPTED' ||
+                        wo.status.toUpperCase() === 'DISPUTED' ||
+                        wo.status.toUpperCase() === 'REOPENED';
+
+                      return (
+                        <Card key={wo.workorder_id}>
+                          <div className="flex flex-col gap-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="font-mono-code text-[13px] font-semibold text-ink">
+                                  {wo.workorder_id}
+                                </div>
+                                <div className="font-mono-code text-[12px] text-muted">
+                                  {wo.ticket_id}
+                                </div>
+                              </div>
+                              <StatusChip label={wo.status} />
+                            </div>
+
+                            <WorkOrderSummaryText wo={wo} />
+
+                            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                              <StatusChip label={`${wo.priority_score} ${wo.priority_band}`} />
                               <StatusChip
                                 label={sla.text}
                                 tone={resolved ? 'success' : sla.tone}
-                                icon={<Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />}
                               />
-                            </td>
-
-                            <td className="px-3 py-3 align-top whitespace-nowrap">
-                              <div className="flex flex-col items-start gap-1">
-                                <StatusChip label={wo.status} />
-                                {wo.is_disputed ? (
-                                  <StatusChip
-                                    label={`Disputed${wo.dispute_count ? ` (${wo.dispute_count})` : ''}`}
-                                    tone="danger"
-                                  />
-                                ) : null}
-                              </div>
-                            </td>
-
-                            <td className="px-3 py-3 align-top whitespace-nowrap text-right">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                {pendingAccept ? (
-                                  <Button
-                                    size="sm"
-                                    variant="primary"
-                                    title="Accept Work Order"
-                                    loading={
-                                      statusMutation.isPending &&
-                                      statusMutation.variables?.workorderId === wo.workorder_id
-                                    }
-                                    onClick={() =>
-                                      statusMutation.mutate({
-                                        workorderId: wo.workorder_id,
-                                        status: 'ACCEPTED',
-                                        reason: 'Accepted by department officer',
-                                      })
-                                    }
-                                    icon={<CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.75} />}
-                                  >
-                                    <Tr text="Accept" />
-                                  </Button>
-                                ) : null}
-
-                                {canProgress ? (
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    title="Mark In Progress"
-                                    loading={
-                                      statusMutation.isPending &&
-                                      statusMutation.variables?.workorderId === wo.workorder_id
-                                    }
-                                    onClick={() =>
-                                      statusMutation.mutate({
-                                        workorderId: wo.workorder_id,
-                                        status: 'IN_PROGRESS',
-                                        reason: 'Field crew dispatched',
-                                      })
-                                    }
-                                    icon={<Play className="w-3.5 h-3.5" strokeWidth={1.75} />}
-                                  >
-                                    <Tr text="In Progress" />
-                                  </Button>
-                                ) : null}
-
-                                {!resolved ? (
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    title="Upload After-Photo & Resolve"
-                                    onClick={() => {
-                                      setResolveOrder(wo);
-                                      setResolutionNote('');
-                                      handlePhotoSelect(null);
-                                    }}
-                                    icon={<Camera className="w-3.5 h-3.5" strokeWidth={1.75} />}
-                                  >
-                                    <Tr text="Resolve" />
-                                  </Button>
-                                ) : null}
-
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setInspectOrder(wo)}
-                                  icon={<Eye className="w-3.5 h-3.5" strokeWidth={1.75} />}
-                                >
-                                  <Tr text="Inspect" />
-                                </Button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-
-              {/* Mobile Stacked Cards (< 768px, §4.2) */}
-              <div className="flex flex-col gap-3 md:hidden">
-                {filteredOrders.map((wo) => {
-                  const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
-                  const pendingAccept = isPendingAccept(wo);
-                  const resolved = isResolvedStatus(wo);
-                  const canProgress =
-                    wo.status.toUpperCase() === 'ACCEPTED' ||
-                    wo.status.toUpperCase() === 'DISPUTED' ||
-                    wo.status.toUpperCase() === 'REOPENED';
-
-                  return (
-                    <Card key={wo.workorder_id}>
-                      <div className="flex flex-col gap-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="font-mono-code text-[13px] font-semibold text-ink">
-                              {wo.workorder_id}
+                              {wo.is_disputed ? <StatusChip label="Disputed" tone="danger" /> : null}
                             </div>
-                            <div className="font-mono-code text-[12px] text-muted">
-                              {wo.ticket_id}
+
+                            <div className="flex flex-col gap-2 pt-2 border-t border-line">
+                              {pendingAccept ? (
+                                <Button
+                                  variant="primary"
+                                  onClick={() =>
+                                    statusMutation.mutate({
+                                      workorderId: wo.workorder_id,
+                                      status: 'ACCEPTED',
+                                      reason: 'Accepted by department officer',
+                                    })
+                                  }
+                                >
+                                  <Tr text="Accept Work Order" />
+                                </Button>
+                              ) : null}
+                              {canProgress ? (
+                                <Button
+                                  variant="secondary"
+                                  onClick={() =>
+                                    statusMutation.mutate({
+                                      workorderId: wo.workorder_id,
+                                      status: 'IN_PROGRESS',
+                                      reason: 'Field crew dispatched',
+                                    })
+                                  }
+                                >
+                                  <Tr text="Mark In Progress" />
+                                </Button>
+                              ) : null}
+                              {!resolved ? (
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setResolveOrder(wo);
+                                    setResolutionNote('');
+                                    handlePhotoSelect(null);
+                                  }}
+                                >
+                                  <Tr text="Upload After-Photo & Resolve" />
+                                </Button>
+                              ) : null}
+                              <Button variant="ghost" onClick={() => setInspectOrder(wo)}>
+                                <Tr text="Inspect" />
+                              </Button>
                             </div>
                           </div>
-                          <StatusChip label={wo.status} />
-                        </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
 
-                        <WorkOrderSummaryText wo={wo} />
-
-                        <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                          <StatusChip label={`${wo.priority_score} ${wo.priority_band}`} />
-                          <StatusChip
-                            label={sla.text}
-                            tone={resolved ? 'success' : sla.tone}
-                          />
-                          {wo.is_disputed ? <StatusChip label="Disputed" tone="danger" /> : null}
-                        </div>
-
-                        <div className="flex flex-col gap-2 pt-2 border-t border-line">
-                          {pendingAccept ? (
-                            <Button
-                              variant="primary"
-                              onClick={() =>
-                                statusMutation.mutate({
-                                  workorderId: wo.workorder_id,
-                                  status: 'ACCEPTED',
-                                  reason: 'Accepted by department officer',
-                                })
-                              }
-                            >
-                              <Tr text="Accept Work Order" />
-                            </Button>
-                          ) : null}
-                          {canProgress ? (
-                            <Button
-                              variant="secondary"
-                              onClick={() =>
-                                statusMutation.mutate({
-                                  workorderId: wo.workorder_id,
-                                  status: 'IN_PROGRESS',
-                                  reason: 'Field crew dispatched',
-                                })
-                              }
-                            >
-                              <Tr text="Mark In Progress" />
-                            </Button>
-                          ) : null}
-                          {!resolved ? (
-                              <Button
-                                variant="secondary"
-                                onClick={() => {
-                                  setResolveOrder(wo);
-                                  setResolutionNote('');
-                                  handlePhotoSelect(null);
-                                }}
-                              >
-                                <Tr text="Upload After-Photo & Resolve" />
-                              </Button>
-                          ) : null}
-                          <Button variant="ghost" onClick={() => setInspectOrder(wo)}>
-                            <Tr text="Inspect" />
-                          </Button>
-                        </div>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            </>
-          )}
+            {/* Right Column: Contextual Case Details & AI Intelligence */}
+            <div className="lg:col-span-4">
+              <DepartmentCaseSidePanel
+                selectedOrder={activeSelectedOrder}
+                detail={detailQuery.data}
+                isLoading={detailQuery.isLoading}
+                isError={detailQuery.isError}
+                errorText={detailQuery.isError ? getApiErrorMessage(detailQuery.error) : undefined}
+                onRetry={() => void detailQuery.refetch()}
+                onOpenFullModal={(wo) => setInspectOrder(wo)}
+                slaLabel={
+                  activeSelectedOrder
+                    ? formatSlaCountdown(activeSelectedOrder.sla_deadline, nowMs).text
+                    : ''
+                }
+                slaTone={
+                  activeSelectedOrder
+                    ? isResolvedStatus(activeSelectedOrder)
+                      ? 'success'
+                      : formatSlaCountdown(activeSelectedOrder.sla_deadline, nowMs).tone
+                    : 'neutral'
+                }
+              />
+            </div>
+          </div>
         </>
       ) : null}
 
@@ -1044,7 +1204,132 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               <p className="text-[14px] leading-6 text-ink">{inspectOrder.summary_en}</p>
               {inspectOrder.summary_original ? (
                 <p className="text-[13px] pt-2 border-t border-line text-muted">
-                  Original ({inspectOrder.original_lang ?? 'source'}): {inspectOrder.summary_original}
+                  <Tr text="Original" /> ({inspectOrder.original_lang ?? 'source'}): {inspectOrder.summary_original}
+                </p>
+              ) : null}
+            </div>
+
+            {/* Location & Locality Details */}
+            <div className="rounded-[12px] p-4 flex flex-col gap-3 bg-raised border border-line">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ink">
+                  <MapPin className="w-3.5 h-3.5 text-muted" />
+                  <Tr text="Location & locality" />
+                </span>
+                {inspectOrder.identity_hiding || inspectOrder.restricted ? (
+                  <StatusChip label="Protected" tone="warning" />
+                ) : null}
+              </div>
+              {inspectOrder.location ||
+              inspectOrder.locality ||
+              inspectOrder.taluka ||
+              (inspectOrder.latitude != null && inspectOrder.longitude != null) ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
+                  <div>
+                    <div className="text-[11px] font-medium text-muted"><Tr text="Location" /></div>
+                    <div className="text-ink mt-0.5">{inspectOrder.location || 'Not provided'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-medium text-muted"><Tr text="Locality" /></div>
+                    <div className="text-ink mt-0.5">{inspectOrder.locality || 'Not provided'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-medium text-muted"><Tr text="Taluka" /></div>
+                    <div className="text-ink mt-0.5">{inspectOrder.taluka || 'Not provided'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-medium text-muted"><Tr text="GPS coordinates" /></div>
+                    <div className="text-ink mt-0.5 font-mono-code text-[12px]">
+                      {inspectOrder.latitude != null && inspectOrder.longitude != null ? (
+                        <a
+                          href={`https://www.openstreetmap.org/?mlat=${inspectOrder.latitude}&mlon=${inspectOrder.longitude}#map=16/${inspectOrder.latitude}/${inspectOrder.longitude}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline decoration-dotted hover:opacity-80"
+                        >
+                          {inspectOrder.latitude.toFixed(5)}, {inspectOrder.longitude.toFixed(5)}
+                        </a>
+                      ) : (
+                        'Not provided'
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[13px] text-muted">
+                  <Tr text="No location or locality details were provided by the citizen." />
+                </p>
+              )}
+              {inspectOrder.location_id && inspectOrder.location_id !== 'UNKNOWN' ? (
+                <div className="text-[11px] font-mono-code text-muted pt-2 border-t border-line">
+                  <Tr text="Location ID" />: {inspectOrder.location_id}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Query & Case Details */}
+            <div className="rounded-[12px] p-4 flex flex-col gap-3 bg-raised border border-line">
+              <div className="text-[12px] font-semibold text-ink">
+                <Tr text="Query & case details" />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
+                <div>
+                  <div className="text-[11px] font-medium text-muted"><Tr text="Department" /></div>
+                  <div className="text-ink mt-0.5">
+                    {inspectOrder.department_id} · {inspectOrder.department_name}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted"><Tr text="Assignee" /></div>
+                  <div className="text-ink mt-0.5">
+                    {inspectOrder.assignee_name || inspectOrder.assignee_id || 'Unassigned'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted"><Tr text="Urgency" /></div>
+                  <div className="text-ink mt-0.5">{inspectOrder.urgency || inspectOrder.priority_band}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted"><Tr text="Reporter" /></div>
+                  <div className="text-ink mt-0.5 font-mono-code text-[12px]">
+                    {inspectOrder.citizen_pseudonym || 'Anonymous'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted"><Tr text="SLA deadline" /></div>
+                  <div className="text-ink mt-0.5">
+                    {inspectOrder.sla_deadline
+                      ? `${new Date(inspectOrder.sla_deadline).toLocaleString()} (${inspectOrder.sla_days ?? 5}d)`
+                      : `${inspectOrder.sla_days ?? 5}d`}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted"><Tr text="Submitted" /></div>
+                  <div className="text-ink mt-0.5">
+                    {new Date(inspectOrder.ticket_created_at || inspectOrder.created_at).toLocaleString()}
+                  </div>
+                </div>
+                {inspectOrder.incident_id ? (
+                  <div>
+                    <div className="text-[11px] font-medium text-muted"><Tr text="Incident ID" /></div>
+                    <div className="text-ink mt-0.5 font-mono-code text-[12px]">{inspectOrder.incident_id}</div>
+                  </div>
+                ) : null}
+                {inspectOrder.sentiment_label ? (
+                  <div>
+                    <div className="text-[11px] font-medium text-muted"><Tr text="Sentiment" /></div>
+                    <div className="text-ink mt-0.5">{inspectOrder.sentiment_label}</div>
+                  </div>
+                ) : null}
+              </div>
+              {inspectOrder.priority_rationale ? (
+                <p className="text-[12px] pt-2 border-t border-line text-muted">
+                  <Tr text="Priority rationale" />: {inspectOrder.priority_rationale}
+                </p>
+              ) : null}
+              {inspectOrder.resolution_note ? (
+                <p className="text-[12px] pt-2 border-t border-line text-muted">
+                  <Tr text="Routing & work order note" />: {inspectOrder.resolution_note}
                 </p>
               ) : null}
             </div>
@@ -1056,7 +1341,9 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               </div>
             ) : null}
 
-            {inspectOrder.before_photo_url || inspectOrder.after_photo_url ? (
+            {inspectOrder.before_photo_url ||
+            inspectOrder.after_photo_url ||
+            (inspectOrder.attachments && inspectOrder.attachments.length > 0) ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {inspectOrder.before_photo_url ? (
                   <div>
@@ -1084,6 +1371,21 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                     />
                   </div>
                 ) : null}
+                {(inspectOrder.attachments ?? [])
+                  .filter((att) => att.url && att.url !== inspectOrder.before_photo_url)
+                  .map((att) => (
+                    <div key={att.att_id}>
+                      <div className="text-[12px] font-semibold mb-1.5 text-muted truncate">
+                        {att.filename}
+                      </div>
+                      <img
+                        src={att.thumbnail_url || att.url}
+                        alt={att.filename}
+                        loading="lazy"
+                        className="w-full aspect-[4/3] object-cover rounded-[12px] border border-line"
+                      />
+                    </div>
+                  ))}
               </div>
             ) : null}
 

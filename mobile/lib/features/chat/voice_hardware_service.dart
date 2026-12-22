@@ -46,6 +46,7 @@ class VoiceHardwareService {
   FlutterTts? _tts;
   ImagePicker? _picker;
   Completer<void>? _ttsDoneCompleter;
+  DateTime? _lastStopAt;
 
   Future<bool> speakText(String text, {required String languageCode}) async {
     try {
@@ -76,21 +77,55 @@ class VoiceHardwareService {
       final completer = Completer<void>();
       _ttsDoneCompleter = completer;
 
-      final localeTag = switch (languageCode.toLowerCase()) {
-        'mr' => 'mr-IN',
-        'hi' => 'hi-IN',
-        _ => 'en-IN',
+      if (kIsWeb && _lastStopAt != null) {
+        // Chrome fires SpeechSynthesisErrorEvent("canceled"/"interrupted") when
+        // speak() runs immediately after cancel() in the same tick.
+        final elapsedMs = DateTime.now().difference(_lastStopAt!).inMilliseconds;
+        if (elapsedMs < 80) {
+          await Future<void>.delayed(Duration(milliseconds: 80 - elapsedMs));
+        }
+      }
+      final candidates = switch (languageCode.toLowerCase()) {
+        'mr' => const <String>['mr-IN', 'hi-IN', 'en-IN'],
+        'hi' => const <String>['hi-IN', 'en-IN'],
+        _ => const <String>['en-IN', 'en-US'],
       };
-      try {
-        await _tts!.setLanguage(localeTag);
-      } catch (_) {}
+      var langSet = false;
+      for (final tag in candidates) {
+        try {
+          final avail = await _tts!.isLanguageAvailable(tag);
+          if (avail == true || avail == 1) {
+            await _tts!.setLanguage(tag);
+            langSet = true;
+            break;
+          }
+        } catch (_) {}
+      }
+      if (!langSet) {
+        try {
+          await _tts!.setLanguage(candidates.first);
+        } catch (_) {}
+      }
       try {
         await _tts!.setVolume(1.0);
         await _tts!.setPitch(1.02);
         await _tts!.setSpeechRate(kIsWeb ? 0.98 : 0.48);
       } catch (_) {}
 
-      await _tts!.speak(text);
+      var speakRes = await _tts!.speak(text);
+      if (speakRes == 0 && !kIsWeb) {
+        // Retry once with default device voice when regional pack returns 0.
+        try {
+          await _tts!.setLanguage('en-IN');
+          speakRes = await _tts!.speak(text);
+        } catch (_) {}
+      }
+      if (speakRes == 0) {
+        if (identical(_ttsDoneCompleter, completer)) {
+          _ttsDoneCompleter = null;
+        }
+        return false;
+      }
       final waitMs = (text.length * 95).clamp(3200, 32000);
       await completer.future.timeout(
         Duration(milliseconds: waitMs),
@@ -106,6 +141,7 @@ class VoiceHardwareService {
   }
 
   Future<void> stopSpeaking() async {
+    _lastStopAt = DateTime.now();
     if (_ttsDoneCompleter != null && !_ttsDoneCompleter!.isCompleted) {
       _ttsDoneCompleter!.complete();
     }

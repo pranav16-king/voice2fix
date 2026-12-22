@@ -313,6 +313,7 @@ class AppStrings {
       _t('Original');
   String get bilingualEnglish =>
       _t('English');
+  String get bilingualShowEn => _t('Show EN');
   String get confirmSubmitDraft => _t('Confirm & Submit');
   String get editModifyDraft => _t('Edit / Modify Draft');
   String get cancelDraft => _t('Cancel Draft');
@@ -517,6 +518,62 @@ class AppStrings {
 
   String get aiSettingsTitle => _t('AI settings');
 
+  String get aiSettingsSubtitle =>
+      _t('Personalize how Voice2Fix listens, understands and responds.');
+
+  String get speakingLanguageTitle => _t('Speaking language');
+
+  String get speakingLanguageHelp =>
+      _t('Language used for speech recognition.');
+
+  String get responseLanguageTitle => _t('AI response language');
+
+  String get responseLanguageHelp =>
+      _t('Language used for AI text and voice replies.');
+
+  String get sameAsSpeakingLabel => _t('Same as my speaking language');
+
+  String get voiceRepliesTitle => _t('Voice replies');
+
+  String get continuousConversationLabel => _t('Continuous conversation');
+
+  String get continuousConversationHelp =>
+      _t('Listen again after AI finishes speaking');
+
+  String get allowInterruptionsLabel => _t('Allow interruptions');
+
+  String get allowInterruptionsHelp =>
+      _t('Interrupt AI by speaking naturally');
+
+  String get pauseSensitivityTitle => _t('Speaking pause sensitivity');
+
+  String get pauseFastLabel => _t('Fast');
+
+  String get pauseAdaptiveLabel => _t('Adaptive');
+
+  String get pauseRelaxedLabel => _t('Relaxed');
+
+  String get pauseRecommendedNote =>
+      _t('Adaptive is recommended for detailed grievances.');
+
+  String get applicationLanguageTitle => _t('Application language');
+
+  String get applicationLanguageHelp => _t('Changes interface labels only.');
+
+  String get currentConfigTitle => _t('Current configuration');
+
+  String get configRecognitionLabel => _t('Recognition');
+
+  String get configAiResponseLabel => _t('AI response');
+
+  String get configInterfaceLabel => _t('Interface');
+
+  String get configPauseDetectionLabel => _t('Pause detection');
+
+  String get durationField => _t('Duration');
+
+  String get householdsField => _t('Affected households');
+
   String get recentChatsTitle => _t('Recent chats');
 
   String get newChatLabel => _t('New chat');
@@ -595,6 +652,8 @@ class AppStrings {
   }
 
   String get askOrReportHint => _t('Ask anything, check status, or describe a problem...');
+
+  String get askOrReportListeningHint => _t('Listening live · speak or type...');
 
   String get voice3dTitle => _t('3D Voice AI');
 
@@ -802,6 +861,7 @@ class AppStrings {
     'Show less',
     'Original',
     'English',
+    'Show EN',
     'Confirm & Submit',
     'Edit / Modify Draft',
     'Cancel Draft',
@@ -931,6 +991,31 @@ class AppStrings {
     'Voice settings',
     'App settings',
     'AI settings',
+    'Personalize how Voice2Fix listens, understands and responds.',
+    'Speaking language',
+    'Language used for speech recognition.',
+    'AI response language',
+    'Language used for AI text and voice replies.',
+    'Same as my speaking language',
+    'Voice replies',
+    'Continuous conversation',
+    'Listen again after AI finishes speaking',
+    'Allow interruptions',
+    'Interrupt AI by speaking naturally',
+    'Speaking pause sensitivity',
+    'Fast',
+    'Adaptive',
+    'Relaxed',
+    'Adaptive is recommended for detailed grievances.',
+    'Application language',
+    'Changes interface labels only.',
+    'Current configuration',
+    'Recognition',
+    'AI response',
+    'Interface',
+    'Pause detection',
+    'Duration',
+    'Affected households',
     'Recent chats',
     'New chat',
     'No saved chats yet.',
@@ -961,6 +1046,7 @@ class AppStrings {
     'More Details',
     'Photo (Optional)',
     'Ask anything, check status, or describe a problem...',
+    'Listening live · speak or type...',
     '3D Voice AI',
     'Back to Chat',
     'Manual Form',

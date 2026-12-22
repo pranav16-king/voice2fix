@@ -11,11 +11,14 @@ import '../network/api_client.dart';
 import 'app_strings.dart';
 
 const int _maxTranslateChars = 4800;
-const int _maxClientBatchChars = 1200;
+const int _maxClientBatchChars = 3600;
+const int _maxClientBatchItems = 120;
 
 /// Persisted UI language provider (`mr`, `en`, `hi`), synced with `/get-language` and `/set-language`.
 class LocaleNotifier extends Notifier<AppLanguage> {
   static const String prefKey = 'voice2fix_locale';
+  static Future<String?>? _inFlightLangFetch;
+  static int _langWriteEpoch = 0;
 
   @override
   AppLanguage build() {
@@ -28,7 +31,37 @@ class LocaleNotifier extends Notifier<AppLanguage> {
     return AppLanguage.en;
   }
 
+  static Future<String?> _fetchServerLanguage(ApiClient api) {
+    final existing = _inFlightLangFetch;
+    if (existing != null) return existing;
+    late final Future<String?> current;
+    current = api
+        .get<dynamic>(
+          '/get-language',
+          options: Options(
+            sendTimeout: const Duration(seconds: 4),
+            receiveTimeout: const Duration(seconds: 4),
+          ),
+        )
+        .then((resp) {
+          final data = resp.data;
+          if (data is Map<String, dynamic> && data['lang'] != null) {
+            return data['lang']?.toString();
+          }
+          return null;
+        })
+        .catchError((_) => null)
+        .whenComplete(() {
+          if (identical(_inFlightLangFetch, current)) {
+            _inFlightLangFetch = null;
+          }
+        });
+    _inFlightLangFetch = current;
+    return current;
+  }
+
   Future<void> _restoreAsync() async {
+    final startEpoch = _langWriteEpoch;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!ref.mounted) return;
@@ -38,17 +71,12 @@ class LocaleNotifier extends Notifier<AppLanguage> {
         return;
       }
       final api = ref.read(apiClientProvider);
-      final resp = await api.get<dynamic>(
-        '/get-language',
-        options: Options(
-          sendTimeout: const Duration(seconds: 4),
-          receiveTimeout: const Duration(seconds: 4),
-        ),
-      );
-      if (!ref.mounted) return;
-      final data = resp.data;
-      if (data is Map<String, dynamic> && data['lang'] != null) {
-        final serverLang = AppLanguage.fromCode(data['lang']?.toString());
+      final rawLang = await _fetchServerLanguage(api);
+      if (!ref.mounted || _langWriteEpoch != startEpoch) return;
+      final latestSaved = prefs.getString(prefKey);
+      if (latestSaved != null && latestSaved.isNotEmpty) return;
+      if (rawLang != null && rawLang.isNotEmpty) {
+        final serverLang = AppLanguage.fromCode(rawLang);
         if (serverLang != state) {
           state = serverLang;
           await prefs.setString(prefKey, serverLang.code);
@@ -60,6 +88,7 @@ class LocaleNotifier extends Notifier<AppLanguage> {
   }
 
   Future<void> setLanguage(AppLanguage language) async {
+    _langWriteEpoch += 1;
     if (state != language) {
       state = language;
     }
@@ -113,6 +142,8 @@ class TranslationService {
 
   final LinkedHashMap<String, String> _cache = LinkedHashMap<String, String>();
   final Map<String, Future<String>> _inFlight = <String, Future<String>>{};
+  final Map<String, Future<Map<String, String>>> _inFlightBatch =
+      <String, Future<Map<String, String>>>{};
 
   String _cacheKey(String text, String targetLang) => '$targetLang::$text';
 
@@ -144,7 +175,7 @@ class TranslationService {
           : t;
       if (current.isNotEmpty &&
           (length + bounded.length > _maxClientBatchChars ||
-              current.length >= 35)) {
+              current.length >= _maxClientBatchItems)) {
         chunks.add(current);
         current = <String>[bounded];
         length = bounded.length;
@@ -261,45 +292,86 @@ class TranslationService {
     if (uncachedByText.isEmpty) return results;
 
     for (final chunk in _splitChunks(uncachedByText.keys.toList())) {
-      try {
-        final response = await _apiClient.post<dynamic>(
-          '/translate',
-          data: <String, dynamic>{
-            'texts': chunk,
-            'lang': normalizedTarget,
-            'source': sourceLang,
-          },
-          options: Options(
-            sendTimeout: const Duration(seconds: 10),
-            receiveTimeout: const Duration(seconds: 45),
-          ),
-        );
-        final data = response.data;
-        if (data is Map<String, dynamic>) {
-          final rawList = data['translated'] ?? data['translations'];
-          if (rawList is List) {
-            final chunkDelta = <String, String>{};
-            for (var j = 0; j < chunk.length && j < rawList.length; j++) {
-              final translated = rawList[j]?.toString().trim() ?? '';
-              if (translated.isNotEmpty) {
-                final src = chunk[j];
-                _writeToLru(_cacheKey(src, normalizedTarget), translated);
-                chunkDelta[src] = translated;
-                for (final idx in uncachedByText[src] ?? const <int>[]) {
-                  results[idx] = translated;
-                }
-              }
-            }
-            if (chunkDelta.isNotEmpty && onChunkTranslated != null) {
-              onChunkTranslated(chunkDelta);
-            }
+      final chunkDelta = await _fetchOrJoinChunk(
+        chunk,
+        targetLang: normalizedTarget,
+        sourceLang: sourceLang,
+      );
+      if (chunkDelta.isNotEmpty) {
+        for (final entry in chunkDelta.entries) {
+          for (final idx in uncachedByText[entry.key] ?? const <int>[]) {
+            results[idx] = entry.value;
           }
         }
-      } catch (_) {
-        // Fall back quietly to source texts when offline.
+        if (onChunkTranslated != null) {
+          onChunkTranslated(chunkDelta);
+        }
       }
     }
     return results;
+  }
+
+  Future<Map<String, String>> _fetchOrJoinChunk(
+    List<String> chunk, {
+    required String targetLang,
+    required String sourceLang,
+  }) {
+    final batchKey = '$targetLang|$sourceLang|${chunk.join('\u0000')}';
+    final pending = _inFlightBatch[batchKey];
+    if (pending != null) return pending;
+
+    late final Future<Map<String, String>> current;
+    current = _performBatchChunk(
+      chunk,
+      targetLang: targetLang,
+      sourceLang: sourceLang,
+    ).whenComplete(() {
+      if (identical(_inFlightBatch[batchKey], current)) {
+        _inFlightBatch.remove(batchKey);
+      }
+    });
+    _inFlightBatch[batchKey] = current;
+    return current;
+  }
+
+  Future<Map<String, String>> _performBatchChunk(
+    List<String> chunk, {
+    required String targetLang,
+    required String sourceLang,
+  }) async {
+    try {
+      final response = await _apiClient.post<dynamic>(
+        '/translate',
+        data: <String, dynamic>{
+          'texts': chunk,
+          'lang': targetLang,
+          'source': sourceLang,
+        },
+        options: Options(
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 45),
+        ),
+      );
+      final data = response.data;
+      if (data is Map<String, dynamic>) {
+        final rawList = data['translated'] ?? data['translations'];
+        if (rawList is List) {
+          final chunkDelta = <String, String>{};
+          for (var j = 0; j < chunk.length && j < rawList.length; j++) {
+            final translated = rawList[j]?.toString().trim() ?? '';
+            if (translated.isNotEmpty) {
+              final src = chunk[j];
+              _writeToLru(_cacheKey(src, targetLang), translated);
+              chunkDelta[src] = translated;
+            }
+          }
+          return chunkDelta;
+        }
+      }
+    } catch (_) {
+      // Fall back quietly to source texts when offline.
+    }
+    return const <String, String>{};
   }
 
   void clearCache() {
@@ -315,6 +387,8 @@ final translationServiceProvider = Provider<TranslationService>((ref) {
 /// Dynamic translation bundle for the active [AppLanguage], populated by `/translate`.
 class TranslationBundleNotifier extends Notifier<Map<String, String>> {
   static String _bundlePrefKey(String lang) => 'voice2fix_tr_bundle_$lang';
+  final Map<String, Future<void>> _inFlightSyncByLang =
+      <String, Future<void>>{};
 
   @override
   Map<String, String> build() {
@@ -349,13 +423,30 @@ class TranslationBundleNotifier extends Notifier<Map<String, String>> {
   Future<void> _syncMissingStrings(
     AppLanguage target,
     Map<String, String> seedMap,
-  ) async {
-    if (target == AppLanguage.en) return;
+  ) {
+    if (target == AppLanguage.en) return Future<void>.value();
+    final existing = _inFlightSyncByLang[target.code];
+    if (existing != null) return existing;
+
     final missing = AppStrings.translatableCatalog
         .where((s) => (seedMap[s.trim()] ?? '').isEmpty)
         .toList(growable: false);
-    if (missing.isEmpty) return;
+    if (missing.isEmpty) return Future<void>.value();
 
+    late final Future<void> current;
+    current = _performSyncMissingStrings(target, missing).whenComplete(() {
+      if (identical(_inFlightSyncByLang[target.code], current)) {
+        _inFlightSyncByLang.remove(target.code);
+      }
+    });
+    _inFlightSyncByLang[target.code] = current;
+    return current;
+  }
+
+  Future<void> _performSyncMissingStrings(
+    AppLanguage target,
+    List<String> missing,
+  ) async {
     final service = ref.read(translationServiceProvider);
     var changed = false;
     final merged = Map<String, String>.from(state);

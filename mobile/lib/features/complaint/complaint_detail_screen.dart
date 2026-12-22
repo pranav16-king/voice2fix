@@ -274,9 +274,9 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     GrievanceTicket ticket,
     AppStrings strings,
   ) async {
-    final hw = ref.read(voiceHardwareServiceProvider);
+    final notifier = ref.read(chatProvider.notifier);
     if (_isSpeaking) {
-      await hw.stopSpeaking();
+      await notifier.stopSpeaking();
       if (mounted) setState(() => _isSpeaking = false);
       return;
     }
@@ -294,7 +294,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
     setState(() => _isSpeaking = true);
     final langCode = ref.read(localeProvider).code;
-    await hw.speakText(parts.join('. '), languageCode: langCode);
+    await notifier.readAloud(parts.join('. '), languageCode: langCode);
     if (mounted) {
       setState(() => _isSpeaking = false);
     }

@@ -60,7 +60,6 @@ class Voice3dFloatingAgent extends ConsumerStatefulWidget {
 
 class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
     with SingleTickerProviderStateMixin {
-  Timer? _autoRelistenTimer;
   int _waveSeq = 0;
   late final AnimationController _auraController = AnimationController(
     vsync: this,
@@ -81,74 +80,73 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
 
   @override
   void dispose() {
-    _autoRelistenTimer?.cancel();
     _auraController.dispose();
     super.dispose();
   }
 
   String _voiceStateFor(ChatState chat) {
-    if (chat.isListening) return 'listening';
     if (chat.isConfirming) return 'researching';
-    if (chat.isSending || chat.isModifying) {
+    if (chat.isSending ||
+        chat.isModifying ||
+        chat.voicePhase == VoiceConversationPhase.processing) {
       return chat.isCheckingIntent ? 'thinking' : 'researching';
     }
-    if (chat.isSpeaking) {
+    if (chat.voicePhase == VoiceConversationPhase.finalizingTranscript ||
+        chat.voicePhase == VoiceConversationPhase.validatingLanguage) {
+      return 'thinking';
+    }
+    if (chat.isSpeaking ||
+        chat.voicePhase == VoiceConversationPhase.aiSpeaking) {
       return chat.agentMood == 'sad' ? 'sad' : 'speaking';
     }
-    if (chat.errorBanner != null || chat.agentMood == 'sad') return 'sad';
+    if (chat.voicePhase == VoiceConversationPhase.waitingForContinuation ||
+        chat.voicePhase == VoiceConversationPhase.userSpeaking ||
+        chat.isListening) {
+      return 'listening';
+    }
+    if (chat.voicePhase == VoiceConversationPhase.connecting ||
+        chat.voicePhase == VoiceConversationPhase.reconnecting) {
+      return 'thinking';
+    }
+    if (chat.errorBanner != null ||
+        chat.voicePhase == VoiceConversationPhase.error ||
+        chat.agentMood == 'sad') {
+      return 'sad';
+    }
     if (chat.agentMood == 'happy') return 'happy';
     return 'idle';
   }
 
-  double _currentAmplitude(ChatState chat) {
-    if (chat.waveformLevels.isEmpty) return 0.35;
-    return chat.waveformLevels.last.clamp(0.0, 1.0);
-  }
-
   @override
   Widget build(BuildContext context) {
-    ref.listen<bool>(
-      chatProvider.select((s) => s.isSpeaking),
-      (prev, next) {
-        if (prev == true && !next) {
-          _autoRelistenTimer?.cancel();
-          final currentMood = ref.read(chatProvider).agentMood;
-          final delayMs =
-              (currentMood == 'happy' || currentMood == 'sad') ? 900 : 280;
-          _autoRelistenTimer = Timer(Duration(milliseconds: delayMs), () {
-            if (!mounted) return;
-            final current = ref.read(chatProvider);
-            if (current.is3dAgentVisible &&
-                current.liveTalkEnabled &&
-                !current.isListening &&
-                !current.isSending &&
-                !current.isSpeaking &&
-                current.errorBanner == null) {
-              unawaited(ref.read(chatProvider.notifier).startListening());
-            }
-          });
-        }
-      },
-    );
-
     final strings = ref.watch(stringsProvider);
     final chat = ref.watch(chatProvider);
     final notifier = ref.read(chatProvider.notifier);
     final baseUrl = ref.watch(apiBaseUrlProvider);
 
     final voiceState = _voiceStateFor(chat);
-    final amplitude = _currentAmplitude(chat);
 
-    final statusText = switch (voiceState) {
-      'listening' => chat.livePartialTranscript.trim().isNotEmpty
-          ? '"${chat.livePartialTranscript.trim()}"'
+    final partial = chat.livePartialTranscript.trim();
+    final buffered = chat.bufferedUtterance.trim();
+    final statusText = switch (chat.voicePhase) {
+      VoiceConversationPhase.waitingForContinuation => buffered.isNotEmpty
+          ? '"$buffered..."'
           : strings.listeningStatusLabel,
-      'thinking' => strings.thinkingLabel,
-      'researching' => strings.researchingLabel,
-      'speaking' => strings.speakingStatusLabel,
-      'happy' => strings.happyStatusLabel,
-      'sad' => strings.notFoundStatusLabel,
-      _ => strings.voice3dReadyNext,
+      VoiceConversationPhase.finalizingTranscript => strings.thinkingLabel,
+      VoiceConversationPhase.validatingLanguage => strings.thinkingLabel,
+      _ => switch (voiceState) {
+          'listening' => partial.isNotEmpty
+              ? '"$partial"'
+              : (buffered.isNotEmpty
+                  ? '"$buffered..."'
+                  : strings.listeningStatusLabel),
+          'thinking' => strings.thinkingLabel,
+          'researching' => strings.researchingLabel,
+          'speaking' => strings.speakingStatusLabel,
+          'happy' => strings.happyStatusLabel,
+          'sad' => strings.notFoundStatusLabel,
+          _ => strings.voice3dReadyNext,
+        },
     };
 
     final auraColor = switch (voiceState) {
@@ -226,9 +224,13 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
                             key: ValueKey<String>('$voiceState|$statusText'),
                             children: [
                               if (voiceState == 'listening')
-                                _MiniWaveBarsIndicator(
-                                  color: HealthOsTokens.green500,
-                                  amplitude: amplitude,
+                                ValueListenableBuilder<double>(
+                                  valueListenable: notifier.micLevelNotifier,
+                                  builder: (_, amp, __) =>
+                                      _MiniWaveBarsIndicator(
+                                    color: HealthOsTokens.green500,
+                                    amplitude: amp,
+                                  ),
                                 )
                               else if (voiceState == 'thinking')
                                 const _MiniThinkingDotsIndicator(
@@ -299,7 +301,6 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
                         child: InkWell(
                           borderRadius: BorderRadius.circular(AppRadius.full),
                           onTap: () {
-                            _autoRelistenTimer?.cancel();
                             unawaited(notifier.close3dAgentDock());
                           },
                           child: Container(
@@ -349,8 +350,9 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
-                      AnimatedBuilder(
-                        animation: _auraController,
+                      RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: _auraController,
                         builder: (context, _) {
                           final breathScale =
                               0.94 + _auraController.value * 0.12;
@@ -374,15 +376,21 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
                           );
                         },
                       ),
+                      ),
                       Positioned.fill(
-                        child: IgnorePointer(
-                          ignoring: true,
-                          child: _Voice3dRobotStage(
-                            baseUrl: baseUrl,
-                            isDark: false,
-                            voiceState: voiceState,
-                            amplitude: amplitude,
-                            waveSeq: _waveSeq,
+                        child: RepaintBoundary(
+                          child: IgnorePointer(
+                            ignoring: true,
+                            child: ValueListenableBuilder<double>(
+                              valueListenable: notifier.micLevelNotifier,
+                              builder: (_, amp, __) => _Voice3dRobotStage(
+                                baseUrl: baseUrl,
+                                isDark: false,
+                                voiceState: voiceState,
+                                amplitude: amp,
+                                waveSeq: _waveSeq,
+                              ),
+                            ),
                           ),
                         ),
                       ),

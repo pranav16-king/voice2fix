@@ -65,7 +65,11 @@ def redact_dict(data: Any) -> Any:
             key: (
                 "[REDACTED_SECRET]"
                 if any(s in str(key).lower() for s in ("password", "secret", "api_key", "token"))
-                else redact_dict(val)
+                else (
+                    val
+                    if isinstance(val, str) and re.fullmatch(r"sha256:[0-9a-f]{32,128}", val)
+                    else redact_dict(val)
+                )
             )
             for key, val in data.items()
         }

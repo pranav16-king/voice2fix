@@ -49,6 +49,7 @@ _EXTRA_GROQ_BACKUPS: tuple[tuple[str, str], ...] = (
 )
 
 _otel_instrumented = False
+_otel_starting = False
 _pool_lock = threading.Lock()
 _groq_clients: dict[str, Any] = {}
 _openrouter_clients: dict[str, Any] = {}
@@ -60,15 +61,12 @@ _unavailable_models: set[str] = set()
 _disabled_keys: set[str] = set()
 
 
-def _ensure_openinference() -> None:
-    """Instrument official Groq & Google GenAI SDKs into Langfuse OpenTelemetry once."""
-    global _otel_instrumented
-    if _otel_instrumented:
-        return
-    settings = get_settings()
-    if not settings.langfuse_configured or get_langfuse_client() is None:
-        return
+def _run_openinference_init() -> None:
+    global _otel_instrumented, _otel_starting
     try:
+        settings = get_settings()
+        if not settings.langfuse_configured or get_langfuse_client() is None:
+            return
         from openinference.instrumentation.google_genai import GoogleGenAIInstrumentor
         from openinference.instrumentation.groq import GroqInstrumentor
 
@@ -77,6 +75,24 @@ def _ensure_openinference() -> None:
         _otel_instrumented = True
     except Exception as exc:
         logger.debug("OpenInference instrumentation skipped: %s", exc)
+    finally:
+        _otel_starting = False
+
+
+def _ensure_openinference() -> None:
+    """Trigger OpenInference instrumentation in the background without blocking user requests."""
+    global _otel_starting
+    if _otel_instrumented or _otel_starting:
+        return
+    settings = get_settings()
+    if not settings.langfuse_configured:
+        return
+    _otel_starting = True
+    threading.Thread(
+        target=_run_openinference_init,
+        daemon=True,
+        name="openinference-init",
+    ).start()
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -106,7 +122,7 @@ def _get_groq_sdk(api_key: str) -> Any:
         if api_key not in _groq_clients:
             from groq import Groq
 
-            _groq_clients[api_key] = Groq(api_key=api_key, timeout=10.0)
+            _groq_clients[api_key] = Groq(api_key=api_key, timeout=8.0, max_retries=0)
         return _groq_clients[api_key]
 
 
@@ -118,7 +134,8 @@ def _get_openrouter_sdk(api_key: str) -> Any:
             _openrouter_clients[api_key] = OpenAI(
                 api_key=api_key,
                 base_url="https://openrouter.ai/api/v1",
-                timeout=22.0,
+                timeout=12.0,
+                max_retries=0,
             )
         return _openrouter_clients[api_key]
 
@@ -264,17 +281,19 @@ class LLMClient:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        # Reasoning models (e.g. openai/gpt-oss-120b) need headroom so reasoning doesn't truncate JSON output,
-        # while fast chat queries cap reasoning effort to low for sub-second responses.
+        is_gpt_oss = "gpt-oss" in model_name.lower()
+        effective_max_tokens = max(max_tokens, 650) if is_gpt_oss else max_tokens
+        # Reasoning models (e.g. openai/gpt-oss-120b/20b) count reasoning tokens inside max_tokens;
+        # always bound reasoning_effort='low' and keep >=650 tokens so JSON output is never truncated.
         for use_rf in (True, False):
             try:
                 kwargs: dict[str, Any] = {
                     "model": model_name,
                     "temperature": temperature,
-                    "max_tokens": max_tokens,
+                    "max_tokens": effective_max_tokens,
                     "messages": messages,
                 }
-                if fast_mode and "gpt-oss" in model_name.lower():
+                if is_gpt_oss:
                     kwargs["reasoning_effort"] = "low"
                 if use_rf:
                     kwargs["response_format"] = {"type": "json_object"}
@@ -369,11 +388,19 @@ class LLMClient:
                             if "model_not_found" in err_l or "does not exist" in err_l:
                                 with _pool_lock:
                                     _unavailable_models.add(f"groq:{model_name}")
-                            if "401" in err_l or "invalid_api_key" in err_l or "expired" in err_l:
+                            if (
+                                "401" in err_l
+                                or "403" in err_l
+                                or "permissiondenied" in err_l
+                                or "access denied" in err_l
+                                or "organization_restricted" in err_l
+                                or "invalid_api_key" in err_l
+                                or "expired" in err_l
+                            ):
                                 with _pool_lock:
                                     _disabled_keys.add(api_key)
                                 break
-                            if "429" in err_l or "rate" in err_l or "timeout" in err_l:
+                            if "429" in err_l or "rate" in err_l or "timeout" in err_l or "timed out" in err_l or "connect" in err_l:
                                 break
 
             elif provider == "openrouter":
@@ -384,7 +411,7 @@ class LLMClient:
                         resp = client.chat.completions.create(
                             model=self.settings.openrouter_model,
                             temperature=temperature,
-                            max_tokens=1536,
+                            max_tokens=max_tokens or (650 if fast_mode else 1024),
                             messages=[
                                 {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": safe_user},
@@ -402,6 +429,10 @@ class LLMClient:
                         )
                         return parsed, used_model
                     except Exception as exc:
+                        err_l = str(exc).lower()
+                        if "401" in err_l or "403" in err_l or "invalid" in err_l or "access denied" in err_l:
+                            with _pool_lock:
+                                _disabled_keys.add(api_key)
                         logger.warning(
                             "OpenRouter backup %s failed for agent=%s (%s); continuing.",
                             slot_name,
@@ -447,6 +478,146 @@ class LLMClient:
             )
             return fallback_fn(), fallback_model_name
         return {}, fallback_model_name
+
+    def stream_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        agent: str | None = None,
+        temperature: float = 0.25,
+        max_tokens: int = 320,
+        fallback_text_fn: Callable[[], str] | None = None,
+    ):
+        """Yield plain-text conversational deltas from Groq/OpenRouter (stream=True).
+
+        Never retries after the first visible token has been yielded so clients never
+        receive duplicated words.
+        """
+        eff_agent = (agent or self.agent_name or "default").strip().lower()
+        safe_user, _ = redact_text(user_prompt)
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": safe_user},
+        ]
+
+        for provider in self.provider_order():
+            if provider == "groq":
+                key_chain = self.groq_key_chain(eff_agent)
+                raw_candidates = [
+                    self.settings.groq_fast_llm_model,
+                    self.settings.groq_fallback_llm_model,
+                    self.settings.groq_llm_model,
+                ]
+                with _pool_lock:
+                    unavailable = set(_unavailable_models)
+                models = [
+                    m for m in dict.fromkeys(m for m in raw_candidates if m)
+                    if f"groq:{m}" not in unavailable
+                ]
+                for key_idx, (slot_name, api_key) in enumerate(key_chain):
+                    for model_idx, model_name in enumerate(models):
+                        emitted = False
+                        try:
+                            client = _get_groq_sdk(api_key)
+                            kwargs: dict[str, Any] = {
+                                "model": model_name,
+                                "temperature": temperature,
+                                "max_tokens": max(max_tokens, 260) if "gpt-oss" in model_name.lower() else max_tokens,
+                                "messages": messages,
+                                "stream": True,
+                            }
+                            if "gpt-oss" in model_name.lower():
+                                kwargs["reasoning_effort"] = "low"
+                            stream = client.chat.completions.create(**kwargs)
+                            for chunk in stream:
+                                choices = getattr(chunk, "choices", None) or []
+                                if not choices:
+                                    continue
+                                delta = getattr(choices[0], "delta", None)
+                                text = getattr(delta, "content", None) if delta is not None else None
+                                if text:
+                                    emitted = True
+                                    yield str(text), model_name
+                            if emitted:
+                                _record_usage(
+                                    eff_agent,
+                                    provider="groq",
+                                    slot=slot_name,
+                                    model=model_name,
+                                    backup_used=(key_idx > 0 or model_idx > 0),
+                                )
+                                return
+                        except Exception as exc:
+                            err_l = str(exc).lower()
+                            logger.warning(
+                                "Groq stream failed for agent=%s slot=%s model=%s emitted=%s (%s)",
+                                eff_agent,
+                                slot_name,
+                                model_name,
+                                emitted,
+                                exc,
+                            )
+                            if "model_not_found" in err_l or "does not exist" in err_l:
+                                with _pool_lock:
+                                    _unavailable_models.add(f"groq:{model_name}")
+                            if emitted:
+                                return
+                            if any(tok in err_l for tok in ("401", "403", "invalid_api_key", "expired")):
+                                with _pool_lock:
+                                    _disabled_keys.add(api_key)
+                                break
+                            if any(tok in err_l for tok in ("429", "rate", "timeout", "timed out", "connect")):
+                                break
+
+            elif provider == "openrouter":
+                for slot_name, api_key in self.openrouter_key_chain():
+                    emitted = False
+                    try:
+                        client = _get_openrouter_sdk(api_key)
+                        stream = client.chat.completions.create(
+                            model=self.settings.openrouter_model,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            messages=messages,
+                            stream=True,
+                        )
+                        used_model = self.settings.openrouter_model
+                        for chunk in stream:
+                            used_model = getattr(chunk, "model", None) or used_model
+                            choices = getattr(chunk, "choices", None) or []
+                            if not choices:
+                                continue
+                            delta = getattr(choices[0], "delta", None)
+                            text = getattr(delta, "content", None) if delta is not None else None
+                            if text:
+                                emitted = True
+                                yield str(text), used_model
+                        if emitted:
+                            _record_usage(
+                                eff_agent,
+                                provider="openrouter",
+                                slot=slot_name,
+                                model=used_model,
+                                backup_used=True,
+                            )
+                            return
+                    except Exception as exc:
+                        logger.warning("OpenRouter stream %s failed (%s)", slot_name, exc)
+                        if emitted:
+                            return
+
+        if fallback_text_fn is not None:
+            fb_text = (fallback_text_fn() or "").strip()
+            if fb_text:
+                _record_usage(
+                    eff_agent,
+                    provider="deterministic_fallback",
+                    slot="OFFLINE_RULE_ENGINE",
+                    model="streaming-offline-fallback",
+                    backup_used=True,
+                )
+                yield fb_text, "streaming-offline-fallback"
 
     @observe_agent(name="llm_analyze_image", as_type="generation")
     def analyze_image(

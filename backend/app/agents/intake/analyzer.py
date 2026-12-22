@@ -16,7 +16,14 @@ _MISSING_DETAIL_PHRASES = {
 }
 
 
-def draft_routing(db: Session, draft: Draft) -> dict[str, str | None]:
+def _resolve_response_language(response_language: str | None, draft_language: str) -> str:
+    norm = (response_language or "").strip().lower()
+    if norm in {"en", "mr", "hi"}:
+        return norm
+    return draft_language if draft_language in {"en", "mr", "hi"} else "en"
+
+
+def draft_routing(db: Session, draft: Draft) -> dict[str, Any]:
     """Use only the selected leaf. Sibling leaves may have different owners."""
     master = db.get(CategoryMaster, draft.category_id) if draft.category_id else None
     dept = db.get(Department, master.responsible_department_id) if master else None
@@ -28,6 +35,10 @@ def draft_routing(db: Session, draft: Draft) -> dict[str, str | None]:
         "subcategory": master.subcategory if master else draft.subcategory,
         "department_id": dept.department_id if dept else None,
         "department": dept.department_name if dept else None,
+        "sla_days": master.sla_days if master else None,
+        "sensitive": bool(master.sensitive) if master else False,
+        "identity_hiding": bool(master.identity_hiding) if master else False,
+        "auto_resolution_allowed": bool(master.auto_resolution_allowed) if master else False,
     }
 
 
@@ -51,10 +62,14 @@ def build_live_voice_analysis_and_reply(
     stt_result: dict[str, Any] | None = None,
     is_patch: bool = False,
     changed_fields: list[str] | None = None,
+    response_language: str | None = None,
 ) -> dict[str, Any]:
     """Build real grounded live voice analysis + dynamically translated chat & TTS response."""
-    lang = draft.language if draft.language in {"en", "mr", "hi"} else "en"
-    dept_name = resolve_department_for_draft(db, draft)
+    payload = draft.payload_json or {}
+    draft_lang = draft.language if draft.language in {"en", "mr", "hi"} else "en"
+    lang = _resolve_response_language(response_language or payload.get("response_language"), draft_lang)
+    routing = draft_routing(db, draft)
+    dept_name = routing["department"] or "Unassigned pending Category Master match"
     cat_raw = draft.category or "General"
     sub_display = draft.subcategory or ""
     issue_label = f"{cat_raw} · {sub_display}" if sub_display else cat_raw
@@ -112,13 +127,28 @@ def build_live_voice_analysis_and_reply(
         speak_text = speak_text_en
 
     sentiment = (draft.sentiment_json or {}).get("label", "NEUTRAL")
+    detected_speech_lang = payload.get("detected_speech_language") or draft_lang
+    confirmed_speech_lang = payload.get("confirmed_speech_language") or draft_lang
     analysis = {
-        "detected_language": lang,
+        "detected_language": confirmed_speech_lang,
+        "detected_speech_language": detected_speech_lang,
+        "confirmed_speech_language": confirmed_speech_lang,
+        "response_language": lang,
+        "draft_language": draft_lang,
         "transcript": (transcript if transcript is not None else draft.description) or "",
+        "verbatim_transcript": payload.get("verbatim_transcript"),
+        "corrected_transcript": payload.get("corrected_transcript") or draft.description or "",
+        "duration_text": payload.get("duration_text"),
+        "affected_households": payload.get("affected_households"),
         "category_id": draft.category_id,
         "category": draft.category,
         "subcategory": draft.subcategory,
+        "department_id": routing["department_id"],
         "department": dept_name,
+        "sla_days": routing["sla_days"],
+        "sensitive": routing["sensitive"],
+        "identity_hiding": routing["identity_hiding"],
+        "auto_resolution_allowed": routing["auto_resolution_allowed"],
         "urgency": draft.urgency,
         "location": location_txt,
         "broad_location_taluka": (draft.broad_location_taluka or "").strip(),

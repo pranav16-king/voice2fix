@@ -397,6 +397,9 @@ void main() {
     expect(find.text('Listening...'), findsOneWidget);
     expect(find.text('Listen'), findsNothing);
     expect(find.text('Stop listening'), findsNothing);
+    expect(find.byIcon(LucideIcons.micOff), findsNothing);
+    expect(find.byKey(const ValueKey('composer_mic_active')), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
 
     // Emit partial & final speech recognition events directly through EventChannel codec
     const codec = StandardMethodCodec();
@@ -421,6 +424,7 @@ void main() {
       }),
       (_) {},
     );
+    await tester.pump(const Duration(milliseconds: 2100));
     await tester.pumpAndSettle();
 
     expect(sentChatPayload?['text'], 'Check my report status');
@@ -431,10 +435,256 @@ void main() {
     expect(find.byIcon(LucideIcons.play), findsNothing);
     expect(find.byIcon(LucideIcons.pause), findsNothing);
 
-    // Re-tapping composer micOff closes the 3D agent cleanly
-    await tester.tap(find.byIcon(LucideIcons.micOff));
+    // Text input remains available & active while 3D agent stays open
+    await tester.enterText(find.byType(TextField), 'Follow up text query');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('composer_send_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('composer_send_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
+
+    // Re-tapping connected composer mic closes the 3D agent cleanly
+    await tester.tap(find.byKey(const ValueKey('composer_mic_active')));
     await tester.pumpAndSettle();
     expect(find.byType(Voice3dFloatingAgent), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'close3dAgentDock cancels in-flight voice /api/chat/message cleanly without error banner',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final mockApi = _MockApiClient();
+    registerFallbackValue(RequestOptions(path: '/'));
+    when(
+      () => mockApi.post<dynamic>(
+        '/api/chat/intent',
+        data: any(named: 'data'),
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((_) async => Response<dynamic>(
+          requestOptions: RequestOptions(path: '/api/chat/intent'),
+          statusCode: 200,
+          data: <String, dynamic>{
+            'intent': 'query',
+            'is_grievance': false,
+            'language': 'en',
+          },
+        ));
+
+    CancelToken? capturedToken;
+    when(
+      () => mockApi.post<dynamic>(
+        '/api/chat/message',
+        data: any(named: 'data'),
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((inv) async {
+      capturedToken = inv.namedArguments[#cancelToken] as CancelToken?;
+      if (capturedToken != null) {
+        await capturedToken!.whenCancel;
+      }
+      throw const ApiException(
+        message: 'Request cancelled.',
+        isCancelled: true,
+      );
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.voice2fix.civic/speech'),
+      (call) async {
+        switch (call.method) {
+          case 'isAvailable':
+          case 'startListening':
+            return true;
+          case 'stopListening':
+            return '';
+          default:
+            return null;
+        }
+      },
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.voice2fix.civic/speech_events'),
+      (call) async => null,
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.voice2fix.civic/speech'),
+        null,
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.voice2fix.civic/speech_events'),
+        null,
+      );
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(mockApi),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(AppLanguage.en),
+          home: const VoiceChatScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(VoiceChatScreen)),
+    );
+
+    await tester.tap(find.byIcon(LucideIcons.mic).last);
+    await tester.pumpAndSettle();
+    expect(find.byType(Voice3dFloatingAgent), findsOneWidget);
+
+    const codec = StandardMethodCodec();
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+      'com.voice2fix.civic/speech_events',
+      codec.encodeSuccessEnvelope(<String, dynamic>{
+        'type': 'final',
+        'text': 'Check my report status',
+      }),
+      (_) {},
+    );
+    await tester.pump(const Duration(milliseconds: 2100));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(capturedToken, isNotNull);
+    expect(capturedToken!.isCancelled, isFalse);
+    expect(container.read(chatProvider).isSending, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('composer_mic_active')));
+    await tester.pumpAndSettle();
+
+    expect(capturedToken!.isCancelled, isTrue);
+    expect(find.byType(Voice3dFloatingAgent), findsNothing);
+    expect(container.read(chatProvider).isSending, isFalse);
+    expect(container.read(chatProvider).errorBanner, isNull);
+    expect(find.text('Request cancelled.'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'sendTextMessage preempts an in-flight turn and accepts the next command immediately',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final mockApi = _MockApiClient();
+    registerFallbackValue(RequestOptions(path: '/'));
+    when(
+      () => mockApi.post<dynamic>(
+        '/api/chat/intent',
+        data: any(named: 'data'),
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((_) async => Response<dynamic>(
+          requestOptions: RequestOptions(path: '/api/chat/intent'),
+          statusCode: 200,
+          data: <String, dynamic>{
+            'intent': 'query',
+            'is_grievance': false,
+            'language': 'en',
+          },
+        ));
+
+    final tokens = <CancelToken?>[];
+    var callNum = 0;
+    when(
+      () => mockApi.post<dynamic>(
+        '/api/chat/message',
+        data: any(named: 'data'),
+        queryParameters: any(named: 'queryParameters'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((inv) async {
+      callNum++;
+      final token = inv.namedArguments[#cancelToken] as CancelToken?;
+      tokens.add(token);
+      if (callNum == 1 && token != null) {
+        await token.whenCancel;
+        throw const ApiException(
+          message: 'Request cancelled.',
+          isCancelled: true,
+        );
+      }
+      return Response<dynamic>(
+        requestOptions: RequestOptions(path: '/api/chat/message'),
+        statusCode: 200,
+        data: <String, dynamic>{
+          'session_id': 'SES-PREEMPT',
+          'intent': 'query',
+          'reply': 'Here are your ticket details.',
+          'speak_text': 'Here are your ticket details.',
+        },
+      );
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(mockApi),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(AppLanguage.en),
+          home: const VoiceChatScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(VoiceChatScreen)),
+    );
+
+    await tester.enterText(find.byType(TextField), 'show me my complete history');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('composer_send_btn')));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(tokens.length, 1);
+    expect(tokens.first!.isCancelled, isFalse);
+    expect(container.read(chatProvider).isSending, isTrue);
+
+    // Send a second command while the first is still in flight -> must preempt and succeed
+    await tester.enterText(find.byType(TextField), 'show me in details');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('composer_send_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('composer_send_btn')));
+    await tester.pumpAndSettle();
+
+    expect(tokens.length, 2);
+    expect(tokens.first!.isCancelled, isTrue);
+    expect(container.read(chatProvider).isSending, isFalse);
+    expect(find.text('Thinking...'), findsNothing);
+    expect(find.text('Here are your ticket details.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('looksLikeSelfEcho filters TTS speaker bleed without blocking real barge-in', () {
+    const reply = 'You have five tickets. GRV 20261219 0005 is closed.';
+    expect(ChatNotifier.looksLikeSelfEcho('five tickets is closed', reply), isTrue);
+    expect(ChatNotifier.looksLikeSelfEcho('You have five tickets', reply), isTrue);
+    expect(ChatNotifier.looksLikeSelfEcho('show me in details', reply), isFalse);
+    expect(ChatNotifier.looksLikeSelfEcho('stop', reply), isFalse);
   });
 }

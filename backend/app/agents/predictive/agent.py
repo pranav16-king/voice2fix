@@ -27,6 +27,19 @@ from app.db.models import (
 )
 from app.services.events import publish_event
 
+from .stats import (
+    compute_sla_prediction,
+    estimate_resolution_time,
+    get_historical_profiles,
+    invalidate_prediction_cache,
+    normalize_locality,
+    predict_recurrence_cohorts,
+    select_compatible_cohort,
+)
+from .retrieval import retrieve_hybrid_evidence
+from .explainer import generate_prediction_explanation
+from .evaluation import run_chronological_backtest
+
 _OPEN_EXCLUDE_STATUSES = frozenset({"CLOSED", "CLOSED_AUTO", "RESOLVED"})
 _RESOLVED_HIST = frozenset({"resolved", "closed"})
 
@@ -182,12 +195,15 @@ def assess_ticket_risk(
     ticket: Ticket,
     *,
     baselines: dict[str, Any] | None = None,
+    profiles: dict[str, Any] | None = None,
     now: datetime | None = None,
     persist: bool = True,
     create_alerts: bool = True,
     trace_id: str | None = None,
+    include_ai_explanation: bool = False,
+    actor_role: str = "officer",
 ) -> dict[str, Any]:
-    """Compute empirical survival risk, transparent odds multipliers, safety nets, and pre-breach alerts."""
+    """Compute right-censored Kaplan-Meier SLA risk, conditional resolution estimate, contextual signals, and alerts."""
     t0 = time.perf_counter()
     cur_now = now or datetime.now(timezone.utc)
     if cur_now.tzinfo is None:
@@ -199,46 +215,38 @@ def assess_ticket_risk(
     age_days = max(0.0, (cur_now - created).total_seconds() / 86400.0)
     pct_elapsed = age_days / float(sla_days)
 
-    base_bundle = baselines or compute_duration_baselines(db)
-    cat_entry = base_bundle["by_category"].get(ticket.category_id)
-    if cat_entry is None:
-        cat_entry = {
-            **base_bundle["global"],
-            "sample_size_n": 0,
-            "effective_n": base_bundle["global"]["n"],
-            "level_used": "global",
-            "low_data": True,
-            "p50_days": base_bundle["global"]["p50"],
-            "p90_days": base_bundle["global"]["p90"],
-        }
+    prof = profiles or get_historical_profiles(db)
+    sla_pred = compute_sla_prediction(ticket=ticket, profiles=prof, now=cur_now)
+    res_est = estimate_resolution_time(
+        category_id=ticket.category_id,
+        category=ticket.category,
+        department_id=ticket.department_id,
+        sla_days=sla_days,
+        age_days=age_days,
+        created_at=created,
+        profiles=prof,
+        is_resolved=sla_pred["sla_state"] in {"RESOLVED_WITHIN_SLA", "RESOLVED_AFTER_SLA"},
+    )
 
-    durs: list[float] = list(cat_entry.get("durations") or base_bundle["global"]["durations"])
-    low_data = bool(cat_entry.get("low_data", False)) or len(durs) == 0
-    has_empirical_history = base_bundle["global"]["n"] > 0 and len(durs) > 0
-    p_parent = float(base_bundle["global"]["breach_rate"] or 0.0)
+    n_t = int(sla_pred["effective_sample_size"] or 0)
+    low_data = sla_pred["evidence_quality"] in {"LOW", "INSUFFICIENT"}
+    p_base = float(sla_pred["p_survival_km"] if sla_pred["p_survival_km"] is not None else 0.0)
+    p_smooth = float(sla_pred["p_smooth"] if sla_pred["p_smooth"] is not None else p_base)
 
-    # Empirical survival: P(duration > S | duration > t) when real history exists
-    survived_t = [d for d in durs if d > age_days]
-    n_t = len(survived_t)
-    exceeded_sla = sum(1 for d in survived_t if d > sla_days)
-    if has_empirical_history:
-        p_base = (exceeded_sla / n_t) if n_t > 0 else float(cat_entry.get("breach_rate") or p_parent)
-        p_base = round(max(0.02, min(0.96, p_base)), 4)
-        # Empirical Bayes smoothing (m = 5)
-        m_prior = 5.0
-        p_smooth = round(max(0.02, min(0.96, (exceeded_sla + m_prior * p_parent) / (n_t + m_prior))), 4)
+    # Pure calibrated statistical risk — NO arbitrary uncalibrated multipliers modifying probability
+    if sla_pred["sla_state"] == "ALREADY_BREACHED":
+        risk = 1.0
+    elif sla_pred["sla_state"] in {"RESOLVED_WITHIN_SLA", "RESOLVED_AFTER_SLA"}:
+        risk = 1.0 if sla_pred["sla_state"] == "RESOLVED_AFTER_SLA" else 0.0
+    elif sla_pred["predicted_breach_risk"] is not None:
+        risk = float(sla_pred["predicted_breach_risk"])
     else:
-        # No resolved historical cases in DB yet: derive honest baseline strictly from real elapsed SLA ratio
-        p_base = round(max(0.02, min(0.92, pct_elapsed * 0.65)), 4)
-        p_smooth = p_base
+        risk = round(max(0.0, min(0.95, pct_elapsed * 0.5)), 4)
 
-    # Transparent deterministic odds multipliers
-    multipliers: list[dict[str, Any]] = []
-    combined_mult = 1.0
-
+    # Live operational signals displayed transparently as uncalibrated contextual factors
+    contextual_signals: list[dict[str, Any]] = []
     if not ticket.assignee_id and age_days >= 0.5:
-        multipliers.append({"signal": "unassigned_delay", "factor": 1.4, "reason": "No duty assignee after 12h+"})
-        combined_mult *= 1.4
+        contextual_signals.append({"signal": "unassigned_delay", "calibrated": False, "detail": "No duty assignee after 12h+"})
 
     latest_evt = (
         db.query(TicketTimeline)
@@ -250,8 +258,7 @@ def assess_ticket_risk(
         evt_dt = latest_evt.created_at if latest_evt.created_at.tzinfo else latest_evt.created_at.replace(tzinfo=timezone.utc)
         stagnant_h = (cur_now - evt_dt).total_seconds() / 3600.0
         if stagnant_h >= 24.0:
-            multipliers.append({"signal": "stagnation_24h", "factor": 1.3, "reason": f"No timeline update for {int(stagnant_h)}h"})
-            combined_mult *= 1.3
+            contextual_signals.append({"signal": "stagnation_24h", "calibrated": False, "detail": f"No timeline update for {int(stagnant_h)}h"})
 
     dept_open = (
         db.query(Ticket)
@@ -259,54 +266,44 @@ def assess_ticket_risk(
         .count()
     )
     if dept_open >= 6:
-        multipliers.append({"signal": "department_backlog", "factor": 1.2, "reason": f"Department open backlog={dept_open}"})
-        combined_mult *= 1.2
+        contextual_signals.append({"signal": "department_backlog", "calibrated": False, "detail": f"Department open backlog={dept_open}"})
 
     if ticket.was_disputed or (ticket.reopen_count or 0) > 0:
-        multipliers.append({"signal": "disputed_reopened", "factor": 1.3, "reason": f"Reopened/disputed (count={ticket.reopen_count or 0})"})
-        combined_mult *= 1.3
+        contextual_signals.append({"signal": "disputed_reopened", "calibrated": False, "detail": f"Reopened/disputed (count={ticket.reopen_count or 0})"})
 
     if ticket.status == "PENDING_CITIZEN":
-        multipliers.append({"signal": "clock_paused_citizen", "factor": 0.8, "reason": "SLA clock paused awaiting citizen info"})
-        combined_mult *= 0.8
+        contextual_signals.append({"signal": "clock_paused_citizen", "calibrated": False, "detail": "SLA clock paused awaiting citizen info"})
     elif ticket.status == "IN_PROGRESS":
-        multipliers.append({"signal": "active_work_in_progress", "factor": 0.85, "reason": "Department work order actively in progress"})
-        combined_mult *= 0.85
+        contextual_signals.append({"signal": "active_work_in_progress", "calibrated": False, "detail": "Department work order actively in progress"})
 
     if _has_weekend_ahead(cur_now, deadline):
-        multipliers.append({"signal": "weekend_ahead", "factor": 1.15, "reason": "Weekend falls inside remaining SLA window"})
-        combined_mult *= 1.15
+        contextual_signals.append({"signal": "weekend_ahead", "calibrated": False, "detail": "Weekend falls inside remaining SLA window"})
 
-    combined_mult = max(0.5, min(3.0, combined_mult))
-    odds = p_smooth / max(1e-6, 1.0 - p_smooth)
-    odds_adj = odds * combined_mult
-    risk = round(max(0.02, min(0.99, odds_adj / (1.0 + odds_adj))), 4)
+    # Keep legacy key name populated strictly as contextual notes (never inflating risk)
+    multipliers = [{"signal": s["signal"], "factor": 1.0, "calibrated": False, "reason": s["detail"]} for s in contextual_signals]
 
-    # Risk band + safety-net triggers (P-08)
-    if risk >= 0.80 or pct_elapsed >= 0.90:
+    # Map explicit SLA state -> legacy alert/risk band
+    if sla_pred["sla_state"] == "ALREADY_BREACHED" or pct_elapsed >= 0.90 or risk >= 0.80:
         band = "CRITICAL"
-    elif risk >= 0.60 or pct_elapsed >= 0.75:
+    elif sla_pred["sla_state"] == "PREDICTED_HIGH_RISK" or pct_elapsed >= 0.75 or risk >= 0.65:
         band = "HIGH"
-    elif risk >= 0.35 or pct_elapsed >= 0.50:
+    elif sla_pred["sla_state"] == "PREDICTED_AT_RISK" or pct_elapsed >= 0.50 or risk >= 0.40:
         band = "WATCH"
     else:
         band = "LOW"
 
-    data_conf = round(max(0.20 if not has_empirical_history else 0.25, min(1.0, (n_t / 30.0) * (0.7 if low_data else 1.0))), 4)
+    data_conf = round(max(0.15 if low_data else 0.35, min(1.0, n_t / 30.0)), 4)
     basis_text = (
-        (
-            f"Risk {int(round(risk * 100))}% ({band}) · based on {n_t} surviving historical cases "
-            f"(level={cat_entry.get('level_used')}, p50={cat_entry.get('p50_days')}d, p90={cat_entry.get('p90_days')}d) · "
-            f"SLA elapsed {int(round(pct_elapsed * 100))}%."
-        )
-        if has_empirical_history
-        else f"Risk {int(round(risk * 100))}% ({band}) · computed from live SLA elapsed {int(round(pct_elapsed * 100))}% & active ticket signals (0 historical resolved cases yet)."
+        f"State={sla_pred['sla_state']} · KM breach risk={int(round(risk * 100))}% ({band}) · "
+        f"n={n_t} compatible resolved ({sla_pred['fallback_level']}, quality={sla_pred['evidence_quality']}) · "
+        f"SLA elapsed {int(round(pct_elapsed * 100))}%."
+        if sla_pred["predicted_breach_risk"] is not None
+        else f"State={sla_pred['sla_state']} · n={n_t} compatible resolved ({sla_pred['fallback_level']}, quality={sla_pred['evidence_quality']}) · SLA elapsed {int(round(pct_elapsed * 100))}%."
     )
 
-    # Escalation level determination
     alert_level: str | None = None
     alert_type = "SLA_RISK"
-    if cur_now >= deadline or pct_elapsed >= 1.0:
+    if sla_pred["sla_state"] == "ALREADY_BREACHED" or cur_now >= deadline or pct_elapsed >= 1.0:
         alert_level = "BREACH"
         alert_type = "BREACH"
     elif pct_elapsed >= 0.90 or band == "CRITICAL":
@@ -316,11 +313,42 @@ def assess_ticket_risk(
     elif pct_elapsed >= 0.50 or band == "WATCH":
         alert_level = "L1" if pct_elapsed >= 0.50 else "L0"
 
-    explanation = (
-        f"{basis_text} Multipliers: {', '.join(m['signal'] for m in multipliers) or 'baseline only'}. "
-        f"AI-generated estimate, unverified."
-    )
-    model_used = "predictive-survival-v1"
+    is_restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
+    evidence_pack = retrieve_hybrid_evidence(
+        db,
+        query_text=ticket.summary_en or ticket.description_scrubbed or "",
+        exclude_id=ticket.ticket_id,
+        category_id=ticket.category_id,
+        category=ticket.category,
+        department_id=ticket.department_id,
+        taluka=ticket.broad_location_taluka or "",
+        locality=ticket.broad_location_locality or ticket.location or "",
+        sla_days=sla_days,
+        actor_role=actor_role,
+        top_k=5,
+    ) if (include_ai_explanation or not persist) else {"evidence": [], "degraded": False, "retrieval_mode": "skipped"}
+
+    ai_explanation = None
+    if include_ai_explanation and not is_restricted:
+        ai_explanation = generate_prediction_explanation(
+            ticket_summary=ticket.summary_en or ticket.description_scrubbed or "",
+            category=ticket.category,
+            subcategory=ticket.subcategory,
+            department=ticket.department,
+            sla=sla_pred,
+            resolution=res_est,
+            evidence=evidence_pack["evidence"],
+            contextual_signals=contextual_signals,
+            language=ticket.language or "en",
+        )
+        explanation = ai_explanation["officer_summary"]
+    else:
+        explanation = (
+            f"{basis_text} Contextual signals: {', '.join(s['signal'] for s in contextual_signals) or 'none'}. "
+            f"Provenance: {sla_pred['data_provenance']}."
+        )
+
+    model_used = "predictive-km-survival-v2"
 
     resolved_trace = trace_id or ticket.trace_id
     assessment_id = f"RSK-{uuid.uuid4().hex[:10].upper()}"
@@ -437,6 +465,7 @@ def assess_ticket_risk(
         "p_base": p_base,
         "p_smooth": p_smooth,
         "multipliers": multipliers,
+        "contextual_signals": contextual_signals,
         "data_confidence": data_conf,
         "sample_size_n": n_t,
         "low_data": low_data,
@@ -445,6 +474,16 @@ def assess_ticket_risk(
         "alert_level": alert_level,
         "alert_id": created_alert_id,
         "model": model_used,
+        "sla_state": sla_pred["sla_state"],
+        "fallback_level": sla_pred["fallback_level"],
+        "evidence_quality": sla_pred["evidence_quality"],
+        "historical_breach_rate": sla_pred["historical_breach_rate"],
+        "remaining_hours": sla_pred["remaining_hours"],
+        "data_provenance": sla_pred["data_provenance"],
+        "expected_resolution": res_est,
+        "supporting_evidence": evidence_pack["evidence"],
+        "retrieval_degraded": evidence_pack["degraded"],
+        "ai_explanation": ai_explanation,
     }
 
 
@@ -646,55 +685,125 @@ def generate_bottleneck_insights(db: Session, *, persist: bool = True) -> list[d
     return insights
 
 
-def run_backtest(db: Session, *, sample_limit: int = 200) -> dict[str, Any]:
-    """Replay historical resolved grievances at 75% SLA to measure pre-breach precision & recall."""
-    rows = (
-        db.query(GrievanceHistory)
-        .filter(GrievanceHistory.resolution_days.isnot(None))
-        .limit(sample_limit)
-        .all()
-    )
-    baselines = compute_duration_baselines(db)
-    tp = fp = fn = tn = 0
-    lead_times: list[float] = []
+def build_predictive_summary(
+    db: Session,
+    *,
+    department_id: str | None = None,
+    window_days: int = 30,
+    actor_role: str = "officer",
+) -> dict[str, Any]:
+    """Unified 3-output Predictive Intelligence payload (SLA Breach, Recurrence, Expected Resolution)."""
+    profiles = get_historical_profiles(db)
+    now = datetime.now(timezone.utc)
+    t_q = db.query(Ticket)
+    if department_id:
+        t_q = t_q.filter(Ticket.department_id == department_id)
+    tickets = t_q.order_by(Ticket.sla_deadline.asc()).all()
 
-    for r in rows:
-        dur = float(r.resolution_days or 0)
-        sla = max(1, int(r.sla_days or 5))
-        actual_breach = dur > sla
-        t_eval = 0.75 * sla
-        if dur <= t_eval:
-            # Resolved before 75% checkpoint
-            predicted_alert = False
-        else:
-            cat_b = baselines["by_category"].get(r.category_id, baselines["global"])
-            durs = cat_b.get("durations") or baselines["global"]["durations"]
-            surv = [d for d in durs if d > t_eval]
-            p_surv = (sum(1 for d in surv if d > sla) / len(surv)) if surv else float(cat_b.get("breach_rate", 0.3))
-            predicted_alert = p_surv >= 0.35 or t_eval >= 0.75 * sla
-
-        if predicted_alert and actual_breach:
-            tp += 1
-            lead_times.append(round(sla - t_eval, 2))
-        elif predicted_alert and not actual_breach:
-            fp += 1
-        elif not predicted_alert and actual_breach:
-            fn += 1
-        else:
-            tn += 1
-
-    precision = round(tp / max(1, tp + fp), 4)
-    recall = round(tp / max(1, tp + fn), 4)
-    f1 = round(2 * precision * recall / max(1e-6, precision + recall), 4)
-    return {
-        "evaluated_cases": len(rows),
-        "tp": tp,
-        "fp": fp,
-        "fn": fn,
-        "tn": tn,
-        "precision": precision,
-        "recall": recall,
-        "f1": f1,
-        "median_lead_time_days": _percentile(sorted(lead_times), 0.5) if lead_times else 0.0,
-        "alerts_per_100_cases": round(100.0 * (tp + fp) / max(1, len(rows)), 2),
+    state_counts: dict[str, int] = {
+        "WITHIN_SLA": 0,
+        "PREDICTED_AT_RISK": 0,
+        "PREDICTED_HIGH_RISK": 0,
+        "ALREADY_BREACHED": 0,
+        "RESOLVED_WITHIN_SLA": 0,
+        "RESOLVED_AFTER_SLA": 0,
+        "INSUFFICIENT_EVIDENCE": 0,
     }
+    ticket_forecasts: list[dict[str, Any]] = []
+    for t in tickets:
+        sla = compute_sla_prediction(ticket=t, profiles=profiles, now=now)
+        created_dt = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
+        age_d = max(0.0, (now - created_dt).total_seconds() / 86400.0)
+        is_res = sla["sla_state"] in {"RESOLVED_WITHIN_SLA", "RESOLVED_AFTER_SLA"}
+        res = estimate_resolution_time(
+            category_id=t.category_id,
+            category=t.category,
+            department_id=t.department_id,
+            sla_days=max(1, int(t.sla_days or 5)),
+            age_days=age_d,
+            created_at=created_dt,
+            profiles=profiles,
+            is_resolved=is_res,
+        )
+        state_counts[sla["sla_state"]] = state_counts.get(sla["sla_state"], 0) + 1
+        hide = bool((t.restricted or t.sensitive or t.identity_hiding) and actor_role not in {"admin", "sensitive_cell", "supervisor"})
+        ticket_forecasts.append(
+            {
+                "ticket_id": t.ticket_id,
+                "category_id": t.category_id,
+                "category": t.category,
+                "subcategory": t.subcategory,
+                "department_id": t.department_id,
+                "department": t.department,
+                "status": t.status,
+                "location": "Protected Area" if hide else (t.broad_location_locality or t.location or "Unspecified"),
+                "sensitive": bool(t.sensitive or t.identity_hiding or t.restricted),
+                "sla": sla,
+                "expected_resolution": res,
+            }
+        )
+
+    # Subcategory SLA & resolution baselines filtered by department when scoped
+    masters = profiles["masters"]
+    subcat_profiles: list[dict[str, Any]] = []
+    for cid, m in sorted(masters.items()):
+        if department_id and m.responsible_department_id != department_id:
+            continue
+        cohort, fb_level = select_compatible_cohort(
+            profiles,
+            category_id=cid,
+            category=m.category,
+            department_id=m.responsible_department_id,
+            sla_days=m.sla_days,
+        )
+        raw_sub = profiles["subcategories"].get(cid)
+        subcat_profiles.append(
+            {
+                "category_id": cid,
+                "category": m.category,
+                "subcategory": m.subcategory,
+                "department_id": m.responsible_department_id,
+                "sla_days": m.sla_days,
+                "raw_total": raw_sub["total"] if raw_sub else 0,
+                "raw_resolved": raw_sub["resolved"] if raw_sub else 0,
+                "raw_unresolved": raw_sub["unresolved"] if raw_sub else 0,
+                "fallback_level": fb_level,
+                "effective_resolved": cohort["resolved"] if cohort else 0,
+                "breach_rate": cohort["breach_rate"] if cohort else None,
+                "p50_days": cohort["p50_days"] if cohort else None,
+                "p75_days": cohort["p75_days"] if cohort else None,
+                "p90_days": cohort["p90_days"] if cohort else None,
+                "evidence_quality": (
+                    "INSUFFICIENT"
+                    if fb_level == "insufficient_evidence"
+                    else ("HIGH" if fb_level == "subcategory" and (cohort or {}).get("resolved", 0) >= 20 else ("MEDIUM" if (cohort or {}).get("resolved", 0) >= 8 else "LOW"))
+                ),
+            }
+        )
+
+    recurrence = predict_recurrence_cohorts(
+        db,
+        profiles=profiles,
+        window_days=window_days,
+        department_id=department_id,
+    )
+
+    return {
+        "department_id": department_id,
+        "window_days": recurrence["window_days"],
+        "calculated_at": profiles["calculated_at"],
+        "observation_cutoff": profiles["observation_cutoff"],
+        "data_provenance": profiles["data_provenance"],
+        "no_ml_training": True,
+        "method": "right_censored_kaplan_meier_beta_binomial_qdrant_rag",
+        "sla_state_counts": state_counts,
+        "ticket_forecasts": ticket_forecasts,
+        "subcategory_profiles": subcat_profiles,
+        "recurrence": recurrence,
+    }
+
+
+def run_backtest(db: Session, *, sample_limit: int = 200) -> dict[str, Any]:
+    """Delegate to leak-free chronological Kaplan-Meier backtester (no future-data leakage)."""
+    _ = sample_limit
+    return run_chronological_backtest(db)

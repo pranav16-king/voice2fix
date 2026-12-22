@@ -11,6 +11,7 @@ import {
   Image,
   LayoutGrid,
   Lock,
+  MapPin,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ import './case/workspace.css';
 
 const Analysis = lazy(() => import('./case/Analysis'));
 const PastCases = lazy(() => import('./case/PastCases'));
+const Mapping = lazy(() => import('./case/Mapping'));
 const Evidence = lazy(() => import('./case/Evidence'));
 const Timeline = lazy(() => import('./case/Timeline'));
 
@@ -36,6 +38,7 @@ const tabs = [
   ['overview', 'Overview', LayoutGrid],
   ['ai-analysis', 'AI Analysis', BrainCircuit],
   ['past-cases', 'Past Cases (RAG)', BookOpen],
+  ['mapping', 'Mapping & Duplicates', MapPin],
   ['evidence', 'Evidence', Image],
   ['timeline', 'Timeline', Activity],
   ['actions-notes', 'Actions & Notes', ClipboardList],
@@ -189,6 +192,7 @@ function Workspace({ id, section }: { id: string; section: string }) {
           <Route path="overview" element={<Overview c={c} sla={sla} />} />
           <Route path="ai-analysis" element={<Analysis c={c} scope={scope} />} />
           <Route path="past-cases" element={<PastCases c={c} scope={scope} />} />
+          <Route path="mapping" element={<Mapping c={c} scope={scope} onSaved={refresh} />} />
           <Route path="evidence" element={<Evidence c={c} onSaved={refresh} />} />
           <Route path="timeline" element={<Timeline c={c} />} />
           <Route path="actions-notes" element={null} />

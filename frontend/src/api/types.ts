@@ -96,6 +96,14 @@ export interface AiPhotoCheck {
   checked_at?: string;
 }
 
+export interface WorkOrderAttachment {
+  att_id: string;
+  url: string;
+  thumbnail_url?: string | null;
+  filename: string;
+  content_type?: string | null;
+}
+
 export interface WorkOrder {
   workorder_id: string;
   ticket_id: string;
@@ -111,8 +119,22 @@ export interface WorkOrder {
   original_lang?: string | null;
   ai_summary_unverified?: boolean;
   location: string;
+  locality?: string | null;
+  taluka?: string | null;
+  location_id?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  urgency?: string | null;
+  citizen_pseudonym?: string | null;
+  ticket_status?: string | null;
+  ticket_created_at?: string | null;
   priority_score: number;
   priority_band: PriorityBand;
+  priority_rationale?: string | null;
+  sentiment_label?: string | null;
+  sensitive?: boolean;
+  identity_hiding?: boolean;
+  restricted?: boolean;
   status: WorkOrderStatus | string;
   sla_deadline?: string | null;
   sla_days?: number;
@@ -121,6 +143,7 @@ export interface WorkOrder {
   dispute_count?: number;
   before_photo_url?: string | null;
   after_photo_url?: string | null;
+  attachments?: WorkOrderAttachment[];
   resolution_note?: string | null;
   ai_photo_check?: AiPhotoCheck | null;
   created_at: string;

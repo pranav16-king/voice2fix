@@ -6,10 +6,12 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
 class MainActivity : FlutterActivity() {
+    private var duplex: DuplexAudio? = null
     private var liveSpeechBridge: LiveSpeechBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        duplex = DuplexAudio(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.voice2fix.civic/geocode")
             .setMethodCallHandler { call, result ->
                 val latitude = call.argument<Double>("latitude")
@@ -51,7 +53,18 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
+    override fun onPause() {
+        duplex?.foreground(false)
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        duplex?.foreground(true)
+    }
+
     override fun onDestroy() {
+        duplex?.stop()
         liveSpeechBridge?.dispose()
         liveSpeechBridge = null
         super.onDestroy()

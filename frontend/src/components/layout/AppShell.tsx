@@ -4,7 +4,6 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, ChartColumn, ChartPie, Workflow,
   AlertTriangle,
-  Building2,
   Check,
   ChevronDown,
   ClipboardCheck,
@@ -15,7 +14,6 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
-  Mail,
   MapPin,
   Menu,
   PanelLeftClose,
@@ -51,9 +49,10 @@ const COMMAND_CENTRE_NAV: NavItem[] = [
 ];
 
 const DEPARTMENT_NAV: NavItem[] = [
-  { to: '/dept', label: 'Department Workspace', icon: Building2 },
-  { to: '/dept/work-orders', label: 'Work Orders', icon: ClipboardCheck },
-  { to: '/dept/account', label: 'Account & Email', icon: Mail },
+  { to: '/dept', label: 'Department Overview', icon: LayoutDashboard },
+  { to: '/dept/work-orders', label: 'Grievance Management', icon: ClipboardCheck },
+  { to: '/dept/geo', label: 'Geo Intelligence & Operations', icon: MapPin },
+  { to: '/dept/analytics', label: 'Analytics, SLA & Reports', icon: ChartColumn },
 ];
 
 function formatRoleLabel(role: string, departmentId?: string | null): string {
@@ -89,7 +88,7 @@ const SidebarLinkItem: React.FC<{
       aria-label={translated}
       title={collapsed ? translated : undefined}
       className={({ isActive }) =>
-        `group relative flex items-center h-9 px-3 rounded-[8px] text-[13px] font-semibold transition-colors duration-120 ${
+        `group relative flex items-center h-9 px-2.5 rounded-[8px] text-[13px] font-semibold transition-colors duration-120 ${
           isActive
             ? 'bg-accent text-on-accent'
             : 'text-muted hover:bg-raised hover:text-ink'
@@ -99,7 +98,7 @@ const SidebarLinkItem: React.FC<{
       <span className="w-5 h-5 inline-flex items-center justify-center shrink-0">
         <Icon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
       </span>
-      {!collapsed ? <span className="ml-2.5 truncate">{translated}</span> : null}
+      {!collapsed ? <span className="ml-2 truncate">{translated}</span> : null}
     </NavLink>
   );
 };
@@ -393,7 +392,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <aside
           aria-label="Primary navigation"
           className={`hidden md:flex flex-col shrink-0 sticky top-14 h-[calc(100dvh-56px)] bg-surface hairline-r transition-[width] duration-200 ease-in-out ${
-            collapsed ? 'w-[64px]' : 'w-[240px]'
+            collapsed ? 'w-[64px]' : 'w-[260px]'
           }`}
         >
           <nav className="flex-1 overflow-y-auto p-3 flex flex-col gap-1">
@@ -420,7 +419,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           >
             <aside
               onClick={(e) => e.stopPropagation()}
-              className="w-[240px] h-full bg-surface hairline-r p-3 flex flex-col justify-between overflow-y-auto"
+              className="w-[260px] h-full bg-surface hairline-r p-3 flex flex-col justify-between overflow-y-auto"
             >
               <nav className="flex flex-col gap-1">
                 {navItems.map((item) => (
