@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import time
 import uuid
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.agents.intake import (
@@ -30,7 +32,7 @@ from app.voice.streaming import SentenceChunker
 from app.agents.rag import index_attachment
 from app.api.grievances import _serialize_ticket_for_caller
 from app.core.audit import log_ai_audit, log_human_audit
-from app.core.database import get_db
+from app.core.database import get_db, is_sqlite_lock_error, sqlite_write_guard
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.agents.intake.draft_commands import draft_command
@@ -114,7 +116,18 @@ def _ensure_chat_session(db: Session, user: User, requested_id: str | None) -> C
         return session
     session = ChatSession(session_id=session_id, user_id=user.user_id)
     db.add(session)
-    db.flush()
+    # Commit immediately so subsequent LLM/translator calls never hold a SQLite write lock.
+    try:
+        db.commit()
+    except OperationalError as exc:
+        db.rollback()
+        existing = db.get(ChatSession, session_id)
+        if existing is not None and existing.user_id == user.user_id:
+            return existing
+        if not is_sqlite_lock_error(exc):
+            raise
+        db.add(session)
+        db.commit()
     return session
 
 
@@ -129,33 +142,34 @@ def _persist_chat_turn(
     draft = response.get("draft") if isinstance(response.get("draft"), dict) else None
     reply = str(response.get("bot_message") or response.get("reply") or response.get("speak_text") or "").strip()
     user_text = user_text.strip()
-    if not session.title and user_text:
-        session.title = user_text[:180]
-    session.updated_at = datetime.now(timezone.utc)
-    db.add(ChatSessionMessage(
-        message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-        sender="user", kind="text",
-        content=user_text, metadata_json={"source_mode": source_mode},
-    ))
-    if reply:
+    with sqlite_write_guard(db, begin_immediate=False):
+        if not session.title and user_text:
+            session.title = user_text[:180]
+        session.updated_at = datetime.now(timezone.utc)
         db.add(ChatSessionMessage(
             message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-            sender="assistant", kind="text", content=reply,
-            metadata_json={
-                "intent": response.get("intent"),
-                "speak_text": response.get("speak_text"),
-                "analysis": response.get("analysis"),
-                "agent_steps": response.get("agent_steps"),
-                "source_mode": source_mode,
-            },
+            sender="user", kind="text",
+            content=user_text, metadata_json={"source_mode": source_mode},
         ))
-    if draft and draft.get("draft_id"):
-        db.add(ChatSessionMessage(
-            message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-            sender="assistant", kind="draft", content="",
-            metadata_json={"draft_id": draft["draft_id"], "version": draft.get("version")},
-        ))
-    db.commit()
+        if reply:
+            db.add(ChatSessionMessage(
+                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+                sender="assistant", kind="text", content=reply,
+                metadata_json={
+                    "intent": response.get("intent"),
+                    "speak_text": response.get("speak_text"),
+                    "analysis": response.get("analysis"),
+                    "agent_steps": response.get("agent_steps"),
+                    "source_mode": source_mode,
+                },
+            ))
+        if draft and draft.get("draft_id"):
+            db.add(ChatSessionMessage(
+                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+                sender="assistant", kind="draft", content="",
+                metadata_json={"draft_id": draft["draft_id"], "version": draft.get("version")},
+            ))
+        db.commit()
 
 
 def _serialize_session(session: ChatSession, message_count: int) -> dict[str, Any]:
@@ -225,29 +239,37 @@ def chat_message(
 ) -> dict[str, Any]:
     """Process citizen text query or grievance into Q&A response or structured editable Draft."""
     try:
-        session = _ensure_chat_session(db, user, body.session_id)
-        response = _draft_action(db, user, session, body.draft_id, body.text) or process_intake_message(
-            db,
-            user=user,
-            text=body.text,
-            session_id=session.session_id,
-            draft_id=body.draft_id,
-            language_hint=body.language,
-            response_language=body.response_language,
-            verbatim_transcript=body.verbatim_transcript,
-            source_mode=body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT",
-            intent_hint=body.intent,
-            intent_ms=body.intent_ms,
-            intent_reason=body.intent_reason,
-            progress_id=body.progress_id,
-        )
-        _persist_chat_turn(
-            db, session=session, user_text=body.text,
-            source_mode=body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT",
-            response=response,
-        )
-        response["session_id"] = session.session_id
-        return response
+        src_mode = body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT"
+        for attempt in range(4):
+            try:
+                session = _ensure_chat_session(db, user, body.session_id)
+                response = _draft_action(db, user, session, body.draft_id, body.text) or process_intake_message(
+                    db,
+                    user=user,
+                    text=body.text,
+                    session_id=session.session_id,
+                    draft_id=body.draft_id,
+                    language_hint=body.language,
+                    response_language=body.response_language,
+                    verbatim_transcript=body.verbatim_transcript,
+                    source_mode=src_mode,
+                    intent_hint=body.intent,
+                    intent_ms=body.intent_ms,
+                    intent_reason=body.intent_reason,
+                    progress_id=body.progress_id,
+                )
+                _persist_chat_turn(
+                    db, session=session, user_text=body.text,
+                    source_mode=src_mode,
+                    response=response,
+                )
+                response["session_id"] = session.session_id
+                return response
+            except OperationalError as exc:
+                db.rollback()
+                if not is_sqlite_lock_error(exc) or attempt >= 3:
+                    raise
+                time.sleep(0.08 * (attempt + 1) + random.uniform(0.0, 0.08))
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
@@ -674,35 +696,48 @@ def confirm_draft_endpoint(
     draft = _get_authorized_draft(db, draft_id, user)
     req = body or ConfirmDraftRequest()
     try:
-        response = confirm_draft_and_run_pipeline(
-            db,
-            user=user,
-            draft=draft,
-            submit_anyway=req.submit_anyway,
-        )
-        session = _ensure_chat_session(db, user, draft.session_id)
-        ticket_id = str(response.get("ticket_id") or "").strip()
-        existing_ticket_msg = (
-            db.query(ChatSessionMessage)
-            .filter(
-                ChatSessionMessage.session_id == session.session_id,
-                ChatSessionMessage.kind == "ticket",
-                ChatSessionMessage.content == ticket_id,
+        response = None
+        for attempt in range(6):
+            try:
+                response = confirm_draft_and_run_pipeline(
+                    db,
+                    user=user,
+                    draft=draft,
+                    submit_anyway=req.submit_anyway,
+                )
+                break
+            except OperationalError as exc:
+                db.rollback()
+                if not is_sqlite_lock_error(exc) or attempt >= 5:
+                    raise
+                time.sleep(0.08 * (attempt + 1) + random.uniform(0.0, 0.08))
+                draft = _get_authorized_draft(db, draft_id, user)
+        assert response is not None
+        session_id = draft.session_id
+        with sqlite_write_guard(db, begin_immediate=True):
+            session = _ensure_chat_session(db, user, session_id)
+            ticket_id = str(response.get("ticket_id") or "").strip()
+            existing_ticket_msg = (
+                db.query(ChatSessionMessage)
+                .filter(
+                    ChatSessionMessage.session_id == session.session_id,
+                    ChatSessionMessage.kind == "ticket",
+                    ChatSessionMessage.content == ticket_id,
+                )
+                .first()
             )
-            .first()
-        )
-        if existing_ticket_msg is None and ticket_id:
-            db.add(ChatSessionMessage(
-                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-                sender="assistant", kind="ticket", content=ticket_id,
-                metadata_json={
-                    "ticket_id": ticket_id,
-                    "status": response.get("status"),
-                    "department": response.get("department"),
-                },
-            ))
-            session.updated_at = datetime.now(timezone.utc)
-            db.commit()
+            if existing_ticket_msg is None and ticket_id:
+                db.add(ChatSessionMessage(
+                    message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+                    sender="assistant", kind="ticket", content=ticket_id,
+                    metadata_json={
+                        "ticket_id": ticket_id,
+                        "status": response.get("status"),
+                        "department": response.get("department"),
+                    },
+                ))
+                session.updated_at = datetime.now(timezone.utc)
+                db.commit()
         return response
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

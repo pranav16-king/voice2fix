@@ -99,7 +99,7 @@ class Contract(unittest.TestCase):
         app.include_router(router.router)
         with patch.object(router, "CONFIG", replace(CONFIG, enabled=True)), \
                 patch.object(router, "gemini_voice_configured", return_value=True), \
-                patch.object(router, "_gemini_api_key", return_value="test"):
+                patch.object(router, "_sarvam_key", return_value=""), patch.object(router, "_gemini_api_key", return_value="test"):
             with TestClient(app).websocket_connect(
                 "wss://testserver/api/voice/live",
                 headers={"x-chat-session": "test"},
@@ -263,6 +263,7 @@ class Stream(unittest.IsolatedAsyncioTestCase):
         try:
             with patch("app.voice.router.voice_configured", return_value=True), \
                  patch("app.voice.router.gemini_voice_configured", return_value=True), \
+                 patch("app.voice.router._sarvam_key", return_value=""), \
                  patch("app.voice.router._gemini_api_key", return_value="fake-key"), \
                  patch("app.voice.router.transcribe_audio_bytes", side_effect=fake_transcribe), \
                  patch("app.voice.router.synthesize_wav", side_effect=fake_synth):

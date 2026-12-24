@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.db.models import GrievanceHistory, RiskAssessment, Ticket
@@ -26,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _LAST_RUN: dict[str, Any] | None = None
+_QDRANT_STATUS_CACHE: dict[str, Any] = {"ts": 0.0, "val": None}
+_QDRANT_STATUS_TTL = 15.0
 _RESOLVED_HIST = frozenset({"resolved", "closed"})
 _RESOLVED_LIVE = frozenset({"RESOLVED", "CLOSED", "CLOSED_AUTO", "COMPLETED"})
 
@@ -38,25 +42,51 @@ def _record_last_run(info: dict[str, Any]) -> None:
 
 def get_pipeline_status(db: Session) -> dict[str, Any]:
     """Return live counts of historical + new live grievance data feeding Agent 05."""
-    archive_rows = db.query(GrievanceHistory.status, GrievanceHistory.resolution_date).all()
-    archive_total = len(archive_rows)
-    archive_resolved = sum(
-        1 for st, rd in archive_rows if (st or "").strip().lower() in _RESOLVED_HIST and rd is not None
-    )
+    arch_total, arch_res = db.query(
+        func.count(GrievanceHistory.grievance_id),
+        func.sum(
+            case(
+                (
+                    func.lower(func.coalesce(GrievanceHistory.status, "")).in_(tuple(_RESOLVED_HIST))
+                    & GrievanceHistory.resolution_date.isnot(None),
+                    1,
+                ),
+                else_=0,
+            )
+        ),
+    ).one()
+    archive_total = int(arch_total or 0)
+    archive_resolved = int(arch_res or 0)
     archive_unresolved = archive_total - archive_resolved
 
-    live_rows = db.query(Ticket.status, Ticket.resolved_at).all()
-    live_total = len(live_rows)
-    live_resolved = sum(
-        1 for st, rd in live_rows if (st or "").upper() in _RESOLVED_LIVE or rd is not None
-    )
+    lv_total, lv_res = db.query(
+        func.count(Ticket.ticket_id),
+        func.sum(
+            case(
+                (
+                    func.upper(func.coalesce(Ticket.status, "")).in_(tuple(_RESOLVED_LIVE))
+                    | Ticket.resolved_at.isnot(None),
+                    1,
+                ),
+                else_=0,
+            )
+        ),
+    ).one()
+    live_total = int(lv_total or 0)
+    live_resolved = int(lv_res or 0)
     live_unresolved = live_total - live_resolved
-    risk_rows_count = db.query(RiskAssessment).count()
+    risk_rows_count = int(db.query(func.count(RiskAssessment.assessment_id)).scalar() or 0)
 
-    try:
-        qdrant_info = get_vector_store().status()
-    except Exception as exc:
-        qdrant_info = {"error": str(exc), "mode": "unavailable"}
+    now_mono = time.monotonic()
+    qdrant_info = _QDRANT_STATUS_CACHE["val"]
+    if qdrant_info is None or (now_mono - float(_QDRANT_STATUS_CACHE["ts"])) >= _QDRANT_STATUS_TTL:
+        try:
+            qdrant_info = get_vector_store().status()
+        except Exception as exc:
+            qdrant_info = {"error": str(exc), "mode": "unavailable"}
+        with _LOCK:
+            _QDRANT_STATUS_CACHE["val"] = qdrant_info
+            _QDRANT_STATUS_CACHE["ts"] = time.monotonic()
 
     with _LOCK:
         last_run = dict(_LAST_RUN) if _LAST_RUN else None

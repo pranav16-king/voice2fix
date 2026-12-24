@@ -65,7 +65,8 @@ describe('Case workspace', () => {
       });
     mount('');
     const nav = within(await screen.findByRole('navigation', { name: 'Case sections' }));
-    expect(nav.getAllByRole('link')).toHaveLength(6);
+    expect(nav.getAllByRole('link')).toHaveLength(7);
+    expect(nav.getByRole('link', { name: 'Mapping & Duplicates' })).toBeInTheDocument();
     fireEvent.click(nav.getByText('AI Analysis'));
     const run = await screen.findByRole('button', { name: 'Run AI Analysis' });
     expect(post).not.toHaveBeenCalled();

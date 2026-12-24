@@ -8,6 +8,7 @@ import logging
 import math
 import re
 import socket
+import threading
 import time
 import uuid
 from typing import Any
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 _vector_store: "VectorStore | None" = None
+_vector_store_lock = threading.Lock()
 _cloud_retry_after: float = 0.0
 _cloud_url_checked: str | None = None
 
@@ -78,6 +80,7 @@ class VectorStore:
         self.dim = self.settings.embed_dim
         self.mode = "uninitialized"
         self._client: QdrantClient | None = None
+        self._client_lock = threading.Lock()
         self.active_local_path = self.settings.qdrant_local_path
         self._st_model: Any = None
 
@@ -95,67 +98,71 @@ class VectorStore:
         global _cloud_retry_after, _cloud_url_checked
         if self._client is not None:
             return self._client
+        with self._client_lock:
+            if self._client is not None:
+                return self._client
 
-        cloud_url = self.settings.qdrant_url
-        if cloud_url and self.settings.qdrant_api_key:
-            now = time.monotonic()
-            if _cloud_url_checked == cloud_url and now < _cloud_retry_after:
-                cloud_url = None
-        if cloud_url and self.settings.qdrant_api_key:
-            if self._can_resolve_cloud(cloud_url):
-                try:
-                    cloud_client = QdrantClient(
-                        url=cloud_url,
-                        api_key=self.settings.qdrant_api_key,
-                        timeout=3,
-                    )
-                    cloud_client.get_collections()
-                    self._client = cloud_client
-                    self.mode = "cloud"
-                    logger.info("Connected to Qdrant Cloud (%s).", cloud_url)
-                    return self._client
-                except Exception as exc:
+            cloud_url = self.settings.qdrant_url
+            if cloud_url and self.settings.qdrant_api_key:
+                now = time.monotonic()
+                if _cloud_url_checked == cloud_url and now < _cloud_retry_after:
+                    cloud_url = None
+            if cloud_url and self.settings.qdrant_api_key:
+                if self._can_resolve_cloud(cloud_url):
+                    try:
+                        cloud_client = QdrantClient(
+                            url=cloud_url,
+                            api_key=self.settings.qdrant_api_key,
+                            timeout=3,
+                        )
+                        cloud_client.get_collections()
+                        self._client = cloud_client
+                        self.mode = "cloud"
+                        logger.info("Connected to Qdrant Cloud (%s).", cloud_url)
+                        return self._client
+                    except Exception as exc:
+                        _cloud_url_checked = cloud_url
+                        _cloud_retry_after = time.monotonic() + 120.0
+                        logger.warning("Qdrant Cloud unreachable (%s); falling back to local Qdrant.", exc)
+                else:
                     _cloud_url_checked = cloud_url
                     _cloud_retry_after = time.monotonic() + 120.0
-                    logger.warning("Qdrant Cloud unreachable (%s); falling back to local Qdrant.", exc)
-            else:
-                _cloud_url_checked = cloud_url
-                _cloud_retry_after = time.monotonic() + 120.0
-                logger.warning(
-                    "Qdrant Cloud DNS unreachable (%s); falling back to local Qdrant at %s.",
-                    cloud_url,
-                    self.settings.qdrant_local_path,
-                )
+                    logger.warning(
+                        "Qdrant Cloud DNS unreachable (%s); falling back to local Qdrant at %s.",
+                        cloud_url,
+                        self.settings.qdrant_local_path,
+                    )
 
-        local_path = self.settings.qdrant_local_path
-        local_path.mkdir(parents=True, exist_ok=True)
-        try:
-            self._client = QdrantClient(path=str(local_path))
-            self.active_local_path = local_path
-        except Exception as exc:
-            if "id_tracker" not in str(exc) and "Extra inputs are not permitted" not in str(exc):
-                raise
-            # Preserve the old persistent store; newer qdrant-client versions may
-            # reject its local metadata schema. Continue in a versioned sibling store.
-            compatible_path = local_path.with_name(f"{local_path.name}_qdrant_v2")
-            compatible_path.mkdir(parents=True, exist_ok=True)
-            logger.warning(
-                "Existing local Qdrant metadata at %s is incompatible; leaving it intact and opening %s.",
-                local_path,
-                compatible_path,
-            )
-            self._client = QdrantClient(path=str(compatible_path))
-            self.active_local_path = compatible_path
-        self.mode = "local"
-        return self._client
+            local_path = self.settings.qdrant_local_path
+            local_path.mkdir(parents=True, exist_ok=True)
+            try:
+                self._client = QdrantClient(path=str(local_path))
+                self.active_local_path = local_path
+            except Exception as exc:
+                if "id_tracker" not in str(exc) and "Extra inputs are not permitted" not in str(exc):
+                    raise
+                # Preserve the old persistent store; newer qdrant-client versions may
+                # reject its local metadata schema. Continue in a versioned sibling store.
+                compatible_path = local_path.with_name(f"{local_path.name}_qdrant_v2")
+                compatible_path.mkdir(parents=True, exist_ok=True)
+                logger.warning(
+                    "Existing local Qdrant metadata at %s is incompatible; leaving it intact and opening %s.",
+                    local_path,
+                    compatible_path,
+                )
+                self._client = QdrantClient(path=str(compatible_path))
+                self.active_local_path = compatible_path
+            self.mode = "local"
+            return self._client
 
     def close(self) -> None:
-        if self._client is not None:
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        with self._client_lock:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception:
+                    pass
+                self._client = None
             self.mode = "uninitialized"
 
     def embed_text(self, text: str) -> list[float]:
@@ -354,16 +361,19 @@ def get_vector_store() -> VectorStore:
     """Return singleton VectorStore instance."""
     global _vector_store
     if _vector_store is None:
-        _vector_store = VectorStore()
+        with _vector_store_lock:
+            if _vector_store is None:
+                _vector_store = VectorStore()
     return _vector_store
 
 
 def reset_vector_store_for_tests() -> None:
     """Close and reset singleton VectorStore (used by test fixtures)."""
     global _vector_store
-    if _vector_store is not None:
-        _vector_store.close()
-    _vector_store = None
+    with _vector_store_lock:
+        if _vector_store is not None:
+            _vector_store.close()
+        _vector_store = None
 
 
 atexit.register(reset_vector_store_for_tests)

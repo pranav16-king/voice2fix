@@ -16,6 +16,8 @@ class LiveSpeechEvent {
     this.errorCode,
     this.errorMessage,
     this.localeTag,
+    this.confidence,
+    this.alternatives = const [],
   });
 
   final String type;
@@ -25,6 +27,8 @@ class LiveSpeechEvent {
   final int? errorCode;
   final String? errorMessage;
   final String? localeTag;
+  final double? confidence;
+  final List<String> alternatives;
 
   factory LiveSpeechEvent.fromMap(Map<dynamic, dynamic> map) {
     return LiveSpeechEvent(
@@ -37,6 +41,12 @@ class LiveSpeechEvent {
       errorCode: (map['code'] is num) ? (map['code'] as num).toInt() : null,
       errorMessage: map['message']?.toString(),
       localeTag: map['localeTag']?.toString(),
+      confidence: (map['confidence'] as num?)?.toDouble(),
+      alternatives: (map['alternatives'] as List<Object?>?)
+              ?.whereType<String>()
+              .take(5)
+              .toList() ??
+          const [],
     );
   }
 }
@@ -98,15 +108,25 @@ class LiveSpeechChannel {
     }
   }
 
-  Future<bool> startListening({required String languageCode}) async {
+  Future<bool> startListening(
+      {required String languageCode,
+      String displayLanguage = 'en',
+      int pauseMs = 1000,
+      List<String> terms = const []}) async {
     if (kIsWeb) {
       return _webSpeech.startListening(languageCode: languageCode);
     }
     try {
-      final localeTag = toSpeechLocaleTag(languageCode);
+      final localeTag = toSpeechLocaleTag(
+          languageCode == 'auto' ? displayLanguage : languageCode);
       final res = await _method.invokeMethod<bool>(
         'startListening',
-        <String, dynamic>{'localeTag': localeTag},
+        <String, dynamic>{
+          'localeTag': localeTag,
+          'automatic': languageCode == 'auto',
+          'pauseMs': pauseMs,
+          'terms': terms
+        },
       );
       return res == true;
     } on MissingPluginException {

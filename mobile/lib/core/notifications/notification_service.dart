@@ -172,12 +172,14 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
     var hadActiveStream = false;
     try {
       final response = await api.get<ResponseBody>(
-        '/api/stream/citizen/$userId',
-        queryParameters: <String, dynamic>{'token': token},
+        '/api/stream/citizen/${Uri.encodeComponent(userId)}',
         cancelToken: cancelToken,
         options: Options(
           responseType: ResponseType.stream,
-          headers: const <String, dynamic>{'Accept': 'text/event-stream'},
+          headers: <String, dynamic>{
+            'Accept': 'text/event-stream',
+            'Authorization': 'Bearer $token',
+          },
           receiveTimeout: const Duration(minutes: 15),
         ),
       );

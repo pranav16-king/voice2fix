@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_router.dart';
+import 'core/voice_metrics.dart';
 import 'core/config/api_config.dart';
 import 'core/i18n/app_strings.dart';
 import 'core/i18n/locale_provider.dart';
@@ -13,6 +14,7 @@ import 'core/theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await VoiceMetrics.initialize();
   LucideIcons.forceCompileTimeTreeShaking();
 
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);

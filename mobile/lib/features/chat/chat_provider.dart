@@ -21,6 +21,8 @@ import 'draft_location.dart';
 import 'live_speech_channel.dart';
 import 'live_duplex.dart';
 import 'voice_hardware_service.dart';
+import 'voice_guidance.dart';
+import '../../core/voice_metrics.dart';
 import 'web_voice_audio.dart';
 
 /// Adaptive silence window sensitivity for aggregating multi-segment voice turns.
@@ -33,6 +35,12 @@ enum PauseSensitivity {
         PauseSensitivity.fast => 'fast',
         PauseSensitivity.adaptive => 'adaptive',
         PauseSensitivity.relaxed => 'relaxed',
+      };
+
+  int get serverSilenceMs => switch (this) {
+        PauseSensitivity.fast => 700,
+        PauseSensitivity.adaptive => 1000,
+        PauseSensitivity.relaxed => 1500,
       };
 
   int get silenceMs => switch (this) {
@@ -332,6 +340,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   int _pauseSensitivityEpoch = 0;
 
   final StringBuffer _utteranceBuffer = StringBuffer();
+  final StringBuffer _originalSegments = StringBuffer();
+  String? _numberClarification;
   Timer? _utteranceFlushTimer;
   Timer? _bargeInTimer;
 
@@ -341,8 +351,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   bool _webMicActive = false;
   DateTime? _cloudVoiceSttCooldownUntil;
   DateTime? _cloudVoiceTtsCooldownUntil;
-  static const Duration _cloudVoiceCooldownDuration = Duration(minutes: 2);
+  Duration _retryDelay(String code) => _hardCloudVoiceFailureCodes.contains(code)
+      ? const Duration(minutes: 2) : const Duration(seconds: 12);
+  Stopwatch? _replyTimer;
   static const Set<String> _hardCloudVoiceFailureCodes = <String>{
+    'provider_rejected',
     'quota',
     'rate_limit',
     'unauthorized',
@@ -358,7 +371,6 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     'quota',
     'unauthorized',
     'forbidden',
-    'disabled',
   };
   int _webTranscribeSeq = 0;
   CancelToken? _activeTurnCancel;
@@ -374,18 +386,20 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   }
 
   void _markCloudVoiceSttFailed(String code) {
-    _cloudVoiceSttCooldownUntil = DateTime.now().add(_cloudVoiceCooldownDuration);
+    VoiceMetrics.record('recognition_failure', failure: code);
+    _cloudVoiceSttCooldownUntil = DateTime.now().add(_retryDelay(code));
     if (_sharedCloudVoiceFailureCodes.contains(code)) {
       _cloudVoiceTtsCooldownUntil =
-          DateTime.now().add(_cloudVoiceCooldownDuration);
+          DateTime.now().add(_retryDelay(code));
     }
   }
 
   void _markCloudVoiceTtsFailed(String code) {
-    _cloudVoiceTtsCooldownUntil = DateTime.now().add(_cloudVoiceCooldownDuration);
+    VoiceMetrics.record('playback_failure', failure: code);
+    _cloudVoiceTtsCooldownUntil = DateTime.now().add(_retryDelay(code));
     if (_sharedCloudVoiceFailureCodes.contains(code)) {
       _cloudVoiceSttCooldownUntil =
-          DateTime.now().add(_cloudVoiceCooldownDuration);
+          DateTime.now().add(_retryDelay(code));
     }
   }
 
@@ -576,6 +590,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   }
 
   void _clearUtteranceBuffer() {
+    _originalSegments.clear();
+    _numberClarification = null;
     _utteranceFlushTimer?.cancel();
     _utteranceFlushTimer = null;
     _utteranceBuffer.clear();
@@ -594,15 +610,23 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _utteranceFlushTimer?.cancel();
     _utteranceFlushTimer = null;
     if (_utteranceBuffer.isEmpty) return;
-    unawaited(_flushBufferedUtterance());
+    unawaited(_flushBufferedUtterance(force: true));
   }
 
-  Future<void> _flushBufferedUtterance() async {
+  Future<void> _flushBufferedUtterance({bool force = false}) async {
     _utteranceFlushTimer?.cancel();
     _utteranceFlushTimer = null;
     final combined = _utteranceBuffer.toString().trim();
-    _utteranceBuffer.clear();
     if (!ref.mounted) return;
+    if (!force && combined.length < 320 && looksSemanticallyIncompleteClause(combined)) {
+      state = state.copyWith(
+        bufferedUtterance: combined,
+        voicePhase: VoiceConversationPhase.waitingForContinuation,
+      );
+      return;
+    }
+    final original = _originalSegments.toString().trim();
+    _clearUtteranceBuffer();
     if (combined.isEmpty) {
       state = state.copyWith(
         bufferedUtterance: '',
@@ -622,7 +646,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       combined,
       state.speechLangCode == 'auto' ? null : state.speechLangCode,
       finalSpeech: true,
-      realtime: false,
+      realtime: _duplex?.active == true,
+      verbatimTranscript: original.isEmpty ? null : original,
       fromBufferedFlush: true,
     );
   }
@@ -740,6 +765,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     stream = LiveDuplex(
       onPhase: (phase) {
         if (!valid()) return;
+        if (phase == VoicePhase.speaking && _replyTimer != null) {
+          VoiceMetrics.record('final_to_playback', engine: stream.provider,
+              language: _liveLanguage, latency: _replyTimer!.elapsedMilliseconds);
+          _replyTimer = null;
+        }
         state = state.copyWith(
           isListening:
               phase == VoicePhase.listening || phase == VoicePhase.transcribing,
@@ -751,6 +781,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       },
       onPartial: (text) {
         if (valid()) {
+          if (text.trim().isNotEmpty && _utteranceBuffer.isNotEmpty) {
+            _startOrResetUtteranceFlushTimer(_utteranceBuffer.toString());
+          }
           state = state.copyWith(
             livePartialTranscript: text,
             voicePhase: text.trim().isNotEmpty &&
@@ -799,6 +832,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
             _utteranceBuffer.length < 320) {
           if (_utteranceBuffer.isNotEmpty) _utteranceBuffer.write(' ');
           _utteranceBuffer.write(verbatim.trim());
+          if (_originalSegments.isNotEmpty) _originalSegments.write(' ');
+          _originalSegments.write(verbatimText.trim());
           final combined = _utteranceBuffer.toString();
           state = state.copyWith(
             bufferedUtterance: combined,
@@ -818,9 +853,10 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           _utteranceFlushTimer?.cancel();
           _utteranceFlushTimer = null;
           final prefix = _utteranceBuffer.toString().trim();
-          _utteranceBuffer.clear();
+          final original = _originalSegments.toString().trim();
+          _clearUtteranceBuffer();
           dispatchText = '$prefix ${verbatim.trim()}'.trim();
-          dispatchVerbatim = '$prefix ${verbatimText.trim()}'.trim();
+          dispatchVerbatim = '${original.isEmpty ? prefix : original} ${verbatimText.trim()}'.trim();
         }
         await _finalizeLiveTranscriptSubmission(
           dispatchText,
@@ -941,12 +977,17 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           token,
           state.sessionId,
           speechLanguage: state.speechLangCode,
-          pauseMs: state.pauseSensitivity.silenceMs,
+          pauseMs: state.pauseSensitivity.serverSilenceMs,
           allowInterruptions: state.allowInterruptions,
         ) &&
         valid()) {
       _duplexRecoverAttempts = 0;
       return (started: true, denied: false);
+    }
+    final failure = stream.openFailure;
+    if (valid() && failure != null && _hardCloudVoiceFailureCodes.contains(failure)) {
+      _markCloudVoiceSttFailed(failure);
+      state = state.copyWith(errorBanner: _voiceFallbackMessage(failure));
     }
     if (_duplex == stream) {
       _duplex = null;
@@ -1213,7 +1254,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _persistPref(
         (prefs) => prefs.setString(pauseSensitivityPrefKey, value.prefValue));
     _webVoice.setPauseMs(value.silenceMs);
-    _duplex?.updateSettings(pauseMs: value.silenceMs);
+    _duplex?.updateSettings(pauseMs: value.serverSilenceMs);
   }
 
   void _completePendingSpeech() {
@@ -2001,6 +2042,10 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
 
     void enqueueSentence(int seq, String text, String lang) {
       if (!wantsSpeech || text.trim().isEmpty || !canSpeakNow()) return;
+      if (spokenCount == 0 && userMsg.isVoiceTurn) {
+        final warning = emergencyGuidance(userMsg.text, lang);
+        if (warning.isNotEmpty) text = '$warning $text';
+      }
       spokenCount++;
       if (duplexStreaming) {
         _lastSpeakText = text;
@@ -2321,7 +2366,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       return false;
     }
     final ok = await _webVoice.startMic(
-      pauseMs: state.pauseSensitivity.silenceMs,
+      pauseMs: state.pauseSensitivity.serverSilenceMs,
       onLevel: (level) {
         if (!ref.mounted || epoch != _listenEpoch || !_webMicActive) return;
         if (state.isListening) {
@@ -2630,9 +2675,24 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           }
           break;
         case 'final':
-          final txt = event.text;
+          var txt = event.text;
           if (!state.isListening) return;
+          final language = explicitLang ?? event.localeTag?.split('-').first ?? _langCode;
+          if (_validConcreteLangs.contains(language)) _liveLanguage = language;
+          if (txt.isNotEmpty && (event.confidence ?? -1) >= 0 && event.confidence! < 0.5) {
+            final question = clarifySpeech(_liveLanguage, txt, event.alternatives);
+            _numberClarification = disputedNumber(txt, event.alternatives) ? txt : null;
+            state = state.copyWith(errorBanner: question, livePartialTranscript: '');
+            VoiceMetrics.record('clarification', engine: 'android', language: _liveLanguage);
+            await _handleSilentRecognizerStop();
+            break;
+          }
           if (txt.isNotEmpty) {
+            final previous = _numberClarification;
+            _numberClarification = null;
+            if (previous != null && RegExp(r'^[0-9०-९]{1,6}$').hasMatch(txt)) {
+              txt = previous.replaceFirst(RegExp(r'[0-9०-९]+'), txt);
+            }
             if (state.isSpeaking) {
               if (!state.allowInterruptions ||
                   looksLikeSelfEcho(txt, _activeSpokenReply)) {
@@ -2648,6 +2708,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
                 _utteranceBuffer.write(' ');
               }
               _utteranceBuffer.write(txt.trim());
+              if (_originalSegments.isNotEmpty) _originalSegments.write(' ');
+              _originalSegments.write(event.text.trim());
               final buffered = _utteranceBuffer.toString().trim();
               _startOrResetUtteranceFlushTimer(buffered);
               state = state.copyWith(
@@ -2739,7 +2801,15 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       }
     });
 
-    final ok = await _liveSpeech.startListening(languageCode: recognizerLang);
+    final ok = await _liveSpeech.startListening(
+      languageCode: recognizerLang, displayLanguage: _langCode,
+      pauseMs: state.pauseSensitivity.serverSilenceMs,
+      terms: <String>{
+        state.activeDraft?.broadLocationLocality ?? '',
+        state.activeDraft?.broadLocationTaluka ?? '',
+        ...state.categories.map((option) => option.category),
+      }.where((term) => term.isNotEmpty && term.length <= 50).take(35).toList(),
+    );
     if (!ref.mounted || epoch != _listenEpoch) {
       await _liveSpeech.cancelListening();
       return false;
@@ -2900,6 +2970,10 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       unawaited(stopSpeaking());
     }
 
+    _replyTimer = realtime ? (Stopwatch()..start()) : null;
+    VoiceMetrics.record('turn', engine: realtime ? _duplex?.provider : (kIsWeb ? 'web' : 'android'),
+        language: _liveLanguage, interruptions: state.allowInterruptions);
+    final warning = emergencyGuidance(clean, _liveLanguage);
     final userMsg = ChatMessage(
       id: realtime
           ? 'MSG-RT-$_liveSession-$_liveTurn'
@@ -2921,7 +2995,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       pendingQueryText: clean,
       voicePhase: VoiceConversationPhase.processing,
       agentMood: 'neutral',
-      clearErrorBanner: true,
+      clearErrorBanner: warning.isEmpty,
+      errorBanner: warning.isEmpty ? null : warning,
     );
     await _dispatchTextToBackend(
       userMsg,
@@ -3126,7 +3201,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       clearConfirmedTicket: parsedDraft != null,
     );
 
-    final toSpeak = (speakText != null && speakText.trim().isNotEmpty)
+    var toSpeak = (speakText != null && speakText.trim().isNotEmpty)
         ? speakText.trim()
         : (botReply ?? '').trim();
     var spokeOrQueued = false;
@@ -3138,6 +3213,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
             ? parsedDraft!.confirmedLanguage
             : parsedDraft?.language,
       );
+      if (isVoiceTurn) {
+        final source = state.messages.where((m) => m.id == userMsgId).firstOrNull;
+        final warning = emergencyGuidance(source?.text ?? '', ttsLang);
+        final facts = parsedDraft == null ? '' : draftReadback(parsedDraft, ttsLang, toSpeak);
+        toSpeak = [warning, facts, toSpeak].where((s) => s.isNotEmpty).join(' ');
+      }
       if (userMsgId.startsWith('MSG-RT-') && _currentTurn) {
         _speakTurn(toSpeak);
         spokeOrQueued = true;
@@ -3197,6 +3278,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       }
 
       if (updatedDraft != null) {
+        if (state.messages.any((m) => m.isVoiceTurn)) {
+          VoiceMetrics.record('draft_edited', language: _liveLanguage);
+        }
         _syncDraftIntoMessages(updatedDraft, botNote: botReply);
       }
       state = state.copyWith(isModifying: false);
@@ -4119,7 +4203,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       });
     }
     try {
-      var played = await _readWithCloudVoice(clean, targetLang, requestToken);
+      final played = await _readWithCloudVoice(clean, targetLang, requestToken);
       if (!played && ref.mounted && requestToken == _speakRequestToken) {
         await _hardware.speakText(clean, languageCode: targetLang);
       }

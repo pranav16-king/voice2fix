@@ -25,12 +25,20 @@ _SAFE_PHRASE_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"महानगर\s+पालिका"), "महानगरपालिका"),
     (re.compile(r"ग्राम\s+पंचायत"), "ग्रामपंचायत"),
     (re.compile(r"पाणी\s+पुरवठा"), "पाणीपुरवठा"),
+    (re.compile(r"विज\s+पुरवठा"), "वीजपुरवठा"),
     (re.compile(r"वीज\s+पुरवठा"), "वीजपुरवठा"),
+    (re.compile(r"पा[इई]प\s+ला[इई]न"), "पाइपलाइन"),
     (re.compile(r"रस्त्या\s+वर"), "रस्त्यावर"),
     (re.compile(r"सिड़को"), "सिडको"),
     (re.compile(r"तरोड़ा"), "तरोडा"),
+    (re.compile(r"वज[िी]रा\s+बाद"), "वजिराबाद"),
+    (re.compile(r"इत\s+वारा"), "इतवारा"),
+    (re.compile(r"नान्देड"), "नांदेड"),
+    (re.compile(r"कचरा\s+गाड़ी"), "कचरा गाडी"),
     (re.compile(r"\bwazirabad\b", re.IGNORECASE), "Vazirabad"),
-    (re.compile(r"\bshivajinagar\b", re.IGNORECASE), "Shivaji Nagar"),
+    (re.compile(r"\bshivajinagar\b|\bsivaji\s+nagar\b|\bshivaji\s+nuggar\b", re.IGNORECASE), "Shivaji Nagar"),
+    (re.compile(r"\btarada\s*naka\b|\btarodanaka\b", re.IGNORECASE), "Taroda Naka"),
+    (re.compile(r"\bcidko\b", re.IGNORECASE), "CIDCO"),
     (re.compile(r"\bpublic\s+works\s+dept\.?\b", re.IGNORECASE), "Public Works Department"),
     (re.compile(r"\bstreet\s*lights\b", re.IGNORECASE), "streetlights"),
 )
@@ -40,6 +48,9 @@ _UNCLEAR_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PUNCT_ONLY_RE = re.compile(r"^[\s.,;:!?।…\-–—_~`'\"()\[\]{}]+$")
+_BARE_URL_RE = re.compile(r"^(?:https?://|www\.)\S+$", re.IGNORECASE)
+
 # Known ASR hallucinations emitted on quiet noise / silence (e.g. YouTube outro artifacts).
 _HALLUCINATION_RE = re.compile(
     r"^(?:\s*(?:"
@@ -48,6 +59,8 @@ _HALLUCINATION_RE = re.compile(
     r"|subtitles\s+by\s+[\w\s.\-]+"
     r"|amara\.org"
     r"|transcribed\s+by\s+[\w\s.\-]+"
+    r"|mbc\s*뉴스"
+    r"|you[.!?\s]*"
     r"|देखने\s+के\s+लिए\s+धन्यवाद[.।!\s]*"
     r"|बघितल्याबद्दल\s+धन्यवाद[.।!\s]*"
     r")\s*)$",
@@ -98,6 +111,7 @@ def assess_transcript_quality(
     verbatim: str,
     *,
     confidence: float | None = None,
+    no_speech_prob: float | None = None,
 ) -> dict[str, Any]:
     """Check whether transcript needs clarification or is a silence hallucination."""
     text = str(verbatim or "").strip()
@@ -109,7 +123,15 @@ def assess_transcript_quality(
             "hallucination_filtered": False,
         }
 
-    if _HALLUCINATION_RE.match(text):
+    if no_speech_prob is not None and no_speech_prob >= 0.72:
+        return {
+            "needs_clarification": False,
+            "reason": "hallucination_silence",
+            "confidence": confidence,
+            "hallucination_filtered": True,
+        }
+
+    if _PUNCT_ONLY_RE.match(text) or _BARE_URL_RE.match(text) or _HALLUCINATION_RE.match(text):
         return {
             "needs_clarification": False,
             "reason": "hallucination_silence",

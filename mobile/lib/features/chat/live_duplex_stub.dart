@@ -117,6 +117,8 @@ class LiveDuplex {
 
   final bool playbackOnly;
   bool receivedAudio = false;
+  String? openFailure;
+  String provider = 'web';
   String? lastVerbatimTranscript;
   bool lastNeedsClarification = false;
   final Future<dynamic> Function(Uri, Map<String, String>)? connect;

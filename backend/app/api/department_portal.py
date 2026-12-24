@@ -281,7 +281,9 @@ def get_department_dashboard(
     prev_cutoff = cutoff - timedelta(days=days)
 
     tickets = _load_dept_tickets(db, dept_id, cutoff)
-    all_dept_tickets = _load_dept_tickets(db, dept_id, None)
+    all_time_tickets_count = int(
+        db.query(func.count(Ticket.ticket_id)).filter(Ticket.department_id == dept_id).scalar() or 0
+    )
     prev_tickets = (
         db.query(Ticket)
         .filter(Ticket.department_id == dept_id, Ticket.created_at >= prev_cutoff, Ticket.created_at < cutoff)
@@ -420,20 +422,39 @@ def get_department_dashboard(
     tool_calls_count = 0
     approvals_pending_count = 0
     if ticket_ids:
+        pol_rank = func.row_number().over(
+            partition_by=PolicyDecision.ticket_id,
+            order_by=(PolicyDecision.created_at.desc(), PolicyDecision.decision_id.desc()),
+        )
+        pol_sub = (
+            db.query(PolicyDecision.decision_id.label("record_id"), pol_rank.label("rn"))
+            .filter(PolicyDecision.ticket_id.in_(ticket_ids))
+            .subquery()
+        )
         pol_rows = (
             db.query(PolicyDecision)
-            .filter(PolicyDecision.ticket_id.in_(ticket_ids))
-            .order_by(PolicyDecision.created_at.desc())
+            .join(pol_sub, PolicyDecision.decision_id == pol_sub.c.record_id)
+            .filter(pol_sub.c.rn == 1)
             .all()
         )
-        latest_policies = _latest_by_ticket(pol_rows)
+        latest_policies = {row.ticket_id: row for row in pol_rows}
+
+        rsk_rank = func.row_number().over(
+            partition_by=RiskAssessment.ticket_id,
+            order_by=(RiskAssessment.created_at.desc(), RiskAssessment.assessment_id.desc()),
+        )
+        rsk_sub = (
+            db.query(RiskAssessment.assessment_id.label("record_id"), rsk_rank.label("rn"))
+            .filter(RiskAssessment.ticket_id.in_(ticket_ids))
+            .subquery()
+        )
         risk_rows = (
             db.query(RiskAssessment)
-            .filter(RiskAssessment.ticket_id.in_(ticket_ids))
-            .order_by(RiskAssessment.created_at.desc())
+            .join(rsk_sub, RiskAssessment.assessment_id == rsk_sub.c.record_id)
+            .filter(rsk_sub.c.rn == 1)
             .all()
         )
-        latest_risks = _latest_by_ticket(risk_rows)
+        latest_risks = {row.ticket_id: row for row in risk_rows}
         alerts_open_count = (
             db.query(func.count(Alert.alert_id))
             .filter(Alert.ticket_id.in_(ticket_ids), Alert.state == "OPEN")
@@ -486,7 +507,7 @@ def get_department_dashboard(
     return {
         "department_id": dept_id,
         "days": days,
-        "all_time_tickets": len(all_dept_tickets),
+        "all_time_tickets": all_time_tickets_count,
         "kpis": {
             "total": total_count,
             "prev_total": prev_total,

@@ -176,8 +176,9 @@ class RealtimeSessionTests(unittest.IsolatedAsyncioTestCase):
         from app.voice import provider
 
         wav_bytes = provider.pcm16_to_wav(b"\x00\x01" * 1600, 16000)
-        with patch("app.voice.provider._transcribe_with_gemini", new=AsyncMock(side_effect=provider.VoiceError("unavailable"))), \
-                patch("app.voice.provider._transcribe_with_groq_whisper", new=AsyncMock(return_value=("पाणी नाही", "mr-IN"))) as groq_mock:
+        with patch("app.voice.provider.is_silent_audio_bytes", return_value=False), \
+                patch("app.voice.provider._transcribe_with_gemini", new=AsyncMock(side_effect=provider.VoiceError("unavailable"))), \
+                patch("app.voice.provider._transcribe_with_groq_whisper_meta", new=AsyncMock(return_value=("पाणी नाही", "mr-IN", "whisper-large-v3", 0.9, 0.01))) as groq_mock:
             text, lang, used = await provider.transcribe_audio_bytes(
                 "fake-gem",
                 wav_bytes,

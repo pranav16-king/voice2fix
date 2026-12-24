@@ -60,7 +60,12 @@ class _PeerEntry:
     task: PipelineTask
     user_id: str
     usage: Usage
+    seen_candidates: set[tuple[str, str | None, int | None]] = None  # type: ignore[assignment]
     runner_task: asyncio.Task[Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.seen_candidates is None:
+            self.seen_candidates = set()
 
 
 _peers_lock = asyncio.Lock()
@@ -152,18 +157,33 @@ async def webrtc_offer(
             raise RuntimeError("Missing WebRTC SDP answer")
         pc_id = str(answer["pc_id"])
 
-        task, runner = build_webrtc_pipeline(
-            connection,
-            api_key=api_key,
-            user_id=current_user.user_id,
-            session_id=session_id,
-            speech_lang=speech_lang,
-            silence_ms=silence_ms,
-            allow_interruptions=body.allow_interruptions,
-            keyterms=keyterms,
-            user_name=str(getattr(current_user, "full_name", "") or ""),
-            model=settings.gemini_live_model,
-        )
+        candidate_models = [settings.gemini_live_model]
+        if settings.gemini_live_fallback_model and settings.gemini_live_fallback_model != settings.gemini_live_model:
+            candidate_models.append(settings.gemini_live_fallback_model)
+        last_build_exc: Exception | None = None
+        selected_model = settings.gemini_live_model
+        task = runner = None
+        for cand_model in candidate_models:
+            try:
+                task, runner = build_webrtc_pipeline(
+                    connection,
+                    api_key=api_key,
+                    user_id=current_user.user_id,
+                    session_id=session_id,
+                    speech_lang=speech_lang,
+                    silence_ms=silence_ms,
+                    allow_interruptions=body.allow_interruptions,
+                    keyterms=keyterms,
+                    user_name=str(getattr(current_user, "full_name", "") or ""),
+                    model=cand_model,
+                )
+                selected_model = cand_model
+                break
+            except Exception as build_exc:
+                last_build_exc = build_exc
+                log.warning("webrtc_pipeline_init_retry model=%s type=%s", cand_model, type(build_exc).__name__)
+        if task is None or runner is None:
+            raise last_build_exc or RuntimeError("Failed to initialize WebRTC pipeline")
     except Exception as exc:
         log.warning("webrtc_offer_failed type=%s", type(exc).__name__)
         try:
@@ -214,7 +234,7 @@ async def webrtc_offer(
         "ice_servers": ice_servers,
         "framework": CONFIG.framework,
         "provider": CONFIG.provider,
-        "model": settings.gemini_live_model,
+        "model": selected_model,
         "vad": "silero",
     }
 
@@ -231,8 +251,13 @@ async def webrtc_patch(
         raise HTTPException(status_code=404, detail="Peer connection not found.")
     if entry.user_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="forbidden")
+    accepted = 0
     try:
         for item in body.candidates:
+            sig = (item.candidate.strip(), item.sdp_mid, item.sdp_mline_index)
+            if sig in entry.seen_candidates:
+                continue
+            entry.seen_candidates.add(sig)
             if item.candidate:
                 candidate = candidate_from_sdp(item.candidate)
                 candidate.sdpMid = item.sdp_mid
@@ -240,7 +265,24 @@ async def webrtc_patch(
             else:
                 candidate = None
             await entry.connection.add_ice_candidate(candidate)
+            accepted += 1
     except Exception as exc:
         log.warning("webrtc_ice_patch_error type=%s", type(exc).__name__)
         raise HTTPException(status_code=400, detail="invalid_ice_candidate") from None
-    return {"pc_id": body.pc_id, "accepted": len(body.candidates)}
+    return {"pc_id": body.pc_id, "accepted": accepted}
+
+
+@router.delete("/api/voice/webrtc/offer/{pc_id}")
+async def webrtc_hangup(
+    pc_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Explicit owner-only hangup to release SmallWebRTC peer resources immediately."""
+    async with _peers_lock:
+        entry = _active_peers.get(pc_id)
+    if entry is None:
+        return {"pc_id": pc_id, "closed": False}
+    if entry.user_id != current_user.user_id:
+        raise HTTPException(status_code=403, detail="forbidden")
+    await _cleanup_peer(pc_id, entry)
+    return {"pc_id": pc_id, "closed": True}

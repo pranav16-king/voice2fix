@@ -25,7 +25,7 @@ from app.agents.action import (
 )
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import get_db, sqlite_write_guard
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.core.rbac import (
@@ -83,17 +83,29 @@ class ReviewActionBody(BaseModel):
     level: str | None = None
 
 
-def _serialize_workorder_item(db: Session, wo: WorkOrder, caller_role: str) -> dict[str, Any]:
-    t = db.get(Ticket, wo.ticket_id)
+def _serialize_workorder_item(
+    db: Session,
+    wo: WorkOrder,
+    caller_role: str,
+    *,
+    preloaded_ticket: Ticket | None = None,
+    preloaded_dispute_tl: TicketTimeline | None = None,
+    preloaded_attachments: list[Attachment] | None = None,
+    use_preloaded: bool = False,
+) -> dict[str, Any]:
+    t = preloaded_ticket if use_preloaded else db.get(Ticket, wo.ticket_id)
     is_restricted = bool(t and (t.restricted or t.sensitive or t.identity_hiding))
     hide_details = is_restricted and caller_role not in SENSITIVE_ROLES and caller_role != "department"
 
-    dispute_tl = (
-        db.query(TicketTimeline)
-        .filter(TicketTimeline.ticket_id == wo.ticket_id, TicketTimeline.event_type == "CITIZEN_DISPUTED")
-        .order_by(TicketTimeline.created_at.desc())
-        .first()
-    )
+    if use_preloaded:
+        dispute_tl = preloaded_dispute_tl
+    else:
+        dispute_tl = (
+            db.query(TicketTimeline)
+            .filter(TicketTimeline.ticket_id == wo.ticket_id, TicketTimeline.event_type == "CITIZEN_DISPUTED")
+            .order_by(TicketTimeline.created_at.desc())
+            .first()
+        )
     is_disputed = bool(
         (t and (t.was_disputed or t.status in {"DISPUTED", "REOPENED"}))
         or wo.status.upper() in {"DISPUTED", "REOPENED"}
@@ -130,13 +142,16 @@ def _serialize_workorder_item(db: Session, wo: WorkOrder, caller_role: str) -> d
 
     attachments_out: list[dict[str, Any]] = []
     if not hide_details and t is not None:
-        att_rows = (
-            db.query(Attachment)
-            .filter(Attachment.ticket_id == t.ticket_id)
-            .order_by(Attachment.created_at.asc())
-            .limit(8)
-            .all()
-        )
+        if use_preloaded:
+            att_rows = (preloaded_attachments or [])[:8]
+        else:
+            att_rows = (
+                db.query(Attachment)
+                .filter(Attachment.ticket_id == t.ticket_id)
+                .order_by(Attachment.created_at.asc())
+                .limit(8)
+                .all()
+            )
         for att in att_rows:
             attachments_out.append({
                 "att_id": att.att_id,
@@ -696,7 +711,46 @@ def list_workorders(
         q = q.filter(WorkOrder.status == status_filter.upper())
 
     rows = q.order_by(WorkOrder.created_at.desc()).all()
-    items = [_serialize_workorder_item(db, wo, user.role) for wo in rows]
+    if not rows:
+        return {"workorders": [], "total": 0}
+    t_ids = list({wo.ticket_id for wo in rows if wo.ticket_id})
+    tickets_map = (
+        {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(t_ids)).all()}
+        if t_ids
+        else {}
+    )
+    disputes_map: dict[str, TicketTimeline] = {}
+    atts_map: dict[str, list[Attachment]] = {}
+    if t_ids:
+        for ev in (
+            db.query(TicketTimeline)
+            .filter(TicketTimeline.ticket_id.in_(t_ids), TicketTimeline.event_type == "CITIZEN_DISPUTED")
+            .order_by(TicketTimeline.created_at.desc())
+            .all()
+        ):
+            if ev.ticket_id and ev.ticket_id not in disputes_map:
+                disputes_map[ev.ticket_id] = ev
+        for att in (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id.in_(t_ids))
+            .order_by(Attachment.created_at.asc())
+            .all()
+        ):
+            if att.ticket_id:
+                atts_map.setdefault(att.ticket_id, []).append(att)
+
+    items = [
+        _serialize_workorder_item(
+            db,
+            wo,
+            user.role,
+            preloaded_ticket=tickets_map.get(wo.ticket_id),
+            preloaded_dispute_tl=disputes_map.get(wo.ticket_id),
+            preloaded_attachments=atts_map.get(wo.ticket_id, []),
+            use_preloaded=True,
+        )
+        for wo in rows
+    ]
     return {"workorders": items, "total": len(items)}
 
 
@@ -747,62 +801,70 @@ def _apply_workorder_status(
     }.get(st_norm, target_status.strip().upper())
 
     actor_type = "DEPARTMENT" if user.role == "department" else "HUMAN"
-    res = execute_tool(
-        db,
-        tool="workorder.update_status",
-        params={
-            "work_order_id": wo.work_order_id,
-            "ticket_id": wo.ticket_id,
-            "status": mapped,
-            "reason": reason,
-            "after_photo_url": after_photo_url,
-            "resolution_note": resolution_note,
-            "ai_verification": ai_verification,
-        },
-        actor_type=actor_type,
-        actor_id=user.user_id,
-        actor_role=user.role,
-        ticket_id=wo.ticket_id,
-        reasoning=reason or resolution_note or f"WorkOrder {wo.work_order_id} marked {mapped}",
-    )
+    wo_id = wo.work_order_id
+    with sqlite_write_guard(db, begin_immediate=True):
+        wo = db.get(WorkOrder, wo_id) or wo
+        try:
+            res = execute_tool(
+                db,
+                tool="workorder.update_status",
+                params={
+                    "work_order_id": wo.work_order_id,
+                    "ticket_id": wo.ticket_id,
+                    "status": mapped,
+                    "reason": reason,
+                    "after_photo_url": after_photo_url,
+                    "resolution_note": resolution_note,
+                    "ai_verification": ai_verification,
+                },
+                actor_type=actor_type,
+                actor_id=user.user_id,
+                actor_role=user.role,
+                ticket_id=wo.ticket_id,
+                reasoning=reason or resolution_note or f"WorkOrder {wo.work_order_id} marked {mapped}",
+            )
+        except ToolGatewayError as exc:
+            db.rollback()
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    if mapped == "RESOLVED":
-        ticket = db.get(Ticket, wo.ticket_id)
-        execute_tool(
-            db,
-            tool="webhook.dispatch",
-            params={
-                "ticket_id": wo.ticket_id,
-                "work_order_id": wo.work_order_id,
-                "event_type": "ticket.resolved",
-                "department_id": wo.department_id,
-            },
-            actor_type=actor_type,
-            actor_id=user.user_id,
-            actor_role=user.role,
-            ticket_id=wo.ticket_id,
-            reasoning="Dispatched ticket.resolved webhook after department resolution.",
-        )
-        if ticket and ticket.incident_id:
-            inc = db.get(Incident, ticket.incident_id)
-            if inc is not None:
-                execute_tool(
-                    db,
-                    tool="notify.bulk",
-                    params={
-                        "incident_id": inc.incident_id,
-                        "event_type": "RESOLVED_PENDING_CITIZEN",
-                        "message": f"Department resolved {wo.work_order_id}. Please Confirm or Dispute in the app.",
-                    },
-                    actor_type=actor_type,
-                    actor_id=user.user_id,
-                    actor_role=user.role,
-                    ticket_id=wo.ticket_id,
-                    reasoning="Notified citizen(s) to confirm or dispute resolution.",
-                )
+        if mapped == "RESOLVED" and not res.get("already_resolved"):
+            ticket = db.get(Ticket, wo.ticket_id)
+            execute_tool(
+                db,
+                tool="webhook.dispatch",
+                params={
+                    "ticket_id": wo.ticket_id,
+                    "work_order_id": wo.work_order_id,
+                    "event_type": "ticket.resolved",
+                    "department_id": wo.department_id,
+                    "webhook_idempotency_key": f"wh-ticket-resolved-{wo.work_order_id}-{wo.ticket_id}",
+                },
+                actor_type=actor_type,
+                actor_id=user.user_id,
+                actor_role=user.role,
+                ticket_id=wo.ticket_id,
+                reasoning="Dispatched ticket.resolved webhook after department resolution.",
+            )
+            if ticket and ticket.incident_id:
+                inc = db.get(Incident, ticket.incident_id)
+                if inc is not None:
+                    execute_tool(
+                        db,
+                        tool="notify.bulk",
+                        params={
+                            "incident_id": inc.incident_id,
+                            "event_type": "RESOLVED_PENDING_CITIZEN",
+                            "message": f"Department resolved {wo.work_order_id}. Please Confirm or Dispute in the app.",
+                        },
+                        actor_type=actor_type,
+                        actor_id=user.user_id,
+                        actor_role=user.role,
+                        ticket_id=wo.ticket_id,
+                        reasoning="Notified citizen(s) to confirm or dispute resolution.",
+                    )
 
-    db.commit()
-    db.refresh(wo)
+        db.commit()
+        db.refresh(wo)
     return _serialize_workorder_item(db, wo, user.role)
 
 

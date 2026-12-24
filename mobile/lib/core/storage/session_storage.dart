@@ -176,7 +176,7 @@ class UserProfile {
       );
 }
 
-/// JWT token & user profile persistence with FlutterSecureStorage +
+/// Mobile tokens are stored only in FlutterSecureStorage.
 /// SharedPreferences fallback for Web, Desktop, and test environments.
 class SessionStorage {
   SessionStorage({
@@ -214,40 +214,39 @@ class SessionStorage {
   String? get cachedToken => _cachedToken;
 
   Future<String?> readToken() async {
-    if (_cachedToken != null && _cachedToken!.isNotEmpty) {
-      return _cachedToken;
-    }
-    if (!_preferSharedPrefs) {
-      try {
-        final secureValue = await _secureStorage.read(key: _tokenKey);
-        if (secureValue != null && secureValue.isNotEmpty) {
-          _cachedToken = secureValue;
-          return secureValue;
-        }
-      } catch (_) {
-        // Fall through to SharedPreferences fallback.
-      }
-    }
+    if (_cachedToken?.isNotEmpty == true) return _cachedToken;
     final prefs = await _getPrefs();
-    final fallback = prefs?.getString(_tokenKey);
-    if (fallback != null && fallback.isNotEmpty) {
-      _cachedToken = fallback;
-      return fallback;
+    if (_preferSharedPrefs) return _cachedToken = prefs?.getString(_tokenKey);
+    // Remove the old plaintext mirror even if the keystore is unavailable.
+    final old = prefs?.getString(_tokenKey);
+    await prefs?.remove(_tokenKey);
+    try {
+      final secure = await _secureStorage.read(key: _tokenKey);
+      if (secure?.isNotEmpty == true) return _cachedToken = secure;
+      if (old?.isNotEmpty == true) {
+        await _secureStorage.write(key: _tokenKey, value: old);
+        return _cachedToken = old;
+      }
+    } catch (_) {
+      // An inaccessible keystore requires a fresh sign-in.
     }
     return null;
   }
 
   Future<void> writeToken(String token) async {
     _cachedToken = token;
-    if (!_preferSharedPrefs) {
-      try {
-        await _secureStorage.write(key: _tokenKey, value: token);
-      } catch (_) {
-        // Fall through to SharedPreferences fallback.
-      }
-    }
     final prefs = await _getPrefs();
-    await prefs?.setString(_tokenKey, token);
+    if (_preferSharedPrefs) {
+      await prefs?.setString(_tokenKey, token);
+      return;
+    }
+    await prefs?.remove(_tokenKey);
+    try {
+      await _secureStorage.write(key: _tokenKey, value: token);
+    } catch (_) {
+      // Memory-only for this run. Never retain an older account's token.
+      try { await _secureStorage.delete(key: _tokenKey); } catch (_) {}
+    }
   }
 
   Future<void> deleteToken() async {

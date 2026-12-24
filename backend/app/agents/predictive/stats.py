@@ -365,7 +365,10 @@ def get_historical_profiles(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Build or return cached statistical profiles across all cohorts."""
-    cache_key = f"{as_of.isoformat() if as_of else 'LIVE'}|{int(include_live)}"
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    db_key = f"{id(engine)}|{getattr(engine, 'url', '')}"
+    cache_key = f"{db_key}|{as_of.isoformat() if as_of else 'LIVE'}|{int(include_live)}"
     now_mono = time.monotonic()
     if not force_refresh and as_of is None:
         with _CACHE_LOCK:
@@ -424,6 +427,9 @@ def get_historical_profiles(
 
     if as_of is None:
         with _CACHE_LOCK:
+            if len(_PROFILE_CACHE) >= 8 and cache_key not in _PROFILE_CACHE:
+                oldest_key = min(_PROFILE_CACHE, key=lambda k: _PROFILE_CACHE[k][0])
+                _PROFILE_CACHE.pop(oldest_key, None)
             _PROFILE_CACHE[cache_key] = (now_mono, profile_bundle)
     return profile_bundle
 

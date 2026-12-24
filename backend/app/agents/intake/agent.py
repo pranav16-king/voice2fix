@@ -30,7 +30,7 @@ from app.core.nlp import (
     strip_prompt_injections,
 )
 from app.core.audit import compute_input_hash, log_ai_audit, log_human_audit
-from app.core.database import mirror_to_mongo
+from app.core.database import mirror_to_mongo, mirror_to_mongo_async
 from app.core.llm import get_llm_client
 from app.core.redact import redact_text
 from app.core.tracing import create_trace_id, observe_agent, record_local_span, trace_span
@@ -296,11 +296,21 @@ def classify_intent_via_ai(
     recent_turns = _recent_session_context(db, user=user, session_id=session_id, limit=4)
 
     def _offline_intent_fallback() -> dict[str, Any]:
+        low = cleaned_text.lower().strip()
+        is_status_or_help_q = bool(
+            re.search(
+                r"\b(status|track|tracking|ticket|tickets|my\s+complaints?|my\s+grievances?|grievance\s+history|how\s+do\s+i|how\s+to|where\s+is)\b"
+                r"|स्थिती|स्थिति|स्टेटस|ट्रैक|ट्रॅक|माझ्या\s+तक्रारी|मेरी\s+शिकायत",
+                low,
+            )
+        )
         desc_en = normalize_to_english(cleaned_text, source_lang=lang, db=db)
         m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text)
         loc_str, _, _, _ = extract_location(db, cleaned_text)
         if existing_draft is not None and not cleaned_text.strip().endswith("?"):
             intent_val = "grievance"
+        elif is_status_or_help_q and not loc_str:
+            intent_val = "query"
         elif m_row is not None or bool(loc_str):
             intent_val = "grievance"
         else:
@@ -1966,20 +1976,23 @@ def confirm_draft_and_run_pipeline(
 ) -> dict[str, Any]:
     """Explicit Citizen Confirm Gate -> Create Ticket GRV-... -> Execute Cooperative 6-Agent Pipeline."""
     from app.api.grievances import _serialize_ticket_for_caller
+    from app.core.database import sqlite_write_guard
 
     if draft.user_id != user.user_id and user.role != "admin":
         raise PermissionError("Draft belongs to a different user.")
-    with _get_draft_confirm_lock(draft.draft_id):
-        db.expire(draft)
-        db.refresh(draft)
-        return _confirm_draft_locked(
-            db,
-            user=user,
-            draft=draft,
-            submit_anyway=submit_anyway,
-            skip_external_email=skip_external_email,
-            serialize_ticket=_serialize_ticket_for_caller,
-        )
+    draft_id = draft.draft_id
+    with _get_draft_confirm_lock(draft_id):
+        with sqlite_write_guard(db, begin_immediate=True):
+            draft = db.get(Draft, draft_id) or draft
+            db.refresh(draft)
+            return _confirm_draft_locked(
+                db,
+                user=user,
+                draft=draft,
+                submit_anyway=submit_anyway,
+                skip_external_email=skip_external_email,
+                serialize_ticket=_serialize_ticket_for_caller,
+            )
 
 
 def _confirm_draft_locked(
@@ -2211,10 +2224,10 @@ def _confirm_draft_locked(
 
         serialized_ticket = _serialize_ticket_for_caller(ticket, user.role, user.user_id, db=db)
         serialized_draft = serialize_draft(db, draft)
-        mirror_to_mongo("drafts", draft.draft_id, serialized_draft)
-        mirror_to_mongo("tickets", ticket.ticket_id, serialized_ticket)
+        mirror_to_mongo_async("drafts", draft.draft_id, serialized_draft)
+        mirror_to_mongo_async("tickets", ticket.ticket_id, serialized_ticket)
         if inc is not None:
-            mirror_to_mongo(
+            mirror_to_mongo_async(
                 "incidents",
                 inc.incident_id,
                 {
@@ -2258,8 +2271,8 @@ def _confirm_draft_locked(
         "sla_days": ticket.sla_days,
         "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
         "trace_id": trace_id,
-        "draft": serialize_draft(db, draft),
-        "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id, db=db),
+        "draft": serialized_draft,
+        "ticket": serialized_ticket,
         "rag_evidence": rag_evidence,
         "duplicate": dup_result,
         "policy": pol_result,

@@ -6,39 +6,16 @@ import 'package:swag_citizen_mobile/features/chat/live_duplex.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('silence is bounded, retains onset and lets VAD finalize a pause', () {
-    final gate = AudioGate();
-    final frame = Uint8List(1280);
-    for (var i = 0; i < 200; i++) {
-      expect(gate.push(frame, 0), isEmpty);
+  test('quiet phonemes, speech and pauses are preserved byte for byte', () {
+    for (var i = 1; i <= 200; i++) {
+      final frame = Uint8List(i.isOdd ? 640 : 1280);
+      if (i == 40) frame[0] = 1;
+      if (i == 41) frame[1] = 127;
+      final packet = encodePcmFrame(frame, i);
+      expect(ByteData.view(packet.buffer).getUint32(0), i);
+      expect(packet.sublist(4), frame);
     }
-    expect(gate.push(frame, 500), hasLength(11));
-    expect(gate.push(frame, 0), hasLength(1));
-    for (var i = 0; i < 40; i++) {
-      gate.push(frame, 0).toList();
-    }
-    expect(gate.push(frame, 0), isEmpty);
-
-    // Soft Android VOICE_COMMUNICATION speech (rms=50) must still open the gate.
-    final softGate = AudioGate();
-    for (var i = 0; i < 20; i++) {
-      expect(softGate.push(frame, 10), isEmpty);
-    }
-    expect(softGate.push(frame, 50), hasLength(11));
-
-    // 20 ms gate: 18-frame (360 ms) pre-roll, rejects low-ZCR hum & hiss,
-    // ignores 1-frame marginal click, opens on 2 consecutive marginal frames.
-    final gate20 = AudioGate(frameMs: 20);
-    final frame20 = Uint8List(640);
-    for (var i = 0; i < 25; i++) {
-      expect(gate20.push(frame20, 12, hpRms: 12, zcr: 0.12), isEmpty);
-    }
-    // Low-frequency hum (zcr=0.005) and broadband hiss (zcr=0.72) stay closed.
-    expect(gate20.push(frame20, 50, hpRms: 48, zcr: 0.005), isEmpty);
-    expect(gate20.push(frame20, 50, hpRms: 48, zcr: 0.72), isEmpty);
-    // Single marginal click frame stays closed; 2nd consecutive voiced frame opens with pre-roll.
-    expect(gate20.push(frame20, 36, hpRms: 36, zcr: 0.14), isEmpty);
-    expect(gate20.push(frame20, 36, hpRms: 36, zcr: 0.14), hasLength(19));
+    expect(() => encodePcmFrame(Uint8List(1), 1), throwsArgumentError);
   });
 
   test('deduplicates turn IDs and rejects audio after cancellation', () {

@@ -19,6 +19,15 @@ class ApiConfig {
   /// - Web / Desktop / iOS simulator: http://127.0.0.1:8000
   /// - Android emulator: http://10.0.2.2:8000
   static String defaultBaseUrl() {
+    if (!kDebugMode && !kIsWeb) {
+      const hosted = 'https://voice2fix-backend-production.up.railway.app';
+      final url = Uri.tryParse(envBaseUrl.trim());
+      if (url != null && url.scheme == 'https' && url.host.isNotEmpty &&
+          url.userInfo.isEmpty && !url.hasQuery && !url.hasFragment) {
+        return _normalizeUrl(url.toString());
+      }
+      return hosted;
+    }
     if (envBaseUrl.trim().isNotEmpty) {
       return _normalizeUrl(envBaseUrl);
     }
@@ -73,6 +82,7 @@ class ApiConfig {
 class ApiBaseUrlNotifier extends Notifier<String> {
   @override
   String build() {
+    if (!kDebugMode) return ApiConfig.defaultBaseUrl();
     final prefs = ref.watch(sharedPreferencesProvider);
     final saved = prefs?.getString(ApiConfig.baseUrlOverridePrefKey);
     if (saved != null && saved.trim().isNotEmpty) {
@@ -96,6 +106,7 @@ class ApiBaseUrlNotifier extends Notifier<String> {
   }
 
   Future<void> setOverride(String? url) async {
+    if (!kDebugMode) return;
     final trimmed = url?.trim() ?? '';
     try {
       final prefs =

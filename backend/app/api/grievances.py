@@ -75,6 +75,8 @@ def _serialize_ticket_for_caller(
     caller_role: str,
     caller_user_id: str,
     db: Session | None = None,
+    *,
+    preloaded_attachments: list[Attachment] | None = None,
 ) -> dict[str, Any]:
     is_owner = ticket.user_id == caller_user_id
     is_restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
@@ -118,7 +120,9 @@ def _serialize_ticket_for_caller(
 
     desc_val = ticket.description if is_owner else ticket.description_scrubbed
     serialized_atts: list[dict[str, Any]] = []
-    if db is not None:
+    if preloaded_attachments is not None:
+        serialized_atts = [_serialize_attachment_summary(a) for a in preloaded_attachments]
+    elif db is not None:
         atts = (
             db.query(Attachment)
             .filter(Attachment.ticket_id == ticket.ticket_id)
@@ -198,6 +202,18 @@ def citizen_dashboard(
         .limit(30)
         .all()
     )
+    t_ids = [t.ticket_id for t in tickets]
+    atts_by_tid: dict[str, list[Attachment]] = {}
+    if t_ids:
+        for att in (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id.in_(t_ids))
+            .order_by(Attachment.created_at.asc())
+            .all()
+        ):
+            if att.ticket_id:
+                atts_by_tid.setdefault(att.ticket_id, []).append(att)
+
     return {
         "citizen_pseudonym": user.pseudonym,
         "counts": {
@@ -206,7 +222,12 @@ def citizen_dashboard(
             "pending_confirmation": sum(1 for t in tickets if t.status == "RESOLVED_PENDING_CITIZEN"),
             "active_drafts": sum(1 for d in drafts if d.status != "CANCELLED"),
         },
-        "tickets": [_serialize_ticket_for_caller(t, user.role, user.user_id, db=db) for t in tickets],
+        "tickets": [
+            _serialize_ticket_for_caller(
+                t, user.role, user.user_id, preloaded_attachments=atts_by_tid.get(t.ticket_id, [])
+            )
+            for t in tickets
+        ],
         "drafts": [
             {
                 "draft_id": d.draft_id,
@@ -257,8 +278,24 @@ def list_grievances(
         q = q.filter(Ticket.category == category)
 
     rows = q.order_by(Ticket.priority_score.desc(), Ticket.created_at.desc()).limit(200).all()
+    t_ids = [t.ticket_id for t in rows]
+    atts_by_tid: dict[str, list[Attachment]] = {}
+    if t_ids:
+        for att in (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id.in_(t_ids))
+            .order_by(Attachment.created_at.asc())
+            .all()
+        ):
+            if att.ticket_id:
+                atts_by_tid.setdefault(att.ticket_id, []).append(att)
     return {
-        "grievances": [_serialize_ticket_for_caller(t, user.role, user.user_id, db=db) for t in rows],
+        "grievances": [
+            _serialize_ticket_for_caller(
+                t, user.role, user.user_id, preloaded_attachments=atts_by_tid.get(t.ticket_id, [])
+            )
+            for t in rows
+        ],
         "total": len(rows),
     }
 

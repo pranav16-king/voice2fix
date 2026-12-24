@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_ai_audit
@@ -196,6 +197,7 @@ def assess_ticket_risk(
     *,
     baselines: dict[str, Any] | None = None,
     profiles: dict[str, Any] | None = None,
+    dept_open_counts: dict[str, int] | None = None,
     now: datetime | None = None,
     persist: bool = True,
     create_alerts: bool = True,
@@ -260,11 +262,15 @@ def assess_ticket_risk(
         if stagnant_h >= 24.0:
             contextual_signals.append({"signal": "stagnation_24h", "calibrated": False, "detail": f"No timeline update for {int(stagnant_h)}h"})
 
-    dept_open = (
-        db.query(Ticket)
-        .filter(Ticket.department_id == ticket.department_id, Ticket.status.notin_(tuple(_OPEN_EXCLUDE_STATUSES)))
-        .count()
-    )
+    if dept_open_counts is not None:
+        dept_open = int(dept_open_counts.get(ticket.department_id, 0))
+    else:
+        dept_open = (
+            db.query(func.count(Ticket.ticket_id))
+            .filter(Ticket.department_id == ticket.department_id, Ticket.status.notin_(tuple(_OPEN_EXCLUDE_STATUSES)))
+            .scalar()
+            or 0
+        )
     if dept_open >= 6:
         contextual_signals.append({"signal": "department_backlog", "calibrated": False, "detail": f"Department open backlog={dept_open}"})
 
@@ -497,14 +503,31 @@ def detect_recurrence_hotspots(db: Session, *, lookback_days: int = 90) -> list[
         if dt >= cutoff:
             grouped.setdefault((inc.category_id, inc.location_id), []).append(inc)
 
+    all_root_tids = [
+        i.root_ticket_id
+        for inc_list in grouped.values()
+        if len(inc_list) >= 2
+        for i in inc_list
+        if i.root_ticket_id
+    ]
+    reopened_root_ids: set[str] = set()
+    if all_root_tids:
+        reopened_root_ids = {
+            row[0]
+            for row in db.query(Ticket.ticket_id)
+            .filter(
+                Ticket.ticket_id.in_(set(all_root_tids)),
+                (Ticket.was_disputed.is_(True)) | (Ticket.reopen_count > 0),
+            )
+            .all()
+        }
+
     flags: list[dict[str, Any]] = []
     for (cat_id, loc_id), inc_list in grouped.items():
         if len(inc_list) < 2:
             continue
         tids = [i.root_ticket_id for i in inc_list if i.root_ticket_id]
-        has_reopen = any(
-            db.query(Ticket).filter(Ticket.ticket_id.in_(tids), (Ticket.was_disputed.is_(True)) | (Ticket.reopen_count > 0)).count() > 0
-        ) if tids else False
+        has_reopen = any(tid in reopened_root_ids for tid in tids)
         flag = "CHRONIC" if (len(inc_list) >= 3 or has_reopen) else "RECURRING_WATCH"
         if flag == "CHRONIC":
             for i in inc_list:
@@ -531,13 +554,20 @@ def run_predictive_scan(
     *,
     now: datetime | None = None,
     trace_id: str | None = None,
+    create_alerts: bool = True,
 ) -> dict[str, Any]:
     """Scan all open tickets, update risk assessments, trigger pre-breach alerts, and detect chronic hotspots."""
-    baselines = compute_duration_baselines(db)
+    profiles = get_historical_profiles(db)
     open_tickets = (
         db.query(Ticket)
         .filter(Ticket.status.notin_(tuple(_OPEN_EXCLUDE_STATUSES)))
         .order_by(Ticket.sla_deadline.asc())
+        .all()
+    )
+    dept_open_counts = dict(
+        db.query(Ticket.department_id, func.count(Ticket.ticket_id))
+        .filter(Ticket.status.notin_(tuple(_OPEN_EXCLUDE_STATUSES)))
+        .group_by(Ticket.department_id)
         .all()
     )
     risks: list[dict[str, Any]] = []
@@ -546,10 +576,11 @@ def run_predictive_scan(
         res = assess_ticket_risk(
             db,
             ticket,
-            baselines=baselines,
+            profiles=profiles,
+            dept_open_counts=dept_open_counts,
             now=now,
             persist=True,
-            create_alerts=True,
+            create_alerts=create_alerts,
             trace_id=trace_id or ticket.trace_id,
         )
         risks.append(res)

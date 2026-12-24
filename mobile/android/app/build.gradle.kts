@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val signingHome = file(System.getenv("VOICE2FIX_SIGNING_DIR")
+    ?: "${System.getProperty("user.home")}/.android/voice2fix-signing")
+val uploadProperties = Properties().apply {
+    val input = signingHome.resolve("upload.properties")
+    if (input.isFile) input.inputStream().use { load(it) }
 }
 
 android {
@@ -42,11 +51,27 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("upload") {
+            storeFile = signingHome.resolve("voice2fix-upload.p12")
+            storeType = "PKCS12"
+            storePassword = uploadProperties.getProperty("password")
+            keyPassword = storePassword
+            keyAlias = "voice2fix-upload"
+        }
+    }
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("upload")
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        check(signingHome.resolve("voice2fix-upload.p12").isFile &&
+              !uploadProperties.getProperty("password").isNullOrBlank()) {
+            "Missing Voice2Fix upload keystore or upload.properties"
         }
     }
 }

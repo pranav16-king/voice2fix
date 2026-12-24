@@ -106,7 +106,8 @@ def test_empty_schema_startup_and_real_zero_data_calculations(
             risk_res = assess_ticket_risk(db, sample_open, now=now, persist=False, create_alerts=False)
             assert risk_res["sample_size_n"] == 0
             assert risk_res["low_data"] is True
-            assert "0 historical resolved cases yet" in risk_res["basis_text"]
+            assert "INSUFFICIENT_EVIDENCE" in risk_res["basis_text"]
+            assert "n=0 compatible resolved" in risk_res["basis_text"]
         finally:
             db.close()
 

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import desc
+from sqlalchemy import desc, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app.core.database import mirror_to_mongo
+from app.core.database import is_sqlite_lock_error, mirror_to_mongo_async
 from app.core.redact import redact_text
 from app.db.models import AuditLog
 
@@ -73,70 +76,87 @@ def record_audit(
     *,
     commit: bool = False,
 ) -> AuditLog:
-    """Validate and append an immutable audit log entry with cryptographic hash chaining."""
+    """Validate and append an immutable audit log entry with serialized hash chaining."""
     validated = entry if isinstance(entry, AuditEntrySchema) else AuditEntrySchema(**entry)
 
     scrubbed_reasoning, _ = redact_text(validated.reasoning)
-    latest = db.query(AuditLog).order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).first()
-    prev_hash = latest.entry_hash if latest and latest.entry_hash else "GENESIS"
-
     audit_id = _generate_audit_id()
     ts = validated.timestamp
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
 
-    canonical = json.dumps(
-        {
-            "audit_id": audit_id,
-            "actor": validated.actor,
-            "actor_id": validated.actor_id,
-            "agent": validated.agent,
-            "model": validated.model,
-            "confidence": validated.confidence,
-            "timestamp": ts.isoformat(),
-            "reasoning": scrubbed_reasoning,
-            "action": validated.action,
-            "ticket_id": validated.ticket_id,
-            "incident_id": validated.incident_id,
-            "rule_applied": validated.rule_applied,
-            "tool": validated.tool,
-            "input_hash": validated.input_hash,
-            "output_ref": validated.output_ref,
-            "trace_id": validated.trace_id,
-            "prev_hash": prev_hash,
-        },
-        sort_keys=True,
-    )
-    entry_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    started_fresh = commit and not db.in_transaction()
+    max_attempts = 8 if started_fresh else 1
+    row: AuditLog | None = None
+    for attempt in range(max_attempts):
+        if started_fresh:
+            try:
+                db.execute(text("BEGIN IMMEDIATE"))
+            except Exception:
+                pass
+        latest = db.query(AuditLog).order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).first()
+        prev_hash = latest.entry_hash if latest and latest.entry_hash else "GENESIS"
 
-    row = AuditLog(
-        audit_id=audit_id,
-        actor=validated.actor,
-        actor_id=validated.actor_id,
-        agent=validated.agent,
-        model=validated.model,
-        confidence=validated.confidence,
-        timestamp=ts,
-        reasoning=scrubbed_reasoning,
-        action=validated.action,
-        ticket_id=validated.ticket_id,
-        incident_id=validated.incident_id,
-        rule_applied=validated.rule_applied,
-        tool=validated.tool,
-        input_hash=validated.input_hash,
-        output_ref=validated.output_ref,
-        trace_id=validated.trace_id,
-        prev_hash=prev_hash,
-        entry_hash=entry_hash,
-    )
-    db.add(row)
-    if commit:
-        db.commit()
-        db.refresh(row)
-    else:
-        db.flush()
+        canonical = json.dumps(
+            {
+                "audit_id": audit_id,
+                "actor": validated.actor,
+                "actor_id": validated.actor_id,
+                "agent": validated.agent,
+                "model": validated.model,
+                "confidence": validated.confidence,
+                "timestamp": ts.isoformat(),
+                "reasoning": scrubbed_reasoning,
+                "action": validated.action,
+                "ticket_id": validated.ticket_id,
+                "incident_id": validated.incident_id,
+                "rule_applied": validated.rule_applied,
+                "tool": validated.tool,
+                "input_hash": validated.input_hash,
+                "output_ref": validated.output_ref,
+                "trace_id": validated.trace_id,
+                "prev_hash": prev_hash,
+            },
+            sort_keys=True,
+        )
+        entry_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    mirror_to_mongo(
+        row = AuditLog(
+            audit_id=audit_id,
+            actor=validated.actor,
+            actor_id=validated.actor_id,
+            agent=validated.agent,
+            model=validated.model,
+            confidence=validated.confidence,
+            timestamp=ts,
+            reasoning=scrubbed_reasoning,
+            action=validated.action,
+            ticket_id=validated.ticket_id,
+            incident_id=validated.incident_id,
+            rule_applied=validated.rule_applied,
+            tool=validated.tool,
+            input_hash=validated.input_hash,
+            output_ref=validated.output_ref,
+            trace_id=validated.trace_id,
+            prev_hash=prev_hash,
+            entry_hash=entry_hash,
+        )
+        db.add(row)
+        try:
+            if commit:
+                db.commit()
+                db.refresh(row)
+            else:
+                db.flush()
+            break
+        except OperationalError as exc:
+            if not started_fresh or not is_sqlite_lock_error(exc) or attempt >= max_attempts - 1:
+                raise
+            db.rollback()
+            time.sleep(0.05 * (attempt + 1) + random.uniform(0.0, 0.05))
+
+    assert row is not None
+    mirror_to_mongo_async(
         "audit_log",
         row.audit_id,
         {

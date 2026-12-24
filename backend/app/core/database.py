@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 _init_lock = threading.RLock()
+_mongo_lock = threading.RLock()
+_mongo_executor: ThreadPoolExecutor | None = None
 _initialized_url: str | None = None
 _mongo_client: Any = None
 _mongo_async_client: Any = None
@@ -37,11 +40,32 @@ def _configure_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) ->
     cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute("PRAGMA foreign_keys=ON;")
-    cursor.execute("PRAGMA busy_timeout=15000;")
+    cursor.execute("PRAGMA busy_timeout=30000;")
     cursor.execute("PRAGMA cache_size=-32000;")
     cursor.execute("PRAGMA temp_store=MEMORY;")
     cursor.execute("PRAGMA wal_autocheckpoint=1000;")
     cursor.close()
+
+
+def is_sqlite_lock_error(exc: BaseException) -> bool:
+    """Return True when SQLAlchemy/sqlite3 reports a transient lock/busy error."""
+    msg = str(exc).lower()
+    return "database is locked" in msg or "database table is locked" in msg or "sqlite_busy" in msg
+
+
+@contextmanager
+def sqlite_write_guard(db: Session | None = None, *, begin_immediate: bool = False) -> Generator[None, None, None]:
+    """Use SQLite BEGIN IMMEDIATE (zero Python mutex -> zero AB-BA deadlock) while keeping reads parallel."""
+    if not get_settings().is_sqlite:
+        yield
+        return
+    if begin_immediate and db is not None and not db.in_transaction():
+        try:
+            db.execute(text("BEGIN IMMEDIATE"))
+        except Exception:
+            # Caller may already be inside a managed transaction; let SQLite busy_timeout handle it.
+            pass
+    yield
 
 
 def get_engine() -> Engine:
@@ -59,7 +83,7 @@ def get_engine() -> Engine:
         engine_kwargs: dict[str, Any] = {"pool_pre_ping": True, "future": True}
         if settings.is_sqlite:
             connect_args["check_same_thread"] = False
-            connect_args["timeout"] = 15.0
+            connect_args["timeout"] = 30.0
             if ":memory:" not in url:
                 engine_kwargs["pool_size"] = 20
                 engine_kwargs["max_overflow"] = 30
@@ -111,6 +135,7 @@ def init_db(*, force: bool = False) -> None:
                     "CREATE INDEX IF NOT EXISTS ix_tickets_user_created ON tickets(user_id, created_at DESC);",
                     "CREATE INDEX IF NOT EXISTS ix_tickets_status_priority ON tickets(status, priority_score DESC);",
                     "CREATE INDEX IF NOT EXISTS ix_drafts_user_updated ON drafts(user_id, updated_at DESC);",
+                    "CREATE INDEX IF NOT EXISTS ix_audit_log_created_id ON audit_log(created_at DESC, audit_id DESC);",
                 ):
                     conn.execute(text(idx_sql))
                 # DB-level duplicate-ticket guard (safe if legacy duplicates exist).
@@ -226,31 +251,36 @@ def get_mongo_db() -> Any | None:
     if time.monotonic() < _mongo_retry_after:
         return None
 
-    try:
-        from pymongo import MongoClient
+    with _mongo_lock:
+        if _mongo_available and _mongo_client is not None:
+            return _mongo_client[settings.mongodb_db_name]
+        if time.monotonic() < _mongo_retry_after:
+            return None
+        try:
+            from pymongo import MongoClient
 
-        client = MongoClient(
-            settings.mongodb_uri,
-            tlsCAFile=certifi.where(),
-            appName="Voice2Fix",
-            serverSelectionTimeoutMS=2500,
-            connectTimeoutMS=2500,
-        )
-        client.admin.command("ping")
-        _mongo_client = client
-        _mongo_available = True
-        _mongo_last_error = None
-        return _mongo_client[settings.mongodb_db_name]
-    except Exception as exc:
-        _mongo_last_error = type(exc).__name__
-        _mongo_retry_after = time.monotonic() + 300.0
-        short_err = _mongo_last_error.splitlines()[0]
-        if len(short_err) > 160:
-            short_err = short_err[:157] + "..."
-        logger.warning("MongoDB Atlas unavailable (%s); continuing with SQLite primary.", short_err)
-        _mongo_available = False
-        _mongo_client = None
-        return None
+            client = MongoClient(
+                settings.mongodb_uri,
+                tlsCAFile=certifi.where(),
+                appName="Voice2Fix",
+                serverSelectionTimeoutMS=2500,
+                connectTimeoutMS=2500,
+            )
+            client.admin.command("ping")
+            _mongo_client = client
+            _mongo_available = True
+            _mongo_last_error = None
+            return _mongo_client[settings.mongodb_db_name]
+        except Exception as exc:
+            _mongo_last_error = type(exc).__name__
+            _mongo_retry_after = time.monotonic() + 300.0
+            short_err = _mongo_last_error.splitlines()[0]
+            if len(short_err) > 160:
+                short_err = short_err[:157] + "..."
+            logger.warning("MongoDB Atlas unavailable (%s); continuing with SQLite primary.", short_err)
+            _mongo_available = False
+            _mongo_client = None
+            return None
 
 
 def get_motor_db() -> Any | None:
@@ -287,6 +317,23 @@ def mirror_to_mongo(collection_name: str, doc_id: str, document: dict[str, Any])
     except Exception as exc:
         logger.warning("MongoDB mirror write failed for %s (%s)", collection_name, type(exc).__name__)
         return False
+
+
+def mirror_to_mongo_async(collection_name: str, doc_id: str, document: dict[str, Any]) -> None:
+    """Dispatch best-effort MongoDB mirror upsert off the request thread & DB lock."""
+    global _mongo_executor
+    settings = get_settings()
+    if not settings.mongodb_uri or time.monotonic() < _mongo_retry_after:
+        return
+    with _mongo_lock:
+        if _mongo_executor is None:
+            _mongo_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mongo-mirror")
+        executor = _mongo_executor
+    snapshot = dict(document)
+    try:
+        executor.submit(mirror_to_mongo, collection_name, doc_id, snapshot)
+    except Exception:
+        pass
 
 
 def bulk_mirror_to_mongo(

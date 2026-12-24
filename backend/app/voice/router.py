@@ -18,17 +18,19 @@ from app.core.rbac import get_current_user
 from app.core.security import decode_token
 from app.db.models import ChatSession, User
 
+from . import sarvam
 from .config import CONFIG, VOICES, clamp_silence_ms, locale, recognition_locale
 from .correction import assess_transcript_quality, correct_transcript_guarded
-from .provider import VoiceError, speakable, synthesize_wav, transcribe_audio_bytes
+from .provider import VoiceError, speakable, synthesize_wav, transcribe_audio_bytes, transcribe_audio_with_meta
 from .session import Session
 from .usage import claim, get_budget
-from .vocabulary import load_civic_keyterms
+from .vocabulary import load_civic_keyterms, session_keyterms
 from .webrtc_router import router as webrtc_router
 
 router = APIRouter()
 router.include_router(webrtc_router)
 
+_ORIG_TRANSCRIBE_BYTES = transcribe_audio_bytes
 _MAX_AUDIO_UPLOAD_BYTES = 8 * 1024 * 1024
 _ALLOWED_AUDIO_TYPES = frozenset({
     "audio/wav",
@@ -70,6 +72,26 @@ def _clean_key(raw: str | None) -> str:
     return "" if val in ("", "your_api_key_here") else val
 
 
+def _sarvam_key() -> str:
+    secret = getattr(get_settings(), "sarvam_api_key", None)
+    return _clean_key(secret.get_secret_value() if secret else None)
+
+
+def sarvam_status() -> dict | None:
+    if not CONFIG.enabled or not _sarvam_key():
+        return None
+    return {
+        "provider": "sarvam", "framework": "websocket",
+        "mode": sarvam.TTS, "live_model": sarvam.STT,
+        "stt_model": sarvam.STT, "tts_model": sarvam.TTS,
+        "stt_active_provider": "sarvam", "stt_active_model": sarvam.STT,
+        "voices": sarvam.SPEAKERS, "vad": "sarvam",
+        "voice_name": sarvam.SPEAKERS["en-IN"][0],
+        "ready": True, "fallback": "client_tts",
+        "credentials_verified": False,
+    }
+
+
 def _gemini_api_key() -> str:
     return _clean_key(get_settings().gemini_api_key)
 
@@ -101,7 +123,7 @@ def gemini_voice_configured() -> bool:
 
 
 def voice_configured() -> bool:
-    return bool(CONFIG.enabled and (_gemini_api_key() or _groq_api_keys()))
+    return bool(CONFIG.enabled and (_sarvam_key() or _gemini_api_key() or _groq_api_keys()))
 
 
 def _parse_bool_header(raw: str | None, default: bool = True) -> bool:
@@ -148,7 +170,7 @@ def _voice_http_error(exc: VoiceError) -> HTTPException:
 
 @router.get("/api/voice/status")
 async def voice_status():
-    """Return non-secret readiness metadata for Pipecat + Gemini Live/STT/TTS + SmallWebRTC."""
+    """Return configuration only. No paid probe or claim of available credits."""
     s = get_settings()
     gemini_ready = gemini_voice_configured()
     groq_fallback = bool(_groq_api_keys())
@@ -156,7 +178,10 @@ async def voice_status():
         "enabled": CONFIG.enabled,
         "ready": gemini_ready or groq_fallback,
         "gemini_ready": gemini_ready,
+        "webrtc_ready": gemini_ready,
         "stt_fallback_available": groq_fallback,
+        "stt_active_provider": "gemini" if gemini_ready else ("groq_whisper" if groq_fallback else "none"),
+        "stt_active_model": s.gemini_stt_model if gemini_ready else ("whisper-large-v3" if groq_fallback else None),
         "framework": CONFIG.framework,
         "provider": CONFIG.provider,
         "live_model": s.gemini_live_model,
@@ -171,6 +196,7 @@ async def voice_status():
         "ice_servers": list(CONFIG.ice_servers(s.webrtc_ice_servers)),
         "sample_rate": CONFIG.rate,
         "max_session_s": CONFIG.max_session_s,
+        **(sarvam_status() or {}),
     }
 
 
@@ -181,11 +207,12 @@ async def transcribe_audio(
     mode: str = Form(default="transcribe"),
     current_user: User = Depends(get_current_user),
 ):
-    """Verbatim multilingual STT using Gemini (with optional Groq Whisper fallback)."""
+    """Transcribe a bounded voice turn. Mobile live voice uses the WebSocket."""
     del mode  # Kept for request-shape compatibility with existing clients.
     gemini_key = _gemini_api_key()
     groq_keys = _groq_api_keys()
-    if not CONFIG.enabled or (not gemini_key and not groq_keys):
+    sarvam_key = _sarvam_key()
+    if not CONFIG.enabled or not (sarvam_key or gemini_key or groq_keys):
         raise HTTPException(status_code=503, detail="Voice transcription is not configured.")
     if CONFIG.pilot_users and current_user.user_id not in CONFIG.pilot_users:
         raise HTTPException(status_code=503, detail="Voice pilot is disabled for this account.")
@@ -207,34 +234,64 @@ async def transcribe_audio(
         usage = get_budget(current_user.user_id)
         usage.reserve(pcm=min(len(audio), 32000 * 35))
         keyterms = await run_in_threadpool(load_civic_keyterms)
-        transcript, detected_bcp47, provider_used = await transcribe_audio_bytes(
-            gemini_key,
-            audio,
-            filename=(file.filename or "utterance.wav")[:80],
-            content_type=content_type,
-            language_code=language_code,
-            keyterms=keyterms,
-            groq_keys=groq_keys,
-            model=s.gemini_stt_model,
-        )
+        if sarvam_key and content_type in {"audio/wav", "audio/x-wav", "audio/wave"}:
+            transcript, detected_bcp47 = await sarvam.transcribe_wav(
+                sarvam_key, audio, language_code, keyterms)
+            provider_used, model_used = "sarvam", sarvam.STT
+            stt_confidence = stt_no_speech_prob = None
+        elif transcribe_audio_bytes is not _ORIG_TRANSCRIBE_BYTES:
+            transcript, detected_bcp47, provider_used = await transcribe_audio_bytes(
+                gemini_key,
+                audio,
+                filename=(file.filename or "utterance.wav")[:80],
+                content_type=content_type,
+                language_code=language_code,
+                keyterms=keyterms,
+                groq_keys=groq_keys,
+                model=s.gemini_stt_model,
+            )
+            model_used = s.gemini_stt_model if provider_used == "gemini" else "whisper-large-v3"
+            stt_confidence = None
+            stt_no_speech_prob = None
+        else:
+            meta = await transcribe_audio_with_meta(
+                gemini_key,
+                audio,
+                filename=(file.filename or "utterance.wav")[:80],
+                content_type=content_type,
+                language_code=language_code,
+                keyterms=keyterms,
+                groq_keys=groq_keys,
+                model=s.gemini_stt_model,
+            )
+            transcript = str(meta["transcript"])
+            detected_bcp47 = str(meta["language_code"])
+            provider_used = str(meta["provider"])
+            model_used = str(meta["model"])
+            stt_confidence = meta.get("confidence")
+            stt_no_speech_prob = meta.get("no_speech_prob")
     except VoiceError as exc:
         raise _voice_http_error(exc) from None
     finally:
         sem.release()
-    model_used = s.gemini_stt_model if provider_used == "gemini" else "whisper-large-v3-turbo"
     short_lang = detected_bcp47.split("-")[0].lower() if detected_bcp47 else "en"
     if short_lang not in ("mr", "hi", "en"):
         short_lang = "en"
-    quality = assess_transcript_quality(transcript)
-    if quality["hallucination_filtered"]:
+    quality = assess_transcript_quality(
+        transcript,
+        confidence=float(stt_confidence) if isinstance(stt_confidence, (int, float)) else None,
+        no_speech_prob=float(stt_no_speech_prob) if isinstance(stt_no_speech_prob, (int, float)) else None,
+    )
+    if quality["hallucination_filtered"] or provider_used == "vad_silence":
         return {
             "transcript": "",
             "verbatim_transcript": transcript,
             "corrected_transcript": "",
             "correction_applied": False,
             "needs_clarification": False,
-            "clarification_reason": quality["reason"],
+            "clarification_reason": quality["reason"] or ("silence_gated" if provider_used == "vad_silence" else ""),
             "hallucination_filtered": True,
+            "confidence": quality["confidence"],
             "language_code": detected_bcp47,
             "language": short_lang,
             "model": model_used,
@@ -249,6 +306,7 @@ async def transcribe_audio(
         "needs_clarification": quality["needs_clarification"],
         "clarification_reason": quality["reason"],
         "hallucination_filtered": False,
+        "confidence": quality["confidence"],
         "language_code": detected_bcp47,
         "language": short_lang,
         "model": model_used,
@@ -261,10 +319,11 @@ async def speak_text(
     body: SpeakRequest,
     current_user: User = Depends(get_current_user),
 ):
-    """Gemini TTS endpoint returning 16 kHz mono WAV."""
+    """Return a mono WAV with the chosen provider’s native playback rate."""
+    sarvam_key = _sarvam_key()
     gemini_key = _gemini_api_key()
-    if not CONFIG.enabled or not gemini_key:
-        raise HTTPException(status_code=503, detail="Gemini TTS is not configured.")
+    if not CONFIG.enabled or not (gemini_key or sarvam_key):
+        raise HTTPException(status_code=503, detail="Cloud TTS is not configured.")
     if CONFIG.pilot_users and current_user.user_id not in CONFIG.pilot_users:
         raise HTTPException(status_code=503, detail="Voice pilot is disabled for this account.")
     clauses = speakable(body.text)
@@ -282,24 +341,27 @@ async def speak_text(
         usage = get_budget(current_user.user_id)
         usage.reserve(chars=size)
         last_err: VoiceError | None = None
-        for voice in VOICES[tag]:
+        for voice in (sarvam.SPEAKERS if sarvam_key else VOICES)[tag]:
             try:
-                wav = await synthesize_wav(
-                    gemini_key,
-                    tag,
-                    voice,
-                    clauses,
-                    model=s.gemini_tts_model,
-                    fallback_model=s.gemini_tts_fallback_model,
-                )
+                if sarvam_key:
+                    wav = await sarvam.wav(sarvam_key, tag, voice, clauses)
+                else:
+                    wav = await synthesize_wav(
+                        gemini_key,
+                        tag,
+                        voice,
+                        clauses,
+                        model=s.gemini_tts_model,
+                        fallback_model=s.gemini_tts_fallback_model,
+                    )
                 return Response(
                     content=wav,
                     media_type="audio/wav",
                     headers={
                         "Cache-Control": "no-store",
-                        "X-Voice-Provider": CONFIG.provider,
-                        "X-Voice-Framework": CONFIG.framework,
-                        "X-Voice-Model": s.gemini_tts_model,
+                        "X-Voice-Provider": "sarvam" if sarvam_key else CONFIG.provider,
+                        "X-Voice-Framework": "websocket" if sarvam_key else CONFIG.framework,
+                        "X-Voice-Model": sarvam.TTS if sarvam_key else s.gemini_tts_model,
                         "X-Voice-Voice": voice,
                         "X-Voice-Language": tag,
                     },
@@ -332,7 +394,9 @@ async def voice(client: WebSocket):
     error = None
     try:
         gemini_key = _gemini_api_key()
-        if not CONFIG.enabled or not gemini_key:
+        groq_keys = _groq_api_keys()
+        sarvam_key = _sarvam_key()
+        if not CONFIG.enabled or not (gemini_key or groq_keys or sarvam_key):
             raise VoiceError("disabled")
         auth_header = client.headers.get("authorization", "")
         chat = client.headers.get("x-chat-session", "")
@@ -375,17 +439,22 @@ async def voice(client: WebSocket):
                 if exc.code != "busy" or attempt == 4:
                     raise
                 await asyncio.sleep(0.15)
+        if voice_mode == "playback" and not (gemini_key or sarvam_key):
+            raise VoiceError("disabled")
         speech_lang = recognition_locale(raw_speech_lang)
-        keyterms = await run_in_threadpool(load_civic_keyterms)
+        keyterms = () if voice_mode == "playback" else await run_in_threadpool(session_keyterms, user, chat)
         async with asyncio.timeout(min(CONFIG.max_session_s, expiry - time())):
             session = Session(
                 client,
                 gemini_key,
                 usage,
                 speech_lang=speech_lang,
+                sarvam_key=sarvam_key,
+                playback_rate=24000 if client.headers.get("x-playback-rate") == "24000" else 16000,
                 keyterms=keyterms,
                 allow_interruptions=allow_interruptions,
                 silence_ms=pause_ms,
+                groq_keys=groq_keys,
             )
             if voice_mode == "playback":
                 await session.playback_only()

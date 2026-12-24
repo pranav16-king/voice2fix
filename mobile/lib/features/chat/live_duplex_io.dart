@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,62 +17,15 @@ enum VoicePhase {
   ended
 }
 
-/// Noise-aware local voice gate with asymmetric floor tracking, ZCR &
-/// high-pass band filtering, 2-frame onset confirmation (or immediate strong
-/// onset), and pre-roll/hangover buffers sized by frame duration.
-class AudioGate {
-  AudioGate({this.frameMs = 40});
-  final int frameMs;
-  late final int _leadMax = frameMs <= 20 ? 18 : 10; // ~360-400 ms pre-roll
-  late final int _tailMax = frameMs <= 20 ? 60 : 35; // ~1200-1400 ms hangover
-  final _lead = Queue<Uint8List>();
-  double _floor = 24;
-  int _tail = 0;
-  int _onsetStreak = 0;
-
-  double get noiseFloor => _floor;
-
-  Iterable<Uint8List> push(
-    Uint8List frame,
-    double rms, {
-    double? hpRms,
-    double? zcr,
-    bool? voiceHint,
-  }) sync* {
-    final energy = hpRms ?? rms;
-    final threshold = (_floor * 1.85).clamp(32.0, 340.0);
-    final bandOk = zcr == null ||
-        (zcr >= 0.012 && zcr <= 0.58) ||
-        energy > threshold * 3.0;
-    final voiced = (voiceHint == true && energy > threshold * 0.85) ||
-        (energy > threshold && bandOk);
-
-    if (voiced) {
-      _onsetStreak++;
-      if (_tail > 0 || energy >= threshold * 1.35 || _onsetStreak >= 2) {
-        _tail = _tailMax;
-      }
-    } else {
-      _onsetStreak = 0;
-      if (energy < _floor) {
-        _floor = (_floor * 0.85 + energy * 0.15).clamp(10.0, 260.0);
-      } else {
-        _floor = (_floor * 0.988 + energy * 0.012).clamp(10.0, 260.0);
-      }
-    }
-    if (_tail > 0) {
-      _tail--;
-      while (_lead.isNotEmpty) {
-        yield _lead.removeFirst();
-      }
-      yield frame;
-    } else {
-      while (_lead.length >= _leadMax) {
-        _lead.removeFirst();
-      }
-      _lead.add(frame);
-    }
+/// Every frame, including silence, reaches provider endpointing.
+Uint8List encodePcmFrame(Uint8List frame, int sequence) {
+  if (frame.length != 640 && frame.length != 1280) {
+    throw ArgumentError('Expected a 20 or 40 ms 16 kHz PCM16 frame');
   }
+  final packet = Uint8List(frame.length + 4);
+  ByteData.view(packet.buffer).setUint32(0, sequence);
+  packet.setRange(4, packet.length, frame);
+  return packet;
 }
 
 class VoiceOrder {
@@ -137,7 +89,8 @@ class LiveDuplex {
   static const permissions = MethodChannel('com.voice2fix.civic/speech');
   WebSocket? _socket;
   VoiceOrder _order = VoiceOrder();
-  AudioGate _gate = AudioGate(frameMs: 20);
+  String? openFailure;
+  String provider = "cloud";
   int _sequence = 0, _ack = 0, _epoch = 0, _retries = 0;
   int _pending = 0;
   bool _stopped = false, _connected = false, _interrupted = false;
@@ -176,7 +129,7 @@ class LiveDuplex {
     String token,
     String chat, {
     String speechLanguage = 'auto',
-    int pauseMs = 1600,
+    int pauseMs = 1000,
     bool allowInterruptions = true,
   }) async {
     final uri = Uri.tryParse(base);
@@ -197,12 +150,7 @@ class LiveDuplex {
         .replace(scheme: uri.scheme == 'https' ? 'wss' : 'ws');
     _token = token;
     _chat = chat;
-    _speechLanguage = switch (speechLanguage.trim().toLowerCase()) {
-      'mr' || 'mr-in' => 'mr-IN',
-      'hi' || 'hi-in' => 'hi-IN',
-      'en' || 'en-in' => 'en-IN',
-      _ => 'auto',
-    };
+    _speechLanguage = _locale(speechLanguage);
     _pauseMs = pauseMs.clamp(600, 3000);
     _allowInterruptions = allowInterruptions;
     _phase(VoicePhase.connecting);
@@ -218,9 +166,11 @@ class LiveDuplex {
   Future<bool> _connect() async {
     final epoch = ++_epoch;
     final ready = Completer<bool>();
+    var outputRate = 16000;
     void fail(String reason) {
       if (_stopped || epoch != _epoch) return;
       if (!ready.isCompleted) {
+        openFailure = reason;
         ready.complete(false);
       } else if (_connected) {
         unawaited(_lost(reason));
@@ -230,6 +180,7 @@ class LiveDuplex {
     final open = connect(_endpoint, {
       'Authorization': 'Bearer $_token',
       'X-Chat-Session': _chat,
+      'X-Playback-Rate': '24000',
       'X-Speech-Language': _speechLanguage,
       'X-Pause-Ms': '$_pauseMs',
       'X-Allow-Interruptions': _allowInterruptions ? '1' : '0',
@@ -238,12 +189,12 @@ class LiveDuplex {
     unawaited(open.then<void>((ws) {
       if (_stopped || epoch != _epoch) unawaited(ws.close());
     }, onError: (_) {}));
-    final socket = await open.timeout(const Duration(seconds: 7));
+    final socket = await open.timeout(const Duration(seconds: 4));
     if (_stopped || epoch != _epoch) return false;
     _socket = socket;
     socket.pingInterval = const Duration(seconds: 10);
     _order = VoiceOrder();
-    _gate = AudioGate(frameMs: 20);
+
     _sequence = _ack = 0;
     socket.listen((raw) {
       if (_stopped || epoch != _epoch) return;
@@ -256,6 +207,8 @@ class LiveDuplex {
           if (event['codec'] != 'linear16' || event['rate'] != 16000) {
             return fail('codec');
           }
+          outputRate = event['playback_rate'] == 24000 ? 24000 : 16000;
+          provider = event['provider'] as String? ?? 'cloud';
           ready.complete(true);
         } else {
           _event(event, epoch);
@@ -264,7 +217,7 @@ class LiveDuplex {
         fail('protocol');
       }
     }, onDone: () => fail('unavailable'), onError: (_) => fail('unavailable'));
-    if (!await ready.future.timeout(const Duration(seconds: 9)) ||
+    if (!await ready.future.timeout(const Duration(seconds: 6)) ||
         _stopped ||
         epoch != _epoch ||
         socket.readyState != WebSocket.open) {
@@ -272,7 +225,10 @@ class LiveDuplex {
     }
     _connected = true;
     _retries = 0;
-    await channel.invokeMethod(playbackOnly ? 'startPlayback' : 'start');
+    await channel.invokeMethod(playbackOnly ? 'startPlayback' : 'start', {
+      'bargeIn': _allowInterruptions,
+      'outputRate': outputRate,
+    });
     if (!active || epoch != _epoch) return false;
     _phase(VoicePhase.listening);
     return true;
@@ -324,8 +280,16 @@ class LiveDuplex {
     }));
   }
 
+  static String _locale(String code) => switch (code.trim().toLowerCase()) {
+    'mr' || 'mr-in' => 'mr-IN',
+    'hi' || 'hi-in' => 'hi-IN',
+    'en' || 'en-in' => 'en-IN',
+    _ => 'auto',
+  };
+
   void setLanguage(String language) {
-    _control('language.set', {'language': language});
+    _speechLanguage = _locale(language);
+    _control('language.set', {'language': _speechLanguage});
   }
 
   void updateSettings({bool? allowInterruptions, int? pauseMs}) {
@@ -355,29 +319,15 @@ class LiveDuplex {
       case 'frame':
         final data = call.arguments as Map<Object?, Object?>;
         final rms = (data['rms'] as num).toDouble();
-        final hpRms = (data['hpRms'] as num?)?.toDouble();
-        final zcr = (data['zcr'] as num?)?.toDouble();
-        final voiceHint = data['voice'] as bool?;
         final now = DateTime.now();
         if (now.difference(_lastLevelAt).inMilliseconds >= 100) {
           _lastLevelAt = now;
           onLevel((rms / 4000).clamp(.05, 1.0));
         }
         final pcm = data['pcm'] as Uint8List;
-        for (final frame in _gate.push(
-          pcm,
-          rms,
-          hpRms: hpRms,
-          zcr: zcr,
-          voiceHint: voiceHint,
-        )) {
-          final maxInFlight = frame.length <= 640 ? 120 : 60;
-          if (_sequence - _ack > maxInFlight) return _lost('backpressure');
-          final packet = Uint8List(4 + frame.length);
-          ByteData.view(packet.buffer).setUint32(0, ++_sequence);
-          packet.setRange(4, packet.length, frame);
-          _socket?.add(packet);
-        }
+        final maxInFlight = pcm.length <= 640 ? 120 : 60;
+        if (_sequence - _ack > maxInFlight) return _lost('backpressure');
+        _socket?.add(encodePcmFrame(pcm, ++_sequence));
     }
   }
 
@@ -403,8 +353,6 @@ class LiveDuplex {
         _interrupted = false;
         onPartial('');
         _phase(VoicePhase.processing);
-        lastVerbatimTranscript = event['verbatim_transcript'] as String?;
-        lastNeedsClarification = event['needs_clarification'] == true;
         final turn = _order.turn;
         if (_pending >= 3) {
           unawaited(_lost('backpressure'));
@@ -413,6 +361,8 @@ class LiveDuplex {
         _pending++;
         _dispatch = _dispatch.then((_) async {
           if (epoch == _epoch && active) {
+            lastVerbatimTranscript = event['verbatim_transcript'] as String?;
+            lastNeedsClarification = event['needs_clarification'] == true;
             await onFinal(
                 event['text'] as String, event['language'] as String, turn);
           }
@@ -429,6 +379,9 @@ class LiveDuplex {
           }
         });
       case 'audio.chunk':
+        if (!receivedAudio && !playbackOnly && provider == 'sarvam') {
+          _control('playback.state', {'active': true});
+        }
         receivedAudio = true;
         _phase(VoicePhase.speaking);
         _output(
@@ -495,6 +448,9 @@ class LiveDuplex {
   }
 
   void _finish() {
+    if (speaking && !playbackOnly && provider == 'sarvam') {
+      _control('playback.state', {'active': false});
+    }
     _order.playing = null;
     _deadline?.cancel();
     _playback?.complete();

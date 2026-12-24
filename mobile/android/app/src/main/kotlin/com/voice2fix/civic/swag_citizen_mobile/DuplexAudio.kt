@@ -67,7 +67,9 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
-                    "start", "startPlayback" -> { start(call.method == "start"); result.success(true) }
+                    "start", "startPlayback" -> { start(call.method == "start", call.argument<Boolean>("bargeIn") ?: true,
+                            call.argument<Int>("outputRate") ?: 16000)
+                        result.success(true) }
                     "stop" -> { stop(); result.success(null) }
                     "flush" -> { flush(); result.success(null) }
                     "play", "end" -> {
@@ -91,13 +93,15 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
         if (!active) stop(notify = true, event = "lost")
     }
 
-    private fun start(captureMic: Boolean) {
+    private fun start(captureMic: Boolean, allowInterrupt: Boolean, outputRate: Int) {
+        require(outputRate == 16000 || outputRate == 24000)
+        val bargeIn = captureMic && allowInterrupt
         check(!paused)
         // Tear down any lingering previous session cleanly before starting a new one.
         if (mic != null || track != null) stop(notify = false)
         if (captureMic) check(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         check(manager.mode != AudioManager.MODE_IN_CALL)
-        val usageAttr = if (captureMic) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+        val usageAttr = if (bargeIn) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
         val attrs = AudioAttributes.Builder()
             .setUsage(usageAttr)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -110,14 +114,14 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
             focusRequest = req
             manager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         } else {
-            val stream = if (captureMic) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+            val stream = if (bargeIn) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
             manager.requestAudioFocus(focus, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) ==
                 AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
         check(hasFocus)
         previousMode = manager.mode
         previousSpeakerphone = manager.isSpeakerphoneOn
-        if (captureMic) {
+        if (bargeIn) {
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
             // Default to loudspeaker when no wired/USB/Bluetooth headset is attached
             // so cloud voice replies are clearly audible instead of routed to earpiece.
@@ -141,21 +145,23 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
         val input = AudioFormat.CHANNEL_IN_MONO
         val output = AudioFormat.CHANNEL_OUT_MONO
         val recorder = if (captureMic) {
-            val recBuf = maxOf(3200, AudioRecord.getMinBufferSize(rate, input, pcm) * 2)
-            val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, input, pcm, recBuf)
+            val recBuf = maxOf(6400, AudioRecord.getMinBufferSize(rate, input, pcm) * 2)
+            val source = if (bargeIn) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                else MediaRecorder.AudioSource.VOICE_RECOGNITION
+            val recorder = AudioRecord(source, rate, input, pcm, recBuf)
             mic = recorder
             val id = recorder.audioSessionId
-            if (AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(id) }.getOrNull()?.let(effects::add)
+            if (bargeIn && AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(id) }.getOrNull()?.let(effects::add)
             if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(id) }.getOrNull()?.let(effects::add)
             if (AutomaticGainControl.isAvailable()) runCatching { AutomaticGainControl.create(id) }.getOrNull()?.let(effects::add)
-            effects.forEach { runCatching { it.enabled = true } }
+            effects.forEach { effect -> runCatching { effect.enabled = effect is AcousticEchoCanceler && bargeIn } }
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             recorder
         } else null
-        val trackBuf = maxOf(6400, AudioTrack.getMinBufferSize(rate, output, pcm) * 2)
+        val trackBuf = maxOf(6400, AudioTrack.getMinBufferSize(outputRate, output, pcm) * 2)
         val outFormat = AudioFormat.Builder()
-            .setSampleRate(rate)
+            .setSampleRate(outputRate)
             .setEncoding(pcm)
             .setChannelMask(output)
             .build()
@@ -184,103 +190,32 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
     private fun capture(recorder: AudioRecord, current: Int) {
         // 320 samples = 20 ms at 16 kHz mono PCM16 (halves framing latency vs 40 ms).
         val samples = ShortArray(320)
-        var prevRaw = 0.0
-        var prevHp = 0.0
-        var prevSign = false
-        var noiseHpFloor = 24.0
-        var smoothGain = 1.0
-        val peakCeiling = 31000.0
-        val targetRms = 2600.0
         while (session == current) {
             var filled = 0
             while (filled < samples.size && session == current) {
-                val count = recorder.read(samples, filled, samples.size - filled, AudioRecord.READ_BLOCKING)
-                if (count < 0) throw IllegalStateException("AudioRecord read error: $count")
-                if (count == 0) {
-                    Thread.sleep(2)
-                    continue
-                }
-                filled += count
+                val read = recorder.read(samples, filled, samples.size - filled, AudioRecord.READ_BLOCKING)
+                check(read >= 0)
+                if (read == 0) Thread.sleep(2)
+                filled += read
             }
-            if (filled < samples.size || session != current) break
-
-            var rawPower = 0.0
-            var hpPower = 0.0
-            var peak = 0.0
-            var zeroCrossings = 0
-            for (i in 0 until filled) {
-                val x = samples[i].toDouble()
-                rawPower += x * x
-                val absX = if (x < 0.0) -x else x
-                if (absX > peak) peak = absX
-                // 1st-order DC-blocking high-pass (fc ~265 Hz at 16 kHz) suppresses fan/traffic rumble.
-                val hp = 0.90 * (prevHp + x - prevRaw)
-                prevRaw = x
-                prevHp = hp
-                hpPower += hp * hp
-                val sign = hp >= 0.0
-                if (i > 0 && sign != prevSign) zeroCrossings++
-                prevSign = sign
+            if (session != current) return
+            val bytes = ByteArray(samples.size * 2)
+            var sum = 0.0
+            for (i in samples.indices) {
+                val raw = samples[i].toInt()
+                bytes[i * 2] = raw.toByte()
+                bytes[i * 2 + 1] = (raw shr 8).toByte()
+                sum += raw.toDouble() * raw
             }
-            val rawRms = sqrt(rawPower / filled)
-            val hpRms = sqrt(hpPower / filled)
-            val zcr = zeroCrossings.toDouble() / (filled - 1).coerceAtLeast(1)
-
-            val threshold = (noiseHpFloor * 2.1).coerceIn(28.0, 320.0)
-            // Spectral tilt (hpRms/rawRms >= 0.55) + ZCR cleanly rejects <200 Hz fan/hum rumble
-            // while keeping quiet male/female speech (typically 0.74-0.86, ZCR 0.03-0.30).
-            val hpRatio = if (rawRms > 1.0) hpRms / rawRms else 0.0
-            val isVoice = hpRms > threshold && hpRatio >= 0.55 && zcr in 0.025..0.50
-            if (!isVoice) {
-                // Asymmetric noise floor: fall quickly on silence, rise slowly on steady noise.
-                noiseHpFloor = if (hpRms < noiseHpFloor) {
-                    noiseHpFloor * 0.85 + hpRms * 0.15
-                } else {
-                    noiseHpFloor * 0.992 + hpRms * 0.008
-                }
-                noiseHpFloor = noiseHpFloor.coerceIn(10.0, 260.0)
-            }
-
-            // Soft-knee adaptive makeup gain ONLY for detected speech (never amplifies noise).
-            val targetGain = if (isVoice && rawRms in 20.0..2400.0) {
-                (targetRms / rawRms.coerceAtLeast(60.0)).coerceIn(1.0, 5.5)
-            } else {
-                1.0
-            }
-            val alpha = if (targetGain < smoothGain) 0.35 else if (isVoice) 0.14 else 0.12
-            smoothGain += (targetGain - smoothGain) * alpha
-            val maxSafeGain = if (peak > 1.0) peakCeiling / peak else 1.0
-            val frameGain = smoothGain.coerceAtMost(maxSafeGain).coerceAtLeast(1.0)
-
-            var outPower = 0.0
-            val bytes = ByteArray(filled * 2)
-            for (i in 0 until filled) {
-                val scaled = (samples[i].toDouble() * frameGain).toInt().coerceIn(-31000, 31000)
-                outPower += scaled.toDouble() * scaled.toDouble()
-                bytes[2 * i] = scaled.toByte()
-                bytes[2 * i + 1] = (scaled shr 8).toByte()
-            }
-            val outRms = sqrt(outPower / filled)
-            // Keep ~1.6 s pending headroom (80 x 20 ms) before dropping a frame under UI jank.
-            if (pending.incrementAndGet() > 80) {
+            // Metering affects only the waveform. Always forward the original PCM.
+            val rms = sqrt(sum / samples.size)
+            if (pending.incrementAndGet() > 24) {
                 pending.decrementAndGet()
-                continue
+                error("audio backpressure")
             }
             main.post {
                 pending.decrementAndGet()
-                if (session == current) {
-                    channel.invokeMethod(
-                        "frame",
-                        mapOf(
-                            "pcm" to bytes,
-                            "rms" to outRms,
-                            "hpRms" to hpRms,
-                            "zcr" to zcr,
-                            "voice" to isVoice,
-                            "gain" to frameGain,
-                        )
-                    )
-                }
+                if (session == current) channel.invokeMethod("frame", mapOf("pcm" to bytes, "rms" to rms))
             }
         }
     }

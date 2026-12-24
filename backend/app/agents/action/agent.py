@@ -692,42 +692,69 @@ def execute_tool(
             if wo is None:
                 raise ToolGatewayError(f"WorkOrder '{wo_id}' not found.", 404)
             new_wo_st = str(params["status"]).strip().upper()
-            wo.status = new_wo_st
-            if params.get("after_photo_url"):
-                wo.after_photo_url = str(params["after_photo_url"])
-            if params.get("resolution_note"):
-                wo.notes = str(params["resolution_note"])
-            if params.get("ai_verification"):
-                wo.ai_verification_json = dict(params["ai_verification"])
+            valid_wo_statuses = {
+                "CREATED", "OPEN", "PENDING", "ASSIGNED", "IN_REVIEW",
+                "ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED",
+                "RESOLVED", "COMPLETED", "CANCELLED",
+            }
+            if new_wo_st not in valid_wo_statuses:
+                raise ToolGatewayError(f"Invalid work order status '{new_wo_st}'.", 422)
 
-            linked_ticket = db.get(Ticket, wo.ticket_id)
-            if linked_ticket is not None:
-                old_t_st = linked_ticket.status
-                if new_wo_st == "ACCEPTED":
-                    linked_ticket.status = "ASSIGNED"
-                elif new_wo_st == "IN_PROGRESS":
-                    linked_ticket.status = "IN_PROGRESS"
-                elif new_wo_st in {"RESOLVED", "COMPLETED"}:
-                    linked_ticket.status = "RESOLVED_PENDING_CITIZEN"
-                    linked_ticket.resolved_at = now
-                    linked_ticket.resolution_text = wo.notes
-                linked_ticket.last_actor = actor_type
-                db.add(
-                    TicketTimeline(
-                        event_id=f"EVT-{uuid.uuid4().hex[:12].upper()}",
-                        ticket_id=linked_ticket.ticket_id,
-                        incident_id=linked_ticket.incident_id,
-                        event_type=f"WORKORDER_{new_wo_st}",
-                        status_from=old_t_st,
-                        status_to=linked_ticket.status,
-                        actor=actor_type,
-                        actor_id=actor_id,
-                        actor_role=actor_role,
-                        reasoning=params.get("reason") or wo.notes or f"WorkOrder {wo.work_order_id} -> {new_wo_st}.",
-                        trace_id=resolved_trace,
-                    )
+            cur_wo_st = (wo.status or "").strip().upper()
+            if cur_wo_st in {"RESOLVED", "COMPLETED"} and new_wo_st in {"RESOLVED", "COMPLETED"}:
+                # Idempotent double-resolve guard: avoid duplicate timeline rows/webhooks/notifications.
+                result = {
+                    "work_order_id": wo.work_order_id,
+                    "status": wo.status,
+                    "ticket_id": wo.ticket_id,
+                    "already_resolved": True,
+                }
+            elif cur_wo_st in {"RESOLVED", "COMPLETED", "CANCELLED"} and new_wo_st in {
+                "CREATED", "OPEN", "PENDING", "ASSIGNED", "ACCEPTED", "IN_PROGRESS",
+            }:
+                raise ToolGatewayError(
+                    f"Cannot move work order '{wo.work_order_id}' backwards from '{cur_wo_st}' to '{new_wo_st}'.",
+                    409,
                 )
-            result = {"work_order_id": wo.work_order_id, "status": wo.status, "ticket_id": wo.ticket_id}
+            else:
+                wo.status = new_wo_st
+                if params.get("after_photo_url"):
+                    wo.after_photo_url = str(params["after_photo_url"])
+                if params.get("resolution_note"):
+                    wo.notes = str(params["resolution_note"])
+                if params.get("ai_verification"):
+                    wo.ai_verification_json = dict(params["ai_verification"])
+
+                linked_ticket = db.get(Ticket, wo.ticket_id)
+                if linked_ticket is not None:
+                    old_t_st = linked_ticket.status
+                    if new_wo_st == "ACCEPTED":
+                        if (linked_ticket.status or "").upper() not in {"CLOSED", "CLOSED_AUTO", "RESOLVED_PENDING_CITIZEN"}:
+                            linked_ticket.status = "ASSIGNED"
+                    elif new_wo_st == "IN_PROGRESS":
+                        if (linked_ticket.status or "").upper() not in {"CLOSED", "CLOSED_AUTO", "RESOLVED_PENDING_CITIZEN"}:
+                            linked_ticket.status = "IN_PROGRESS"
+                    elif new_wo_st in {"RESOLVED", "COMPLETED"}:
+                        linked_ticket.status = "RESOLVED_PENDING_CITIZEN"
+                        linked_ticket.resolved_at = now
+                        linked_ticket.resolution_text = wo.notes
+                    linked_ticket.last_actor = actor_type
+                    db.add(
+                        TicketTimeline(
+                            event_id=f"EVT-{uuid.uuid4().hex[:12].upper()}",
+                            ticket_id=linked_ticket.ticket_id,
+                            incident_id=linked_ticket.incident_id,
+                            event_type=f"WORKORDER_{new_wo_st}",
+                            status_from=old_t_st,
+                            status_to=linked_ticket.status,
+                            actor=actor_type,
+                            actor_id=actor_id,
+                            actor_role=actor_role,
+                            reasoning=params.get("reason") or wo.notes or f"WorkOrder {wo.work_order_id} -> {new_wo_st}.",
+                            trace_id=resolved_trace,
+                        )
+                    )
+                result = {"work_order_id": wo.work_order_id, "status": wo.status, "ticket_id": wo.ticket_id}
 
         elif tool == "alert.create":
             al_id = f"ALR-{uuid.uuid4().hex[:10].upper()}"

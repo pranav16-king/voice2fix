@@ -1,6 +1,10 @@
-# Voice2Fix Voice Subsystem (Pipecat + Gemini Live/STT/TTS)
+# Voice2Fix speech services
 
-Voice2Fix uses **Pipecat 1.19.0** with **Gemini Live / STT / TTS**, **SmallWebRTC**, and local **Silero VAD** (ONNX, 16 kHz mono).
+With `SARVAM_API_KEY` set on the server, the Android WebSocket, mono WAV transcription and speech playback use Saaras V4 and Bulbul V4 Flash. See the [mobile release guide](RELEASE.md) for configuration, privacy and testing.
+
+## WebRTC and alternative providers
+
+The separate WebRTC path uses Pipecat with Gemini Live and SmallWebRTC. Without a Sarvam key the existing Gemini or Whisper recognition pipeline uses local Silero VAD at 16 kHz mono.
 
 ## Configuration
 

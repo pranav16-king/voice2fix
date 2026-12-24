@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import re
 import wave
 from collections.abc import AsyncIterator, Sequence
@@ -43,13 +44,70 @@ _EXT_MIME_MAP: dict[str, str] = {
 _PCM_RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _MARATHI_MARKERS = ("आहे", "नाही", "माझ", "आमच", "मध्ये", "येथे", "कृपया", "पाणी", "रस्त", "तक्रार", "नांदेड")
+_GROQ_STT_MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")
+_EN_CIVIC_FALLBACK_TERMS = (
+    "Nanded",
+    "CIDCO",
+    "Vazirabad",
+    "Shivaji Nagar",
+    "Taroda Naka",
+    "Itwara",
+    "Ward",
+    "taluka",
+    "grievance",
+    "ticket",
+    "pothole",
+    "water supply",
+    "pipeline leakage",
+    "streetlight",
+    "drainage",
+    "garbage",
+)
+_MR_CIVIC_FALLBACK_TERMS = (
+    "नांदेड",
+    "सिडको",
+    "वजिराबाद",
+    "शिवाजी नगर",
+    "तरोडा",
+    "इतवारा",
+    "महानगरपालिका",
+    "ग्रामपंचायत",
+    "पाणीपुरवठा",
+    "पाणी गळती",
+    "वीजपुरवठा",
+    "महावितरण",
+    "रस्त्यावर खड्डे",
+    "गटार",
+    "कचरा गाडी",
+    "तक्रार",
+    "वॉर्ड",
+)
+_HI_CIVIC_FALLBACK_TERMS = (
+    "नांदेड",
+    "सिडको",
+    "वजीराबाद",
+    "शिवाजी नगर",
+    "तरोडा",
+    "इतवारा",
+    "नगर निगम",
+    "ग्राम पंचायत",
+    "पानी की समस्या",
+    "पाइपलाइन लीकेज",
+    "बिजली आपूर्ति",
+    "सड़क पर गड्ढे",
+    "नाली",
+    "कचरा",
+    "शिकायत",
+    "वॉर्ड",
+)
 
 _DEFAULT_TTS_FALLBACK_CODES = frozenset({"model", "empty", "unavailable", "timeout", "configuration"})
 _TRANSIENT_STT_CODES = frozenset({"unavailable", "timeout", "rate_limit"})
 
-# Cached google-genai clients keyed by (event_loop_id, sha256(api_key)) so raw keys
-# are never stored and aiohttp transports never cross closed event loops.
+# Cached google-genai & AsyncGroq clients keyed by (event_loop_id, sha256(api_key)) so raw keys
+# are never stored and aiohttp/httpx transports never cross closed event loops.
 _genai_clients: dict[tuple[int, str], genai.Client] = {}
+_groq_clients: dict[tuple[int, str], object] = {}
 _MAX_PCM_BYTES = CONFIG.rate * 2 * 40  # 40 s @ 16 kHz mono PCM16
 
 
@@ -64,7 +122,7 @@ def classify(detail: object) -> str:
     for code, markers in (
         ("quota", ("402", "quota", "credit", "balance", "insufficient", "billing")),
         ("rate_limit", ("429", "rate_limit", "rate limit", "too many", "resource_exhausted")),
-        ("unauthorized", ("401", "unauthorized", "invalid api key", "api_key_invalid", "unauthenticated")),
+        ("unauthorized", ("401", "unauthorized", "invalid api key", "invalid_subscription_key", "api_key_invalid", "unauthenticated")),
         ("forbidden", ("403", "forbidden", "permission_denied", "permission denied")),
         ("speaker", ("speaker", "voice_name", "voice not found", "persona")),
         ("model", ("404", "not_found", "not found", "invalid_model", "invalid model", "model_not_found")),
@@ -128,8 +186,8 @@ def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
     if src_len == 1:
         resampled = np.full(dst_len, samples[0], dtype=np.float32)
     else:
-        src_x = np.linspace(0.0, float(src_len - 1), num=src_len, dtype=np.float64)
-        dst_x = np.linspace(0.0, float(src_len - 1), num=dst_len, dtype=np.float64)
+        src_x = np.arange(src_len, dtype=np.float32)
+        dst_x = np.linspace(0.0, float(src_len - 1), num=dst_len, dtype=np.float32)
         resampled = np.interp(dst_x, src_x, samples).astype(np.float32)
     return np.clip(np.rint(resampled), -32768.0, 32767.0).astype("<i2").tobytes()
 
@@ -301,6 +359,220 @@ async def _transcribe_with_gemini(
     raise last_err or VoiceError("unavailable")
 
 
+def _get_groq_client(api_key: str):
+    """Return a cached AsyncGroq client scoped to the running event loop (TLS connection reuse)."""
+    from groq import AsyncGroq
+
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    digest = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    cache_key = (loop_id, digest)
+    client = _groq_clients.get(cache_key)
+    if client is None:
+        if len(_groq_clients) > 16:
+            _groq_clients.clear()
+        client = AsyncGroq(api_key=api_key)
+        _groq_clients[cache_key] = client
+    return client
+
+
+def _build_whisper_prompt(language_code: str, keyterms: Sequence[str] | None) -> str:
+    """Build a language-scoped Whisper vocabulary prompt (<=550 chars).
+
+    Prevents Devanagari vocabulary from leaking into English prompts (a major
+    cause of silence/noise hallucinations on Whisper models).
+    """
+    eff_lang = recognition_locale(language_code)
+    terms = normalize_keyterms(keyterms)
+    ascii_terms = [t for t in terms if t.isascii()]
+    deva_terms = [t for t in terms if not t.isascii()]
+
+    if eff_lang == "en-IN":
+        pool = list(dict.fromkeys([*_EN_CIVIC_FALLBACK_TERMS, *ascii_terms]))
+    elif eff_lang == "mr-IN":
+        pool = list(dict.fromkeys([*_MR_CIVIC_FALLBACK_TERMS, *deva_terms, "Nanded", "CIDCO", "Vazirabad", "Shivaji Nagar"]))
+    elif eff_lang == "hi-IN":
+        pool = list(dict.fromkeys([*_HI_CIVIC_FALLBACK_TERMS, *deva_terms, "Nanded", "CIDCO", "Vazirabad", "Shivaji Nagar"]))
+    else:
+        pool = list(
+            dict.fromkeys([
+                *_EN_CIVIC_FALLBACK_TERMS[:10],
+                *_MR_CIVIC_FALLBACK_TERMS[:8],
+                "शिकायत",
+                "बिजली",
+                "सड़क पर गड्ढे",
+                *ascii_terms[:6],
+            ])
+        )
+
+    out: list[str] = []
+    total = 0
+    for term in pool:
+        add_len = len(term) + (2 if out else 0)
+        if total + add_len > 540:
+            break
+        out.append(term)
+        total += add_len
+    return ", ".join(out)
+
+
+def is_silent_audio_bytes(audio: bytes, mime_type: str | None = None) -> bool:
+    """Fast local speech-energy gate for WAV/PCM16 bytes (<5 ms).
+
+    Prevents sending pure silence or low-frequency fan hum to Whisper, eliminating
+    silence hallucinations and wasted API calls. Returns False for compressed
+    containers (webm/ogg/mp4) that cannot be trivially inspected here.
+    """
+    if not audio:
+        return True
+    mime = (mime_type or "").lower()
+    raw_pcm = b""
+    sample_rate = CONFIG.rate
+    if audio[:4] == b"RIFF" or "wav" in mime:
+        try:
+            with wave.open(io.BytesIO(audio), "rb") as wf:
+                channels = wf.getnchannels()
+                sampwidth = wf.getsampwidth()
+                sample_rate = wf.getframerate()
+                frames = wf.readframes(wf.getnframes())
+            if sampwidth != 2 or channels < 1 or not frames:
+                return False
+            arr = np.frombuffer(frames, dtype="<i2")
+            if channels > 1:
+                usable = (arr.size // channels) * channels
+                arr = arr[:usable].reshape(-1, channels).astype(np.float32).mean(axis=1)
+            else:
+                arr = arr.astype(np.float32)
+        except (wave.Error, EOFError, ValueError):
+            return False
+    elif "pcm" in mime or "l16" in mime:
+        if len(audio) % 2 != 0:
+            return False
+        rate_match = _PCM_RATE_RE.search(mime)
+        if rate_match:
+            sample_rate = int(rate_match.group(1))
+        arr = np.frombuffer(audio, dtype="<i2").astype(np.float32)
+    else:
+        return False
+
+    del raw_pcm
+    if arr.size < max(160, int(sample_rate * 0.12)):
+        return True
+
+    peak = float(np.max(np.abs(arr)))
+    if peak < 450.0:  # ~-37 dBFS peak ceiling — pure silence / mic noise floor
+        return True
+
+    # Frame-level peak energy check after DC removal so steady low-frequency hum
+    # does not masquerade as speech.
+    centered = arr - float(np.mean(arr))
+    frame_len = max(160, int(sample_rate * 0.02))
+    n_frames = centered.size // frame_len
+    if n_frames <= 0:
+        return float(np.sqrt(np.mean(centered * centered))) < 140.0
+    framed = centered[: n_frames * frame_len].reshape(n_frames, frame_len)
+    # First difference emphasizes vocal frequencies over <200 Hz fan/hum rumble
+    # while upper-bounding diff_rms/frame_rms rejects broadband white static/hiss (~1.41).
+    diff = np.diff(framed, axis=1)
+    diff_rms = np.sqrt(np.mean(diff * diff, axis=1))
+    frame_rms = np.sqrt(np.mean(framed * framed, axis=1))
+    safe_rms = np.where(frame_rms > 1e-6, frame_rms, 1.0)
+    diff_ratio = diff_rms / safe_rms
+    active_frames = int(
+        np.sum((frame_rms > 160.0) & (diff_ratio >= 0.12) & (diff_ratio <= 1.20))
+    )
+    return active_frames < 3
+
+
+def _extract_whisper_metrics(resp: object) -> tuple[float | None, float | None]:
+    """Extract normalized confidence (0..1) and max no_speech_prob from verbose_json."""
+    segs = getattr(resp, "segments", None) or []
+    if not segs:
+        return None, None
+    logprobs: list[float] = []
+    no_speech_vals: list[float] = []
+    for seg in segs:
+        if isinstance(seg, dict):
+            lp = seg.get("avg_logprob")
+            nsp = seg.get("no_speech_prob")
+        else:
+            lp = getattr(seg, "avg_logprob", None)
+            nsp = getattr(seg, "no_speech_prob", None)
+        if lp is not None:
+            try:
+                logprobs.append(float(lp))
+            except (TypeError, ValueError):
+                pass
+        if nsp is not None:
+            try:
+                no_speech_vals.append(float(nsp))
+            except (TypeError, ValueError):
+                pass
+    confidence: float | None = None
+    if logprobs:
+        avg_lp = sum(logprobs) / len(logprobs)
+        confidence = round(max(0.0, min(1.0, math.exp(avg_lp))), 3)
+    no_speech = round(max(no_speech_vals), 3) if no_speech_vals else None
+    return confidence, no_speech
+
+
+async def _transcribe_with_groq_whisper_meta(
+    groq_keys: Sequence[str],
+    audio: bytes,
+    *,
+    filename: str,
+    mime_type: str,
+    language_code: str,
+    keyterms: Sequence[str] | None,
+) -> tuple[str, str, str, float | None, float | None]:
+    eff_lang = recognition_locale(language_code)
+    short_lang = eff_lang.split("-")[0] if eff_lang in ("mr-IN", "hi-IN", "en-IN") else None
+    prompt = _build_whisper_prompt(language_code, keyterms)
+    last_err: VoiceError | None = None
+    for model_name in _GROQ_STT_MODELS:
+        for idx, key in enumerate(groq_keys):
+            clean_key = str(key or "").strip()
+            if not clean_key:
+                continue
+            client = _get_groq_client(clean_key)
+            try:
+                kwargs: dict = {
+                    "model": model_name,
+                    "file": (filename, audio, mime_type),
+                    "response_format": "verbose_json",
+                    "temperature": 0.0,
+                }
+                if short_lang:
+                    kwargs["language"] = short_lang
+                if prompt:
+                    kwargs["prompt"] = prompt
+                resp = await asyncio.wait_for(client.audio.transcriptions.create(**kwargs), timeout=18.0)
+                transcript = str(getattr(resp, "text", None) or "").strip()
+                raw_lang = str(getattr(resp, "language", None) or "")
+                conf, no_speech = _extract_whisper_metrics(resp)
+                return (
+                    transcript,
+                    _resolve_detected_locale(transcript, raw_lang, language_code),
+                    model_name,
+                    conf,
+                    no_speech,
+                )
+            except TimeoutError:
+                last_err = VoiceError("timeout")
+                log.warning("groq_whisper_timeout model=%s key_idx=%d", model_name, idx)
+            except Exception as exc:
+                code = classify(exc)
+                last_err = VoiceError(code)
+                log.warning("groq_whisper_error model=%s code=%s key_idx=%d", model_name, code, idx)
+                if code == "model":
+                    break
+                if code not in ("rate_limit", "quota", "unauthorized", "unavailable"):
+                    raise last_err
+    raise last_err or VoiceError("unavailable")
+
+
 async def _transcribe_with_groq_whisper(
     groq_keys: Sequence[str],
     audio: bytes,
@@ -310,48 +582,84 @@ async def _transcribe_with_groq_whisper(
     language_code: str,
     keyterms: Sequence[str] | None,
 ) -> tuple[str, str]:
-    from groq import AsyncGroq
+    text, detected, _model, _conf, _nsp = await _transcribe_with_groq_whisper_meta(
+        groq_keys,
+        audio,
+        filename=filename,
+        mime_type=mime_type,
+        language_code=language_code,
+        keyterms=keyterms,
+    )
+    return text, detected
 
+
+async def transcribe_audio_with_meta(
+    gemini_key: str,
+    audio: bytes,
+    *,
+    filename: str = "utterance.wav",
+    content_type: str = "audio/wav",
+    language_code: str = "auto",
+    keyterms: Sequence[str] | None = None,
+    groq_keys: Sequence[str] = (),
+    model: str | None = None,
+) -> dict[str, object]:
+    """Transcribe audio with silence gating and real confidence/no-speech metadata."""
+    eff_mime = _resolve_audio_mime(filename, content_type)
     eff_lang = recognition_locale(language_code)
-    short_lang = eff_lang.split("-")[0] if eff_lang in ("mr-IN", "hi-IN", "en-IN") else None
-    terms = normalize_keyterms(keyterms)
-    prompt = ", ".join(terms[:20]) if terms else None
-    last_err: VoiceError | None = None
-    for idx, key in enumerate(groq_keys):
-        clean_key = str(key or "").strip()
-        if not clean_key:
-            continue
-        client = AsyncGroq(api_key=clean_key)
+    fallback_lang = eff_lang if eff_lang != "auto" else "en-IN"
+    if is_silent_audio_bytes(audio, eff_mime):
+        return {
+            "transcript": "",
+            "language_code": fallback_lang,
+            "provider": "vad_silence",
+            "model": "local_vad_gate",
+            "confidence": 0.0,
+            "no_speech_prob": 1.0,
+        }
+
+    eff_model = (model or CONFIG.stt_model).strip()
+    gemini_err: VoiceError | None = None
+    if (gemini_key or "").strip():
         try:
-            kwargs: dict = {
-                "model": "whisper-large-v3-turbo",
-                "file": (filename, audio, mime_type),
-                "response_format": "verbose_json",
-                "temperature": 0.0,
+            text, detected = await _transcribe_with_gemini(
+                gemini_key,
+                audio,
+                mime_type=eff_mime,
+                language_code=language_code,
+                keyterms=keyterms,
+                model=eff_model,
+            )
+            return {
+                "transcript": text,
+                "language_code": detected,
+                "provider": "gemini",
+                "model": eff_model,
+                "confidence": None,
+                "no_speech_prob": None,
             }
-            if short_lang:
-                kwargs["language"] = short_lang
-            if prompt:
-                kwargs["prompt"] = prompt
-            resp = await asyncio.wait_for(client.audio.transcriptions.create(**kwargs), timeout=20.0)
-            transcript = str(getattr(resp, "text", None) or "").strip()
-            raw_lang = str(getattr(resp, "language", None) or "")
-            return transcript, _resolve_detected_locale(transcript, raw_lang, language_code)
-        except TimeoutError:
-            last_err = VoiceError("timeout")
-            log.warning("groq_whisper_timeout key_idx=%d", idx)
-        except Exception as exc:
-            code = classify(exc)
-            last_err = VoiceError(code)
-            log.warning("groq_whisper_error code=%s key_idx=%d", code, idx)
-            if code not in ("rate_limit", "quota", "unauthorized", "unavailable"):
-                break
-        finally:
-            try:
-                await client.close()
-            except Exception:
-                pass
-    raise last_err or VoiceError("unavailable")
+        except VoiceError as exc:
+            gemini_err = exc
+            if not groq_keys:
+                raise
+    if groq_keys:
+        text, detected, used_model, conf, nsp = await _transcribe_with_groq_whisper_meta(
+            groq_keys,
+            audio,
+            filename=filename,
+            mime_type=eff_mime,
+            language_code=language_code,
+            keyterms=keyterms,
+        )
+        return {
+            "transcript": text,
+            "language_code": detected,
+            "provider": "groq_whisper",
+            "model": used_model,
+            "confidence": conf,
+            "no_speech_prob": nsp,
+        }
+    raise gemini_err or VoiceError("disabled")
 
 
 async def transcribe_audio_bytes(
@@ -369,35 +677,21 @@ async def transcribe_audio_bytes(
 
     Returns ``(transcript, bcp47_lang, provider_used)``.
     """
-    eff_mime = _resolve_audio_mime(filename, content_type)
-    eff_model = (model or CONFIG.stt_model).strip()
-    gemini_err: VoiceError | None = None
-    if (gemini_key or "").strip():
-        try:
-            text, detected = await _transcribe_with_gemini(
-                gemini_key,
-                audio,
-                mime_type=eff_mime,
-                language_code=language_code,
-                keyterms=keyterms,
-                model=eff_model,
-            )
-            return text, detected, "gemini"
-        except VoiceError as exc:
-            gemini_err = exc
-            if not groq_keys:
-                raise
-    if groq_keys:
-        text, detected = await _transcribe_with_groq_whisper(
-            groq_keys,
-            audio,
-            filename=filename,
-            mime_type=eff_mime,
-            language_code=language_code,
-            keyterms=keyterms,
-        )
-        return text, detected, "groq_whisper"
-    raise gemini_err or VoiceError("disabled")
+    meta = await transcribe_audio_with_meta(
+        gemini_key,
+        audio,
+        filename=filename,
+        content_type=content_type,
+        language_code=language_code,
+        keyterms=keyterms,
+        groq_keys=groq_keys,
+        model=model,
+    )
+    return (
+        str(meta["transcript"]),
+        str(meta["language_code"]),
+        str(meta["provider"]),
+    )
 
 
 def _extract_inline_audio(response: object) -> tuple[bytes, str | None]:
@@ -503,23 +797,41 @@ async def stream_tts_pcm(
     model: str | None = None,
     fallback_model: str | None = None,
 ) -> AsyncIterator[bytes]:
-    """Yield 16 kHz mono PCM16 blocks (<=8192 B) synthesized clause-by-clause via Gemini TTS."""
+    """Yield 16 kHz mono PCM16 blocks (<=8192 B), prefetching the next clause concurrently."""
     clean_clauses = [part.strip() for part in clauses if part and part.strip()]
     if not clean_clauses:
         raise VoiceError("empty")
-    total = 0
-    for clause in clean_clauses:
-        wav_bytes = await synthesize_wav(
-            gemini_key,
-            language,
-            voice,
-            [clause],
-            model=model,
-            fallback_model=fallback_model,
+
+    def _launch(clause: str) -> asyncio.Task[bytes]:
+        return asyncio.create_task(
+            synthesize_wav(
+                gemini_key,
+                language,
+                voice,
+                [clause],
+                model=model,
+                fallback_model=fallback_model,
+            )
         )
-        pcm = _wav_bytes_to_pcm16_16k(wav_bytes)
-        total += len(pcm)
-        if total > _MAX_PCM_BYTES:
-            raise VoiceError("turn_too_long")
-        for offset in range(0, len(pcm), 8192):
-            yield pcm[offset : offset + 8192]
+
+    pending: asyncio.Task[bytes] | None = _launch(clean_clauses[0])
+    total = 0
+    try:
+        for idx in range(len(clean_clauses)):
+            current_task = pending
+            pending = _launch(clean_clauses[idx + 1]) if idx + 1 < len(clean_clauses) else None
+            assert current_task is not None
+            wav_bytes = await current_task
+            pcm = _wav_bytes_to_pcm16_16k(wav_bytes)
+            total += len(pcm)
+            if total > _MAX_PCM_BYTES:
+                raise VoiceError("turn_too_long")
+            for offset in range(0, len(pcm), 8192):
+                yield pcm[offset : offset + 8192]
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            try:
+                await pending
+            except (asyncio.CancelledError, Exception):
+                pass

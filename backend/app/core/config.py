@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -85,6 +85,7 @@ class Settings(BaseSettings):
 
     # LLM providers & per-agent key routing + multi-key backup pool
     llm_provider: str = Field(default="groq")
+    sarvam_api_key: SecretStr | None = Field(default=None, exclude=True)
     groq_api_key: str | None = Field(default=None)
     groq_api_key_intake: str | None = Field(default=None)
     groq_api_key_arena: str | None = Field(default=None)

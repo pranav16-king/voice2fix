@@ -175,15 +175,28 @@ class SuggestionDecisionRequest(BaseModel):
     reason: str = Field(default="", max_length=400)
 
 
-def _serialize_incident(db: Session, inc: Incident, caller_role: str) -> dict[str, Any]:
-    members = (
-        db.query(IncidentMember)
-        .filter(IncidentMember.incident_id == inc.incident_id, IncidentMember.is_active.is_(True))
-        .order_by(IncidentMember.linked_at.asc())
-        .all()
-    )
-    tids = [m.ticket_id for m in members]
-    tickets_map = {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(tids)).all()} if tids else {}
+def _serialize_incident(
+    db: Session,
+    inc: Incident,
+    caller_role: str,
+    *,
+    preloaded_members: list[IncidentMember] | None = None,
+    preloaded_tickets: dict[str, Ticket] | None = None,
+) -> dict[str, Any]:
+    if preloaded_members is not None:
+        members = preloaded_members
+    else:
+        members = (
+            db.query(IncidentMember)
+            .filter(IncidentMember.incident_id == inc.incident_id, IncidentMember.is_active.is_(True))
+            .order_by(IncidentMember.linked_at.asc())
+            .all()
+        )
+    if preloaded_tickets is not None:
+        tickets_map = preloaded_tickets
+    else:
+        tids = [m.ticket_id for m in members]
+        tickets_map = {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(tids)).all()} if tids else {}
 
     is_restricted = bool(inc.restricted)
     hide_details = is_restricted and caller_role not in SENSITIVE_ROLES
@@ -390,7 +403,37 @@ def list_incidents(
         .limit(limit)
         .all()
     )
-    return {"incidents": [_serialize_incident(db, inc, user.role) for inc in rows], "total": total}
+    inc_ids = [inc.incident_id for inc in rows]
+    members_by_inc: dict[str, list[IncidentMember]] = {}
+    all_tids: set[str] = set()
+    if inc_ids:
+        for m in (
+            db.query(IncidentMember)
+            .filter(IncidentMember.incident_id.in_(inc_ids), IncidentMember.is_active.is_(True))
+            .order_by(IncidentMember.linked_at.asc())
+            .all()
+        ):
+            members_by_inc.setdefault(m.incident_id, []).append(m)
+            if m.ticket_id:
+                all_tids.add(m.ticket_id)
+    tickets_map = (
+        {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(all_tids)).all()}
+        if all_tids
+        else {}
+    )
+    return {
+        "incidents": [
+            _serialize_incident(
+                db,
+                inc,
+                user.role,
+                preloaded_members=members_by_inc.get(inc.incident_id, []),
+                preloaded_tickets=tickets_map,
+            )
+            for inc in rows
+        ],
+        "total": total,
+    }
 
 
 @router.get("/incidents/{incident_id}")
@@ -955,9 +998,15 @@ def list_alerts(
         q = q.filter(Alert.level == level.upper())
     rows = q.order_by(Alert.created_at.desc()).limit(100).all()
 
+    alert_tids = {a.ticket_id for a in rows if a.ticket_id}
+    alert_tickets = (
+        {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(alert_tids)).all()}
+        if alert_tids
+        else {}
+    )
     out: list[dict[str, Any]] = []
     for a in rows:
-        t = db.get(Ticket, a.ticket_id) if a.ticket_id else None
+        t = alert_tickets.get(a.ticket_id) if a.ticket_id else None
         is_restricted = bool(t and (t.restricted or t.sensitive or t.identity_hiding))
         if is_restricted and user.role not in SENSITIVE_ROLES:
             # Rule P-05: Restricted alerts visible only to Sensitive Cell / Supervisor / Admin

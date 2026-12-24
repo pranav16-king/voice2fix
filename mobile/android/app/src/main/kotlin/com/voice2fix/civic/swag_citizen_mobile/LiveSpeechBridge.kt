@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -40,6 +41,10 @@ class LiveSpeechBridge(
     private var recognizer: SpeechRecognizer? = null
     private var isListening = false
     private var lastPartialText = ""
+    private var automatic = false
+    private var silenceMs = 1000L
+    private var civicTerms = emptyList<String>()
+    private val languages = arrayListOf("mr-IN", "hi-IN", "en-IN")
     private var pendingStartCall: Pair<String, MethodChannel.Result>? = null
 
     init {
@@ -65,7 +70,10 @@ class LiveSpeechBridge(
                 result.success(hasAudioPermission())
             }
             "startListening" -> {
-                val localeTag = call.argument<String>("localeTag") ?: "en-IN"
+                automatic = call.argument<Boolean>("automatic") == true
+                silenceMs = (call.argument<Int>("pauseMs") ?: 1000).coerceIn(700, 1500).toLong()
+                civicTerms = call.argument<List<String>>("terms").orEmpty().take(50)
+                val localeTag = call.argument<String>("localeTag")?.takeIf { it in languages } ?: "en-IN"
                 if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
                     result.error("UNAVAILABLE", "Android SpeechRecognizer is unavailable on this device.", null)
                     return
@@ -200,19 +208,31 @@ class LiveSpeechBridge(
                         )
                     }
 
+                    private var detected = localeTag
+
+                    override fun onLanguageDetection(results: Bundle) {
+                        if (Build.VERSION.SDK_INT >= 34 && automatic) {
+                            results.getString(SpeechRecognizer.DETECTED_LANGUAGE)
+                                ?.takeIf { it in languages }?.let { detected = it }
+                        }
+                    }
+
                     override fun onResults(results: Bundle?) {
                         isListening = false
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val text = matches?.firstOrNull()?.trim().orEmpty()
-                        val effective = if (text.isNotEmpty()) text else lastPartialText
-                        lastPartialText = effective
-                        emit(
-                            mapOf(
-                                "type" to "final",
-                                "text" to effective,
-                                "localeTag" to localeTag,
-                            ),
-                        )
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                        val choices = matches.take(5).mapIndexedNotNull { i, text ->
+                            val clean = text.trim()
+                            if (clean.isEmpty()) null else clean to
+                                scores?.getOrNull(i)?.takeIf { it in 0f..1f }?.toDouble()
+                        }
+                        // A missing score is not evidence against the recognizer's first choice.
+                        val best = if (choices.firstOrNull()?.second != null)
+                            choices.maxByOrNull { it.second ?: -1.0 } else choices.firstOrNull()
+                        lastPartialText = ""
+                        emit(mapOf("type" to "final", "text" to best?.first.orEmpty(),
+                            "confidence" to best?.second, "localeTag" to detected,
+                            "alternatives" to choices.map { it.first }))
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
@@ -238,18 +258,20 @@ class LiveSpeechBridge(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    if (android.os.Build.VERSION.SDK_INT >= 33) {
-                        putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf(
-                            "grievance history", "my grievances", "complaint status",
-                            "track complaint", "ticket ID", "ward number", "pothole",
-                            "garbage collection", "water supply", "streetlight", "drainage",
-                            "तक्रार", "तक्रारींची स्थिती", "शिकायत", "शिकायत की स्थिति"
-                        ))
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val terms = (civicTerms + listOf("Nanded", "नांदेड", "पाणी", "बिजली", "सड़क",
+                            "streetlight", "ward", "taluka", "drainage")).distinct().take(50)
+                        putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(terms))
                     }
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4500L)
+                    if (Build.VERSION.SDK_INT >= 34 && automatic) {
+                        putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                        putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+                        putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, languages)
+                        putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, languages)
+                    }
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs * 3 / 4)
                 }
                 sr.startListening(intent)
                 result.success(true)

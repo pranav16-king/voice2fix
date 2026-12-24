@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_human_audit
-from app.core.database import get_db, mirror_to_mongo
+from app.core.database import get_db, mirror_to_mongo, mirror_to_mongo_async, sqlite_write_guard
 from app.core.emailer import send_email
 from app.core.rbac import STAFF_ROLES, get_current_user
 from app.core.redact import mask_email
@@ -159,40 +159,45 @@ class ResetPasswordRequest(BaseModel):
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     """Register a new citizen account with strict validation and unique email/mobile checks."""
-    if db.query(User).filter(User.email == body.email).first() is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
-    if db.query(User).filter(User.mobile_number == body.mobile_number).first() is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
-
+    # Hash password before opening any DB write transaction (avoids holding locks during bcrypt CPU work).
+    pw_hash = hash_password(body.password)
     user_id = f"USR-{uuid.uuid4().hex[:12].upper()}"
     pseudonym = f"ANON-{uuid.uuid4().hex[:8].upper()}"
-    user = User(
-        user_id=user_id,
-        full_name=body.full_name,
-        email=body.email,
-        mobile_number=body.mobile_number,
-        password_hash=hash_password(body.password),
-        role="citizen",
-        pseudonym=pseudonym,
-        preferred_language=body.preferred_language,
-        is_active=True,
-        email_verified=False,
-    )
-    db.add(user)
-    db.flush()
 
-    log_human_audit(
-        db,
-        actor="CITIZEN",
-        actor_id=user.user_id,
-        action="USER_REGISTERED",
-        reasoning="Citizen registered via /api/auth/register with validated email and mobile.",
-        output_ref=f"users/{user.user_id}",
-        commit=True,
-    )
-    db.refresh(user)
+    with sqlite_write_guard(db, begin_immediate=True):
+        if db.query(User).filter(User.email == body.email).first() is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
+        if db.query(User).filter(User.mobile_number == body.mobile_number).first() is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
 
-    mirror_to_mongo("users", user.user_id, _serialize_user(user))
+        user = User(
+            user_id=user_id,
+            full_name=body.full_name,
+            email=body.email,
+            mobile_number=body.mobile_number,
+            password_hash=pw_hash,
+            role="citizen",
+            pseudonym=pseudonym,
+            preferred_language=body.preferred_language,
+            is_active=True,
+            email_verified=False,
+        )
+        db.add(user)
+        db.flush()
+
+        log_human_audit(
+            db,
+            actor="CITIZEN",
+            actor_id=user.user_id,
+            action="USER_REGISTERED",
+            reasoning="Citizen registered via /api/auth/register with validated email and mobile.",
+            output_ref=f"users/{user.user_id}",
+            commit=True,
+        )
+        db.refresh(user)
+
+    serialized_user = _serialize_user(user)
+    mirror_to_mongo_async("users", user.user_id, serialized_user)
 
     access_token = create_access_token(
         user_id=user.user_id,
@@ -205,7 +210,7 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": _serialize_user(user),
+        "user": serialized_user,
     }
 
 
@@ -213,61 +218,77 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
 def login(body: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     """Authenticate a citizen, department desk, or Command Centre staff user."""
     user = db.query(User).filter(User.email == body.email).first()
-    if user is None or not verify_password(body.password, user.password_hash):
+    if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
-    if not user.is_active:
+    # Detach snapshot before ~350ms bcrypt work so we never hold a stale SQLite read tx into the audit INSERT.
+    pw_hash = user.password_hash
+    user_snapshot = _serialize_user(user)
+    user_id = user.user_id
+    user_email = user.email
+    user_role = user.role
+    user_dept_id = user.department_id
+    user_full_name = user.full_name
+    user_pseudonym = user.pseudonym
+    user_active = bool(user.is_active)
+    audit_actor = _audit_actor_for_user(user)
+    db.rollback()
+
+    if not verify_password(body.password, pw_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
+    if not user_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is inactive.")
 
     if body.role:
         requested = body.role.strip().lower()
         if requested == "staff":
-            if user.role not in STAFF_ROLES:
+            if user_role not in STAFF_ROLES:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff role required.")
-        elif user.role != requested:
+        elif user_role != requested:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Account role '{user.role}' does not match requested role '{requested}'.",
+                detail=f"Account role '{user_role}' does not match requested role '{requested}'.",
             )
     if body.role_portal:
         portal = body.role_portal.strip().lower()
-        if portal == "command_centre" and user.role not in STAFF_ROLES:
+        if portal == "command_centre" and user_role not in STAFF_ROLES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Command Centre portal requires Officer, Supervisor, Sensitive Cell, or Admin role.",
             )
-        if portal == "department" and user.role != "department":
+        if portal == "department" and user_role != "department":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Department portal requires a department officer account.",
             )
-        if portal == "department" and body.department_id and user.department_id != body.department_id:
+        if portal == "department" and body.department_id and user_dept_id != body.department_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Account belongs to department '{user.department_id}', not '{body.department_id}'.",
+                detail=f"Account belongs to department '{user_dept_id}', not '{body.department_id}'.",
             )
 
-    log_human_audit(
-        db,
-        actor=_audit_actor_for_user(user),  # type: ignore[arg-type]
-        actor_id=user.user_id,
-        action="USER_LOGIN",
-        reasoning=f"Authenticated session issued for role={user.role}.",
-        output_ref=f"users/{user.user_id}",
-        commit=True,
-    )
+    with sqlite_write_guard(db, begin_immediate=True):
+        log_human_audit(
+            db,
+            actor=audit_actor,  # type: ignore[arg-type]
+            actor_id=user_id,
+            action="USER_LOGIN",
+            reasoning=f"Authenticated session issued for role={user_role}.",
+            output_ref=f"users/{user_id}",
+            commit=True,
+        )
 
     access_token = create_access_token(
-        user_id=user.user_id,
-        email=user.email,
-        role=user.role,
-        department_id=user.department_id,
-        full_name=user.full_name,
-        pseudonym=user.pseudonym,
+        user_id=user_id,
+        email=user_email,
+        role=user_role,
+        department_id=user_dept_id,
+        full_name=user_full_name,
+        pseudonym=user_pseudonym,
     )
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": _serialize_user(user),
+        "user": user_snapshot,
     }
 
 

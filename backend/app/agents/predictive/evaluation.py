@@ -11,6 +11,9 @@ Evaluates the 800 historical synthetic grievances chronologically:
 from __future__ import annotations
 
 import math
+import threading
+import time
+from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
@@ -19,16 +22,80 @@ from sqlalchemy.orm import Session
 from app.db.models import GrievanceHistory
 from .stats import (
     _sla_bucket_compat,
+    _summarize_cohort,
     conditional_resolved_quantiles,
-    fit_kaplan_meier,
     km_quantile_conditional,
     km_survival_at,
+    normalize_locality,
+    normalize_taluka,
     percentile,
     select_compatible_cohort,
-    get_historical_profiles,
 )
 
 _RESOLVED_HIST = frozenset({"resolved", "closed"})
+_BT_LOCK = threading.Lock()
+_BT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_BT_TTL_SECONDS = 300.0
+
+
+def _build_in_memory_snapshot(all_rows: list[GrievanceHistory], snap_cutoff: date) -> dict[str, Any]:
+    """Build leak-free cohort profile strictly in-memory from preloaded rows (<= snap_cutoff)."""
+    by_subcat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_main_cat_band: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_dept_band: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_band: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    records: list[dict[str, Any]] = []
+
+    for r in all_rows:
+        sub_dt = r.submission_date
+        if sub_dt is None or sub_dt > snap_cutoff:
+            continue
+        status_low = (r.status or "").strip().lower()
+        res_dt = r.resolution_date
+        is_res = (
+            status_low in _RESOLVED_HIST
+            and res_dt is not None
+            and res_dt >= sub_dt
+            and res_dt <= snap_cutoff
+        )
+        if is_res:
+            dur = float((res_dt - sub_dt).days)
+            observed = True
+            breached = dur > float(r.sla_days or 5)
+        else:
+            dur = float(max(0, (snap_cutoff - sub_dt).days))
+            observed = False
+            breached = False
+        sla_days = max(1, int(r.sla_days or 5))
+        band = _sla_bucket_compat(sla_days)
+        rec = {
+            "id": r.grievance_id,
+            "source": "history",
+            "category_id": r.category_id,
+            "category": r.category,
+            "department_id": r.department_id,
+            "sla_days": sla_days,
+            "sla_band": band,
+            "normalized_taluka": normalize_taluka(r.broad_location_taluka),
+            "normalized_locality": normalize_locality(r.broad_location_locality),
+            "submission_date": sub_dt,
+            "duration_days": dur,
+            "observed": observed,
+            "breached": breached,
+        }
+        records.append(rec)
+        by_subcat[r.category_id].append(rec)
+        by_main_cat_band[(r.category, band)].append(rec)
+        by_dept_band[(r.department_id, band)].append(rec)
+        by_band[band].append(rec)
+
+    return {
+        "subcategories": {k: _summarize_cohort(v, snap_cutoff) for k, v in by_subcat.items()},
+        "main_category_bands": {k: _summarize_cohort(v, snap_cutoff) for k, v in by_main_cat_band.items()},
+        "department_bands": {k: _summarize_cohort(v, snap_cutoff) for k, v in by_dept_band.items()},
+        "sla_bands": {k: _summarize_cohort(v, snap_cutoff) for k, v in by_band.items()},
+        "district": _summarize_cohort(records, snap_cutoff),
+    }
 
 
 def run_chronological_backtest(
@@ -51,6 +118,20 @@ def run_chronological_backtest(
             "evaluated_cases": 0,
             "data_provenance": "SYNTHETIC_ARCHIVE",
         }
+
+    cache_key = (
+        len(all_rows),
+        all_rows[-1].submission_date.isoformat() if all_rows[-1].submission_date else "",
+        all_rows[-1].grievance_id,
+        threshold,
+        eval_fraction,
+        checkpoint_ratio,
+    )
+    now_mono = time.monotonic()
+    with _BT_LOCK:
+        cached = _BT_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _BT_TTL_SECONDS:
+            return cached[1]
 
     split_idx = max(10, int(len(all_rows) * (1.0 - eval_fraction)))
     eval_rows = all_rows[split_idx:]
@@ -92,11 +173,9 @@ def run_chronological_backtest(
         pred_date = row.submission_date
         week_key = pred_date.isoformat()[:7]  # Month-level leak-free snapshot <= pred_date
         if week_key not in week_profiles_cache:
-            # Snapshot uses ONLY grievances submitted strictly before start of month
+            # Snapshot uses ONLY grievances submitted strictly before start of month (in-memory, zero DB re-queries)
             snap_cutoff = date(pred_date.year, pred_date.month, 1) - timedelta(days=1)
-            week_profiles_cache[week_key] = get_historical_profiles(
-                db, as_of=snap_cutoff, include_live=False, force_refresh=True
-            )
+            week_profiles_cache[week_key] = _build_in_memory_snapshot(all_rows, snap_cutoff)
         profiles = week_profiles_cache[week_key]
         cohort, fb_level = select_compatible_cohort(
             profiles,
@@ -195,7 +274,7 @@ def run_chronological_backtest(
     base_mae = round(sum(baseline_abs_errors) / len(baseline_abs_errors), 2) if baseline_abs_errors else None
     coverage = round(p90_covered / est_count, 4) if est_count else None
 
-    return {
+    result = {
         "status": "OK",
         "method": "chronological_right_censored_km",
         "checkpoint_ratio": checkpoint_ratio,
@@ -237,3 +316,6 @@ def run_chronological_backtest(
         },
         "data_provenance": "SYNTHETIC_ARCHIVE (evaluation only; not real-world accuracy)",
     }
+    with _BT_LOCK:
+        _BT_CACHE[cache_key] = (time.monotonic(), result)
+    return result

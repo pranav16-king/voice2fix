@@ -440,8 +440,13 @@
   );
 
   const clock = new THREE.Clock();
-  function animate() {
-    requestAnimationFrame(animate);
+  let animationFrame = 0;
+  let lastRender = -Infinity;
+  function animate(now = performance.now()) {
+    if (document.hidden) return;
+    animationFrame = requestAnimationFrame(animate);
+    if (now - lastRender < 1000 / 30 - 0.5) return;
+    lastRender = now;
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
 
@@ -777,6 +782,10 @@
 
     renderer.render(scene, camera);
   }
+  document.addEventListener('visibilitychange', () => {
+    cancelAnimationFrame(animationFrame);
+    if (!document.hidden) animate();
+  });
   animate();
 
   window.addEventListener('resize', syncRendererSize);
