@@ -48,10 +48,41 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   String? _errorMessage;
   String? _actionBanner;
   FeedbackBannerType _actionType = FeedbackBannerType.success;
+  Timer? _slaTimer;
+  DateTime _now = DateTime.now();
+
+  String _formatReverseSla(DateTime deadline) {
+    final diff = deadline.toUtc().difference(_now.toUtc());
+    final abs = diff.abs();
+    final days = abs.inDays;
+    final hours = abs.inHours % 24;
+    final mins = abs.inMinutes % 60;
+    final secs = abs.inSeconds % 60;
+    String two(int n) => n.toString().padLeft(2, '0');
+    final span = days > 0
+        ? '${days}d ${two(hours)}h ${two(mins)}m ${two(secs)}s'
+        : hours > 0
+            ? '${two(hours)}h ${two(mins)}m ${two(secs)}s'
+            : '${two(mins)}m ${two(secs)}s';
+    return diff.isNegative ? 'Overdue $span' : '$span left';
+  }
 
   @override
   void initState() {
     super.initState();
+    _slaTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final t = _ticket;
+      if (!mounted || t == null || t.slaDeadline == null) return;
+      final s = t.status.toUpperCase();
+      if (s == 'CLOSED' ||
+          s == 'CLOSED_AUTO' ||
+          s == 'RESOLVED' ||
+          s == 'RESOLVED_PENDING_CITIZEN' ||
+          s == 'COMPLETED') {
+        return;
+      }
+      setState(() => _now = DateTime.now());
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadAll();
     });
@@ -59,6 +90,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
   @override
   void dispose() {
+    _slaTimer?.cancel();
     if (_isSpeaking) {
       unawaited(ref.read(voiceHardwareServiceProvider).stopSpeaking());
     }
@@ -635,9 +667,17 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     final hasSeparateDescription = ticket.description.trim().isNotEmpty &&
         ticket.description.trim() != ticket.displayTitle;
     final slaChipText = '${ticket.slaDays}d';
-    final slaShort = ticket.slaDeadline != null
-        ? 'SLA ${ticket.slaDeadline!.day}/${ticket.slaDeadline!.month}'
-        : '${ticket.slaDays}d SLA';
+    final statusUpper = ticket.status.toUpperCase();
+    final isClosed = statusUpper == 'CLOSED' ||
+        statusUpper == 'CLOSED_AUTO' ||
+        statusUpper == 'RESOLVED' ||
+        statusUpper == 'RESOLVED_PENDING_CITIZEN' ||
+        statusUpper == 'COMPLETED';
+    final slaShort = isClosed
+        ? 'Completed'
+        : (ticket.slaDeadline != null
+            ? _formatReverseSla(ticket.slaDeadline!)
+            : '${ticket.slaDays}d SLA');
     final deptName = ticket.department.isNotEmpty
         ? ticket.department
         : (ticket.departmentId ?? '—');

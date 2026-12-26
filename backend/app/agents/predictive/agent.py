@@ -8,8 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session, func
 
 from app.core.audit import log_ai_audit
 from app.core.llm import get_llm_client

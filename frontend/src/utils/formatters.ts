@@ -1,7 +1,6 @@
 export function formatIstTimestamp(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+  const d = parseUtcDate(iso);
+  if (!d) return iso || '—';
   try {
     return new Intl.DateTimeFormat('en-IN', {
       timeZone: 'Asia/Kolkata',
@@ -17,19 +16,28 @@ export function formatIstTimestamp(iso?: string | null): string {
   }
 }
 
+export function parseUtcDate(iso?: string | null): Date | null {
+  if (!iso) return null;
+  const normalized =
+    /T/.test(iso) && !/(Z|[+-]\d\d:\d\d)$/i.test(iso) ? `${iso}Z` : iso;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export function formatIstShort(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+  const d = parseUtcDate(iso);
+  if (!d) return iso || '—';
   try {
-    return new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(d);
+    return (
+      new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(d) + ' IST'
+    );
   } catch {
     return d.toISOString();
   }
@@ -38,28 +46,41 @@ export function formatIstShort(iso?: string | null): string {
 export function formatSlaCountdown(
   slaDeadline?: string | null,
   nowMs = Date.now(),
-): { text: string; tone: 'danger' | 'warning' | 'info' | 'neutral'; isOverdue: boolean } {
+): {
+  text: string;
+  tone: 'danger' | 'warning' | 'info' | 'neutral';
+  isOverdue: boolean;
+  atRisk: boolean;
+} {
   if (!slaDeadline) {
-    return { text: 'No deadline', tone: 'neutral', isOverdue: false };
+    return { text: 'No deadline', tone: 'neutral', isOverdue: false, atRisk: false };
   }
-  const target = new Date(slaDeadline).getTime();
-  if (Number.isNaN(target)) {
-    return { text: 'Unknown', tone: 'neutral', isOverdue: false };
+  const parsed = parseUtcDate(slaDeadline);
+  if (!parsed) {
+    return { text: 'Unknown', tone: 'neutral', isOverdue: false, atRisk: false };
   }
+  const target = parsed.getTime();
   const diffMs = target - nowMs;
-  const absMins = Math.floor(Math.abs(diffMs) / 60_000);
-  const days = Math.floor(absMins / (60 * 24));
-  const hours = Math.floor((absMins % (60 * 24)) / 60);
-  const mins = absMins % 60;
+  const totalSecs = Math.floor(Math.abs(diffMs) / 1000);
+  const days = Math.floor(totalSecs / 86_400);
+  const hours = Math.floor((totalSecs % 86_400) / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
 
-  const span = days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
+  const span =
+    days > 0
+      ? `${days}d ${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`
+      : hours > 0
+        ? `${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`
+        : `${pad(mins)}m ${pad(secs)}s`;
   if (diffMs < 0) {
-    return { text: `Overdue ${span}`, tone: 'danger', isOverdue: true };
+    return { text: `Overdue ${span}`, tone: 'danger', isOverdue: true, atRisk: true };
   }
   if (diffMs <= 24 * 60 * 60 * 1000) {
-    return { text: `${span} left`, tone: 'warning', isOverdue: false };
+    return { text: `${span} left`, tone: 'warning', isOverdue: false, atRisk: true };
   }
-  return { text: `${span} left`, tone: 'info', isOverdue: false };
+  return { text: `${span} left`, tone: 'info', isOverdue: false, atRisk: false };
 }
 
 export function formatConfidence(val: number | null | undefined): string {

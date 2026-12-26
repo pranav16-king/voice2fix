@@ -27,14 +27,29 @@ _HI_GRAMMAR = frozenset({
     "को", "से", "पर", "का", "की", "के", "होंगे", "जल्दी", "कृपया", "पानी",
 })
 _MR_ROMAN_GRAMMAR = frozenset({
-    "aahe", "ahe", "aahet", "nahi", "nahit", "majha", "majhi", "majhya", "krupaya", "zhale", "futli",
-    "mi", "rahto", "rahte", "aamchya", "divsanpasun", "aale", "nahiye", "madhe", "chya", "kara",
-    "ghya", "sathi", "paani", "takrar", "tutun", "padli",
+    "aahe", "ahe", "aahet", "ahet", "nahi", "nahit", "nahiye",
+    "majha", "majhi", "majhya", "maza", "mazi", "maze", "maji", "maazi", "maajhi",
+    "krupaya", "zhale", "zale", "zhali", "zali", "zhala", "zala", "futli",
+    "mi", "rahto", "rahte", "aamchya", "aamcha", "aamchi", "amchya", "amcha", "amchi",
+    "tumchya", "tumcha", "tumchi", "apla", "apli", "aple", "tujha", "tujhi",
+    "divsanpasun", "aale", "aala", "aali", "madhe", "chya", "kara", "ghya", "sathi",
+    "paani", "takrar", "takrari", "tutun", "padli",
+    "dakhav", "dakhva", "dakhwa", "sang", "sanga", "kay", "kashi", "kasa", "kase",
+    "kuthe", "kuth", "hoti", "hota", "hote", "kela", "keli", "kele", "dila", "dili",
+    "pahije", "lagel", "dya", "kahi", "nakki", "mahiti",
 })
 _HI_ROMAN_GRAMMAR = frozenset({
-    "hai", "hain", "nahin", "nhi", "mera", "meri", "mere", "raha", "rahi", "rahe", "gaya", "gayi",
-    "ki", "ke", "main", "mein", "hamare", "jaldi", "pani",
+    "hai", "hain", "nahin", "nhi", "mera", "meri", "mere", "raha", "rahi", "rahe",
+    "gaya", "gayi", "gaye", "ki", "ke", "main", "mein", "hamare", "hamara", "hamari",
+    "jaldi", "pani", "batao", "bata", "batayein", "bataiye", "dikhao", "dikhaiye", "dikha",
+    "kya", "kaise", "kaisa", "kaisi", "kahan", "kaha", "kyun", "kyu", "kab",
+    "apna", "apni", "apne", "aapka", "aapki", "aapke", "karo", "karein", "kardo",
+    "hua", "hui", "hue", "chahiye", "milega", "milegi", "abhi", "kuch", "saari",
+    "puri", "shikayat", "shikayaten", "halat", "dekho", "dekhna", "sunao", "mujhe",
+    "humko", "hume", "ko", "se",
 })
+# Shared Roman Marathi/Hindi vocabulary only breaks ties against English.
+_INDIC_SHARED_ROMAN = frozenset({"madad", "itihas", "sthiti", "chalu"})
 
 # Strong Marathi postposition suffixes vs weak (-ला/-ना) suffixes guarded against common Hindi words.
 _MR_STRONG_SUFFIXES: tuple[str, ...] = ("मध्ये", "च्या", "साठी", "पासून", "तील", "ंना")
@@ -55,6 +70,23 @@ _EN_MAIN_CONTEXT_RE = re.compile(
     r"))\b",
     re.IGNORECASE,
 )
+
+# ASR frequently transcribes Roman Marathi "majhi" as "magic" before civic nouns.
+_MR_ROMAN_CONTEXT_RE = re.compile(
+    r"\bmagic\s+(?:grievance|complaint|history|ticket|status|takrar|shikayat|mahiti|report|list|records?)\b",
+    re.IGNORECASE,
+)
+# Sentence-final "ka" in Romanized speech is typically Marathi question particle (का?),
+# whereas mid-sentence "ka" followed by a word is typically Hindi possessive (का).
+_MR_FINAL_KA_RE = re.compile(r"\bka\s*[?.!]*$", re.IGNORECASE)
+_HI_MID_KA_RE = re.compile(r"\bka\s+[a-zA-Z]+", re.IGNORECASE)
+_EN_CORE_WORDS = frozenset({
+    "show", "what", "where", "when", "who", "how", "why", "my", "the", "is", "are",
+    "have", "has", "please", "status", "history", "complaint", "complaints",
+    "grievance", "grievances", "report", "submit", "cancel", "change", "update",
+    "there", "this", "that", "for", "with", "from", "near", "check", "find",
+    "list", "help", "can", "you", "your", "need", "want", "tell",
+})
 
 
 def _strip_english_main_phrases(text: str) -> str:
@@ -101,24 +133,35 @@ def detect_language_with_confidence(text: str, hint: str | None = None) -> tuple
 
     words = {w.lower() for w in _LATIN_WORD_RE.findall(raw)}
     hi_words = {w.lower() for w in _LATIN_WORD_RE.findall(_strip_english_main_phrases(raw))}
-    mr_roman = len(words & _MR_ROMAN_GRAMMAR)
-    hi_roman = len(hi_words & _HI_ROMAN_GRAMMAR)
+    mr_roman = float(len(words & _MR_ROMAN_GRAMMAR))
+    hi_roman = float(len(hi_words & _HI_ROMAN_GRAMMAR))
+    if _MR_ROMAN_CONTEXT_RE.search(raw):
+        mr_roman += 2.0
+    if _MR_FINAL_KA_RE.search(raw):
+        mr_roman += 0.5
+    if _HI_MID_KA_RE.search(raw):
+        hi_roman += 1.0
     if mr_roman > hi_roman:
         margin = mr_roman - hi_roman
-        return "mr", min(0.96, round(0.62 + min(margin, 8.0) * 0.04, 2))
+        return "mr", min(0.96, round(0.64 + min(margin, 8.0) * 0.04, 2))
     if hi_roman > mr_roman:
         margin = hi_roman - mr_roman
-        return "hi", min(0.96, round(0.62 + min(margin, 8.0) * 0.04, 2))
+        return "hi", min(0.96, round(0.64 + min(margin, 8.0) * 0.04, 2))
+    if words & _INDIC_SHARED_ROMAN:
+        return (h if h in {"mr", "hi"} else "hi"), 0.58
 
+    en_hits = len(words & _EN_CORE_WORDS)
     if len(words) >= 4:
         try:
             ld = detect(raw)
             if ld in {"mr", "hi"} and h == ld:
                 return ld, 0.62
-            if ld == "en" and h == "en":
+            if ld == "en" and (h == "en" or en_hits >= 2):
                 return "en", 0.85
         except Exception:
             pass
+    elif en_hits >= 2 and h == "en":
+        return "en", 0.80
     return h, (0.72 if h == "en" and words else 0.55)
 
 

@@ -1,17 +1,17 @@
-"""Rebuildable Qdrant projection of committed SQL rows. Never reseed or truncate."""
+"""Rebuildable Qdrant projection of committed MongoDB Atlas documents. Never reseed or truncate."""
 from __future__ import annotations
 
 import logging
+import os
 from threading import Event, Thread
 from typing import Any
-
-from sqlalchemy import event
 
 from app.agents.rag.agent import ticket_record
 from app.core.audit import compute_input_hash
 from app.core.database import get_session_factory
+from app.core.mongo_orm import register_commit_hook, register_flush_hook, unregister_commit_hook, unregister_flush_hook
 from app.db.models import Attachment, GrievanceHistory, Ticket
-from app.services.vector import get_vector_store
+from app.services.vector import get_embedding_version, get_vector_store
 
 log = logging.getLogger(__name__)
 
@@ -41,16 +41,29 @@ def history_record(row: GrievanceHistory) -> dict[str, Any]:
         resolution_date=row.resolution_date.isoformat() if row.resolution_date else None,
         restricted=bool(row.sensitive or row.identity_hiding),
         submitted_at=row.submission_date.isoformat() if row.submission_date else None,
-        embedding_version="hashed_384_v1",
+        embedding_version=get_embedding_version(),
     )
 
 
-def reconcile(*, history: bool = True, stop: Event | None = None) -> dict[str, Any]:
-    """Compare stable point IDs and content revisions in small, restartable batches."""
+def reconcile(*, history: bool = True, stop: Event | None = None, seed_missing_sql: bool = False) -> dict[str, Any]:
+    """Compare stable point IDs and content revisions in small, restartable batches.
+
+    Reuses the active VectorStore instance so local Qdrant never hits dual-lock errors.
+    """
+    from app.services.dataset_rag import ensure_reference_sql_seeded, reconcile_taxonomy_collections
+
     store = get_vector_store()
+    if history:
+        with get_session_factory()() as seed_db:
+            if seed_missing_sql:
+                ensure_reference_sql_seeded(seed_db)
+            taxonomy = reconcile_taxonomy_collections(seed_db, store=store)
+    else:
+        taxonomy = {}
+
     name = store.ensure_collection()
     client = store.get_client()
-    result = dict(mode=store.mode, live=0, history=0, written=0, unchanged=0)
+    result = dict(mode=store.mode, live=0, history=0, written=0, unchanged=0, taxonomy=taxonomy)
     sources = [(Ticket, Ticket.ticket_id, "live")]
     if history:
         sources.append((GrievanceHistory, GrievanceHistory.grievance_id, "history"))
@@ -76,7 +89,7 @@ def reconcile(*, history: bool = True, stop: Event | None = None) -> dict[str, A
             revisions = {str(p.id): (p.payload or {}).get("index_revision") for p in points}
             pending = []
             for record in records:
-                revision = compute_input_hash(["grievance-v3", store.settings.embed_provider, record])
+                revision = compute_input_hash(["grievance-v3", store.embedding_version, record])
                 if revisions.get(store.point_id_for_case(record["case_id"])) == revision:
                     result["unchanged"] += 1
                 else:
@@ -95,8 +108,8 @@ class IndexWorker:
         self.archive = Event()
         self.thread = Thread(target=self._run, daemon=True, name="grievance-index")
 
-    def _flushed(self, db, context):
-        for item in db.new.union(db.dirty):
+    def _flushed(self, db):
+        for item in list(db.new) + list(db.dirty):
             if isinstance(item, GrievanceHistory):
                 db.info["archive_changed"] = True
             if isinstance(item, (Ticket, Attachment, GrievanceHistory)):
@@ -108,15 +121,12 @@ class IndexWorker:
         if db.info.pop("index_changed", False):
             self.wake.set()
 
-    def _rollback(self, db):
-        db.info.pop("archive_changed", None)
-        db.info.pop("index_changed", None)
-
     def _run(self):
         full = True
         while not self.stop.is_set():
             try:
-                changes = reconcile(history=full, stop=self.stop)
+                auto_seed = os.getenv("AUTO_SEED_DATASETS", "").strip().lower() in ("1", "true", "yes")
+                changes = reconcile(history=full, stop=self.stop, seed_missing_sql=auto_seed)
                 if changes["written"]:
                     log.info("Grievance index updated %s", changes)
                     # Continuously fold newly committed live/archive grievances into Agent 05 stats
@@ -141,19 +151,15 @@ class IndexWorker:
             self.archive.clear()
 
     def start(self):
-        factory = get_session_factory()
-        event.listen(factory, "after_flush", self._flushed)
-        event.listen(factory, "after_commit", self._committed)
-        event.listen(factory, "after_rollback", self._rollback)
+        register_flush_hook(self._flushed)
+        register_commit_hook(self._committed)
         self.thread.start()
 
     def close(self):
         self.stop.set()
         self.wake.set()
-        factory = get_session_factory()
-        event.remove(factory, "after_flush", self._flushed)
-        event.remove(factory, "after_commit", self._committed)
-        event.remove(factory, "after_rollback", self._rollback)
+        unregister_flush_hook(self._flushed)
+        unregister_commit_hook(self._committed)
         self.thread.join(timeout=6)
 
 

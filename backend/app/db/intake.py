@@ -1,77 +1,75 @@
-"""Append-only publications and message evidence. Issue updates use optimistic locking."""
+"""MongoDB Atlas intake publication, evidence, issue, attempt, and routing models."""
 
-from datetime import datetime
+from __future__ import annotations
 
-from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint, event
-from sqlalchemy.orm import Mapped, mapped_column
-
-from app.db.models import Base, utc_now
+from app.core.mongo_orm import MongoDocument, field, utc_now
 
 
-class Publication(Base):
-    __tablename__ = "intake_publications"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    version: Mapped[str] = mapped_column(String(64), index=True)
-    snapshot: Mapped[dict] = mapped_column(JSON)
-    actor: Mapped[str] = mapped_column(String(64))
-    created: Mapped[datetime] = mapped_column(default=utc_now)
+class Publication(MongoDocument):
+    __collection__ = "intake_publications"
+    __pk__ = "id"
+    __auto_int_pk__ = True
+
+    id = field("int", primary_key=True, autoincrement=True, nullable=False)
+    version = field("str", default="", nullable=False)
+    snapshot = field("json", default_factory=dict, nullable=False)
+    actor = field("str", default="", nullable=False)
+    created = field("datetime", default_factory=utc_now, nullable=False)
 
 
-class Message(Base):
-    __tablename__ = "intake_messages"
-    __table_args__ = (
-        UniqueConstraint("owner", "request_key"),
-        Index("ix_intake_thread", "conversation", "created"),
-    )
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    owner: Mapped[str] = mapped_column(ForeignKey("users.user_id"), index=True)
-    conversation: Mapped[str] = mapped_column(String(64))
-    request_key: Mapped[str] = mapped_column(String(128))
-    original: Mapped[str] = mapped_column(Text)
-    reply_to: Mapped[str | None] = mapped_column(String(36))
-    input_type: Mapped[str] = mapped_column(String(16))
-    created: Mapped[datetime] = mapped_column(default=utc_now)
+class Message(MongoDocument):
+    __collection__ = "intake_messages"
+    __pk__ = "id"
+    __immutable__ = True
+    __unique_fields__ = (("id",), ("owner", "request_key"))
+
+    id = field("str", primary_key=True, nullable=False)
+    owner = field("str", default="", nullable=False)
+    conversation = field("str", default="", nullable=False)
+    request_key = field("str", default="", nullable=False)
+    original = field("str", default="", nullable=False)
+    reply_to = field("str", default=None)
+    input_type = field("str", default="text", nullable=False)
+    created = field("datetime", default_factory=utc_now, nullable=False)
 
 
-@event.listens_for(Message, "before_update")
-def immutable(*args):
-    raise ValueError("Original messages cannot be modified")
+class Issue(MongoDocument):
+    __collection__ = "grievance_issues"
+    __pk__ = "id"
+    __version_col__ = "revision"
+    __unique_fields__ = (("id",),)
+
+    id = field("str", primary_key=True, nullable=False)
+    message_id = field("str", default="", nullable=False)
+    revision = field("int", default=1, nullable=False)
+    status = field("str", default="", nullable=False)
+    protected = field("bool", default=False, nullable=False)
+    details = field("str", default="{}", nullable=False)
+    updated = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
 
 
-class Issue(Base):
-    __tablename__ = "grievance_issues"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    message_id: Mapped[str] = mapped_column(
-        ForeignKey("intake_messages.id"), index=True
-    )
-    revision: Mapped[int] = mapped_column(default=1)
-    status: Mapped[str] = mapped_column(String(40), index=True)
-    protected: Mapped[bool] = mapped_column(default=False)
-    details: Mapped[str] = mapped_column(Text)
-    updated: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
-    __mapper_args__ = {"version_id_col": revision}  # noqa: RUF012
+class Attempt(MongoDocument):
+    __collection__ = "classification_attempts"
+    __pk__ = "id"
+    __auto_int_pk__ = True
+
+    id = field("int", primary_key=True, autoincrement=True, nullable=False)
+    message_id = field("str", default="", nullable=False)
+    issue_id = field("str", default="", nullable=False)
+    version = field("str", default="", nullable=False)
+    actor = field("str", default="", nullable=False)
+    status = field("str", default="", nullable=False)
+    evidence = field("str", default="", nullable=False)
+    metrics = field("json", default_factory=dict, nullable=False)
+    created = field("datetime", default_factory=utc_now, nullable=False)
 
 
-class Attempt(Base):
-    __tablename__ = "classification_attempts"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    message_id: Mapped[str] = mapped_column(
-        ForeignKey("intake_messages.id"), index=True
-    )
-    issue_id: Mapped[str] = mapped_column(ForeignKey("grievance_issues.id"), index=True)
-    version: Mapped[str] = mapped_column(String(64))
-    actor: Mapped[str] = mapped_column(String(64))
-    status: Mapped[str] = mapped_column(String(40))
-    evidence: Mapped[str] = mapped_column(Text)
-    metrics: Mapped[dict] = mapped_column(JSON)
-    created: Mapped[datetime] = mapped_column(default=utc_now)
+class RoutingEvent(MongoDocument):
+    __collection__ = "intake_routing_outbox"
+    __pk__ = "issue_id"
+    __unique_fields__ = (("issue_id",),)
 
-
-class RoutingEvent(Base):
-    __tablename__ = "intake_routing_outbox"
-    issue_id: Mapped[str] = mapped_column(
-        ForeignKey("grievance_issues.id"), primary_key=True
-    )
-    department: Mapped[str] = mapped_column(String(32), index=True)
-    state: Mapped[str] = mapped_column(String(32), index=True)
-    created: Mapped[datetime] = mapped_column(default=utc_now)
+    issue_id = field("str", primary_key=True, nullable=False)
+    department = field("str", default="", nullable=False)
+    state = field("str", default="", nullable=False)
+    created = field("datetime", default_factory=utc_now, nullable=False)

@@ -257,10 +257,32 @@ class GrievanceDraft {
     this.previousValues = const <String, String>{},
     this.versions = const <DraftVersionEntry>[],
     this.durationText = '',
+    this.issueDurationOriginal = '',
+    this.issueDurationIsApprox = false,
     this.affectedHouseholds = '',
+    this.affectedPeopleDisplay = '',
+    this.affectedHouseholdsCount,
+    this.affectedHouseholdsUnit = '',
+    this.affectedScope = '',
     this.verbatimTranscript = '',
     this.correctedTranscript = '',
     this.confirmedLanguage = '',
+    this.district = '',
+    this.landmark = '',
+    this.street = '',
+    this.conversationState = 'COLLECTING_DETAILS',
+    this.canSubmit = true,
+    this.readyForReview = false,
+    this.instructionCount = 0,
+    this.memorySummary = '',
+    this.priority,
+    this.priorityScore,
+    this.severity,
+    this.safetyRisk,
+    this.priorityReasons = const <String>[],
+    this.unknownFactors = const <String>[],
+    this.policyVersion,
+    this.aiSummary = '',
   });
 
   final String draftId;
@@ -290,10 +312,35 @@ class GrievanceDraft {
   final Map<String, String> previousValues;
   final List<DraftVersionEntry> versions;
   final String durationText;
+  final String issueDurationOriginal;
+  final bool issueDurationIsApprox;
   final String affectedHouseholds;
+  final String affectedPeopleDisplay;
+  final int? affectedHouseholdsCount;
+  final String affectedHouseholdsUnit;
+  final String affectedScope;
   final String verbatimTranscript;
   final String correctedTranscript;
   final String confirmedLanguage;
+  final String district;
+  final String landmark;
+  final String street;
+  final String conversationState;
+  final bool canSubmit;
+  final bool readyForReview;
+  final int instructionCount;
+  final String memorySummary;
+  final DraftUrgency? priority;
+  final double? priorityScore;
+  final String? severity;
+  final String? safetyRisk;
+  final List<String> priorityReasons;
+  final List<String> unknownFactors;
+  final String? policyVersion;
+  final String aiSummary;
+
+  DraftUrgency? get displayPriorityOrNull => priority;
+  DraftUrgency get displayPriority => priority ?? urgency;
 
   bool get isCancelled => status.trim().toUpperCase() == 'CANCELLED';
   bool get isConfirmed => status.trim().toUpperCase() == 'CONFIRMED';
@@ -327,10 +374,32 @@ class GrievanceDraft {
     Map<String, String>? previousValues,
     List<DraftVersionEntry>? versions,
     String? durationText,
+    String? issueDurationOriginal,
+    bool? issueDurationIsApprox,
     String? affectedHouseholds,
+    String? affectedPeopleDisplay,
+    int? affectedHouseholdsCount,
+    String? affectedHouseholdsUnit,
+    String? affectedScope,
     String? verbatimTranscript,
     String? correctedTranscript,
     String? confirmedLanguage,
+    String? district,
+    String? landmark,
+    String? street,
+    String? conversationState,
+    bool? canSubmit,
+    bool? readyForReview,
+    int? instructionCount,
+    String? memorySummary,
+    DraftUrgency? priority,
+    double? priorityScore,
+    String? severity,
+    String? safetyRisk,
+    List<String>? priorityReasons,
+    List<String>? unknownFactors,
+    String? policyVersion,
+    String? aiSummary,
   }) {
     return GrievanceDraft(
       draftId: draftId ?? this.draftId,
@@ -361,10 +430,37 @@ class GrievanceDraft {
       previousValues: previousValues ?? this.previousValues,
       versions: versions ?? this.versions,
       durationText: durationText ?? this.durationText,
+      issueDurationOriginal:
+          issueDurationOriginal ?? this.issueDurationOriginal,
+      issueDurationIsApprox:
+          issueDurationIsApprox ?? this.issueDurationIsApprox,
       affectedHouseholds: affectedHouseholds ?? this.affectedHouseholds,
+      affectedPeopleDisplay:
+          affectedPeopleDisplay ?? this.affectedPeopleDisplay,
+      affectedHouseholdsCount:
+          affectedHouseholdsCount ?? this.affectedHouseholdsCount,
+      affectedHouseholdsUnit:
+          affectedHouseholdsUnit ?? this.affectedHouseholdsUnit,
+      affectedScope: affectedScope ?? this.affectedScope,
       verbatimTranscript: verbatimTranscript ?? this.verbatimTranscript,
       correctedTranscript: correctedTranscript ?? this.correctedTranscript,
       confirmedLanguage: confirmedLanguage ?? this.confirmedLanguage,
+      district: district ?? this.district,
+      landmark: landmark ?? this.landmark,
+      street: street ?? this.street,
+      conversationState: conversationState ?? this.conversationState,
+      canSubmit: canSubmit ?? this.canSubmit,
+      readyForReview: readyForReview ?? this.readyForReview,
+      instructionCount: instructionCount ?? this.instructionCount,
+      memorySummary: memorySummary ?? this.memorySummary,
+      priority: priority ?? this.priority,
+      priorityScore: priorityScore ?? this.priorityScore,
+      severity: severity ?? this.severity,
+      safetyRisk: safetyRisk ?? this.safetyRisk,
+      priorityReasons: priorityReasons ?? this.priorityReasons,
+      unknownFactors: unknownFactors ?? this.unknownFactors,
+      policyVersion: policyVersion ?? this.policyVersion,
+      aiSummary: aiSummary ?? this.aiSummary,
     );
   }
 
@@ -479,6 +575,38 @@ class GrievanceDraft {
     final newUrgency = DraftUrgencyX.fromRaw(
       pickStr(<String>['urgency'], previous?.urgency.apiValue ?? 'MEDIUM'),
     );
+    final rawPriority = pickStr(
+      <String>['priority', 'priority_band'],
+      '',
+    );
+    final snap = json['analysis_snapshot'] is Map<String, dynamic>
+        ? json['analysis_snapshot'] as Map<String, dynamic>
+        : (payload['analysis_snapshot'] is Map<String, dynamic>
+            ? payload['analysis_snapshot'] as Map<String, dynamic>
+            : const <String, dynamic>{});
+    final resolvedPriorityStr = rawPriority.isNotEmpty
+        ? rawPriority
+        : (snap['priority']?.toString().trim() ?? '');
+    final resolvedUpper = resolvedPriorityStr.toUpperCase();
+    final newPriority = (resolvedUpper == 'LOW' ||
+            resolvedUpper == 'MEDIUM' ||
+            resolvedUpper == 'HIGH' ||
+            resolvedUpper == 'CRITICAL')
+        ? DraftUrgencyX.fromRaw(resolvedPriorityStr)
+        : null;
+    final rawPriScore = json['priority_score'] ?? snap['priority_score'];
+    final newPriorityScore = rawPriScore is num
+        ? rawPriScore.toDouble()
+        : double.tryParse(rawPriScore?.toString() ?? '') ??
+            previous?.priorityScore;
+    final rawReasons = json['priority_reasons'] ?? snap['priority_reasons'];
+    final newReasons = rawReasons is List
+        ? rawReasons.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : (previous?.priorityReasons ?? const <String>[]);
+    final rawUnknowns = json['unknown_factors'] ?? snap['unknown_factors'];
+    final newUnknowns = rawUnknowns is List
+        ? rawUnknowns.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : (previous?.unknownFactors ?? const <String>[]);
     final newDesc = pickStr(
       <String>['description', 'verbatim_text', 'original_text'],
       previous?.description ?? '',
@@ -572,12 +700,79 @@ class GrievanceDraft {
       changedFields: computedChanged,
       previousValues: prevDiffs,
       versions: finalVersions,
-      durationText: pickStr(
-        <String>['duration_text'],
-        previous?.durationText ?? '',
+      durationText: () {
+        final durObj = json['issue_duration'] ??
+            payload['issue_duration'] ??
+            snap['issue_duration'];
+        if (durObj is Map<String, dynamic> &&
+            (durObj['display'] ?? '').toString().trim().isNotEmpty) {
+          return durObj['display'].toString().trim();
+        }
+        return pickStr(<String>['duration_text'], previous?.durationText ?? '');
+      }(),
+      issueDurationOriginal: () {
+        final durObj = json['issue_duration'] ??
+            payload['issue_duration'] ??
+            snap['issue_duration'];
+        if (durObj is Map<String, dynamic>) {
+          return (durObj['original_text'] ?? '').toString().trim();
+        }
+        return previous?.issueDurationOriginal ?? '';
+      }(),
+      issueDurationIsApprox: () {
+        final durObj = json['issue_duration'] ??
+            payload['issue_duration'] ??
+            snap['issue_duration'];
+        if (durObj is Map<String, dynamic>) {
+          return durObj['is_approximate'] == true;
+        }
+        return previous?.issueDurationIsApprox ?? false;
+      }(),
+      affectedPeopleDisplay: () {
+        final pObj = json['affected_people'] ??
+            payload['affected_people'] ??
+            snap['affected_people'];
+        if (pObj is Map<String, dynamic>) {
+          final disp = (pObj['display'] ?? '').toString().trim();
+          if (disp.isNotEmpty) return disp;
+          final mn = pObj['minimum'];
+          final mx = pObj['maximum'];
+          final cnt = pObj['count'];
+          final approx = pObj['is_approximate'] == true;
+          if (pObj['qualifier'] == 'more_than' && mn is num && mn > 0) {
+            return 'More than ${mn.toInt()} people';
+          }
+          if (mn is num && mx is num && mn > 0 && mx >= mn) {
+            return '${approx ? 'Approximately ' : ''}${mn.toInt()}–${mx.toInt()} people';
+          }
+          if (cnt is num && cnt > 0) {
+            final n = cnt.toInt();
+            return '${approx ? 'Approximately ' : ''}$n ${n == 1 ? 'person' : 'people'}';
+          }
+        }
+        return previous?.affectedPeopleDisplay ?? '';
+      }(),
+      affectedHouseholdsCount: () {
+        final rawHh = json['affected_households'] ??
+            payload['affected_households'] ??
+            snap['affected_households'];
+        if (rawHh is num && rawHh > 0) return rawHh.toInt();
+        final parsed = int.tryParse(rawHh?.toString().trim() ?? '');
+        if (parsed != null && parsed > 0) return parsed;
+        return previous?.affectedHouseholdsCount;
+      }(),
+      affectedHouseholdsUnit: pickStr(
+        <String>['affected_households_unit'],
+        snap['affected_households_unit']?.toString() ??
+            previous?.affectedHouseholdsUnit ??
+            '',
+      ),
+      affectedScope: pickStr(
+        <String>['affected_scope'],
+        snap['affected_scope']?.toString() ?? previous?.affectedScope ?? '',
       ),
       affectedHouseholds: pickStr(
-        <String>['affected_households'],
+        <String>['affected_scope', 'affected_households'],
         previous?.affectedHouseholds ?? '',
       ),
       verbatimTranscript: pickStr(
@@ -589,6 +784,29 @@ class GrievanceDraft {
         previous?.correctedTranscript ?? '',
       ),
       confirmedLanguage: resolvedConfirmedLanguage,
+      district: pickStr(<String>['district'], previous?.district ?? ''),
+      landmark: pickStr(<String>['landmark'], previous?.landmark ?? ''),
+      street: pickStr(<String>['street'], previous?.street ?? ''),
+      conversationState: pickStr(
+        <String>['conversation_state'],
+        previous?.conversationState ?? 'COLLECTING_DETAILS',
+      ),
+      canSubmit: json['can_submit'] is bool
+          ? json['can_submit'] as bool
+          : (newLocation.trim().isNotEmpty && newDesc.trim().isNotEmpty),
+      readyForReview: json['ready_for_review'] == true,
+      instructionCount: (json['instruction_count'] is num)
+          ? (json['instruction_count'] as num).toInt()
+          : (previous?.instructionCount ?? 0),
+      memorySummary: pickStr(<String>['memory_summary'], previous?.memorySummary ?? ''),
+      priority: newPriority,
+      priorityScore: newPriorityScore,
+      severity: pickStr(<String>['severity'], snap['severity']?.toString() ?? ''),
+      safetyRisk: pickStr(<String>['safety_risk'], snap['safety_risk']?.toString() ?? ''),
+      priorityReasons: newReasons,
+      unknownFactors: newUnknowns,
+      policyVersion: pickStr(<String>['policy_version'], snap['policy_version']?.toString() ?? ''),
+      aiSummary: pickStr(<String>['ai_summary'], snap['ai_summary']?.toString() ?? ''),
     );
   }
 }

@@ -15,7 +15,6 @@ BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT.parent
 DEFAULT_ENV_FILE = BACKEND_ROOT / ".env"
 DEFAULT_DATA_DIR = BACKEND_ROOT / "data"
-DEFAULT_SQLITE_PATH = DEFAULT_DATA_DIR / "voice2fix.db"
 DEFAULT_QDRANT_PATH = DEFAULT_DATA_DIR / "qdrant_local"
 DEFAULT_UPLOADS_DIR = DEFAULT_DATA_DIR / "uploads"
 DEFAULT_DATASETS_DIR = PROJECT_ROOT / "docs" / "datasets"
@@ -37,11 +36,12 @@ class Settings(BaseSettings):
     app_name: str = Field(default="Voice2Fix Civic Grievance API")
     public_base_url: str = Field(default="http://127.0.0.1:8000")
 
-    # Database (SQLite WAL fallback + optional MongoDB mirror)
-    database_url: str | None = Field(default=None)
-    sqlite_path: Path = Field(default=DEFAULT_SQLITE_PATH)
+    # Database (MongoDB Atlas primary & only operational store)
     mongodb_uri: str | None = Field(default=None)
     mongodb_db_name: str = Field(default="voice2fix")
+    cors_allowed_origins: str = Field(default="")
+    demo_synthetic_evidence: bool = Field(default=False)
+    demo_mock_actions: bool = Field(default=True)
 
     # Vector store (Qdrant Cloud with local Qdrant fallback)
     intake_encryption_key: str | None = None
@@ -56,13 +56,17 @@ class Settings(BaseSettings):
     qdrant_collection: str = Field(default="grievances_v1")
     embed_provider: str = Field(default="hashed_384")
     embed_dim: int = Field(default=384)
+    embedding_api_url: str | None = Field(default=None)
+    embedding_api_key: str | None = Field(default=None)
+    embedding_model: str | None = Field(default=None)
+    embedding_dim: int | None = Field(default=None)
 
     # Observability (Langfuse v5)
     langfuse_public_key: str | None = Field(default=None)
     langfuse_secret_key: str | None = Field(default=None)
     langfuse_base_url: str | None = Field(default=None)
     langfuse_host: str | None = Field(default=None)
-    publish_demo_traces: bool = Field(default=True)
+    publish_demo_traces: bool = Field(default=False)
 
     # Media storage (Cloudinary + local uploads fallback)
     cloudinary_url: str | None = Field(default=None)
@@ -85,7 +89,6 @@ class Settings(BaseSettings):
 
     # LLM providers & per-agent key routing + multi-key backup pool
     llm_provider: str = Field(default="groq")
-    sarvam_api_key: SecretStr | None = Field(default=None, exclude=True)
     groq_api_key: str | None = Field(default=None)
     groq_api_key_intake: str | None = Field(default=None)
     groq_api_key_arena: str | None = Field(default=None)
@@ -109,6 +112,9 @@ class Settings(BaseSettings):
     gemini_tts_fallback_model: str = Field(default="gemini-3.1-flash-tts-preview")
     gemini_stt_model: str = Field(default="gemini-3.5-flash-lite")
     gemini_voice_name: str = Field(default="Aoede")
+    voice_stt_profile: str = Field(default="balanced")
+    voice_stt_silence_ms: int = Field(default=800, ge=100, le=5000)
+    voice_tts_keepalive: bool = Field(default=True)
     webrtc_ice_servers: str = Field(default="stun:stun.l.google.com:19302")
 
     # SLA & Action / Channels configuration
@@ -136,6 +142,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _normalize_derived(self) -> "Settings":
+        if self.embedding_dim is not None and self.embedding_dim <= 0:
+            raise ValueError("EMBEDDING_DIM must be a positive integer.")
+        self.voice_stt_profile = (self.voice_stt_profile or "balanced").strip().lower()
+        if not self.voice_stt_profile:
+            self.voice_stt_profile = "balanced"
+
         if self.app_env.strip().lower() == "production":
             if (
                 "jwt_secret" not in self.model_fields_set
@@ -156,16 +168,10 @@ class Settings(BaseSettings):
         self.langfuse_host = resolved_lf
 
         # Ensure data directories exist
-        self.sqlite_path = Path(self.sqlite_path)
         self.qdrant_local_path = Path(self.qdrant_local_path)
         self.uploads_dir = Path(self.uploads_dir)
-        self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self.qdrant_local_path.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
-
-        if not self.database_url:
-            db_posix = self.sqlite_path.resolve().as_posix()
-            self.database_url = f"sqlite:///{db_posix}"
 
         # Respect offline test isolation when tests explicitly set APP_ENV=test & GROQ_API_KEY=""
         # without unsetting extra .env per-agent/backup keys individually.
@@ -191,13 +197,8 @@ class Settings(BaseSettings):
         return self
 
     @property
-    def effective_database_url(self) -> str:
-        assert self.database_url is not None
-        return self.database_url
-
-    @property
-    def is_sqlite(self) -> bool:
-        return self.effective_database_url.startswith("sqlite")
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in (self.cors_allowed_origins or "").split(",") if origin.strip()]
 
     @property
     def langfuse_configured(self) -> bool:

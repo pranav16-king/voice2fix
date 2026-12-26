@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import uuid
@@ -9,9 +10,59 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from app.core.config import get_settings
-from app.core.redact import redact_dict
+from app.core.redact import redact_dict as _base_redact_dict
 
 logger = logging.getLogger(__name__)
+
+_TRACE_PII_EXACT_KEYS = frozenset(
+    {
+        "full_name",
+        "address",
+        "latitude",
+        "longitude",
+        "lat",
+        "lng",
+        "exact_location",
+        "transcript",
+        "raw_text",
+    }
+)
+
+
+def _hash_user_ref(raw_user_id: str | None) -> str | None:
+    if not raw_user_id:
+        return None
+    val = str(raw_user_id).strip()
+    if not val:
+        return None
+    if val.startswith(("agent:", "ANON-", "ANON_", "STAFF-", "uid_", "sha256:")):
+        return val
+    return f"uid_{hashlib.sha256(val.encode('utf-8')).hexdigest()[:12]}"
+
+
+def redact_dict(data: Any) -> Any:
+    """Recursively redact PII values and sensitive trace keys without mutating caller data."""
+    scrubbed = _base_redact_dict(data)
+
+    def _scrub_keys(obj: Any) -> Any:
+        if isinstance(obj, list):
+            return [_scrub_keys(item) for item in obj]
+        if isinstance(obj, tuple):
+            return tuple(_scrub_keys(item) for item in obj)
+        if isinstance(obj, dict):
+            cleaned: dict[str, Any] = {}
+            for key, val in obj.items():
+                key_l = str(key).strip().lower()
+                if key_l in _TRACE_PII_EXACT_KEYS:
+                    cleaned[key] = "[REDACTED_PII]"
+                elif key_l == "user_id":
+                    cleaned[key] = _hash_user_ref(val) if isinstance(val, str) else "[REDACTED_PII]"
+                else:
+                    cleaned[key] = _scrub_keys(val)
+            return cleaned
+        return obj
+
+    return _scrub_keys(scrubbed)
 
 _langfuse_client: Any = None
 _langfuse_checked: bool = False
@@ -239,6 +290,8 @@ def trace_span(
 
     safe_input = redact_dict(input_data) if input_data is not None else None
     safe_meta = redact_dict(metadata) if metadata is not None else None
+    safe_user_id = _hash_user_ref(user_id)
+    should_publish_public = bool(make_public and get_settings().publish_demo_traces)
 
     in_body = False
     try:
@@ -260,8 +313,8 @@ def trace_span(
             prop_kwargs: dict[str, Any] = {}
             if session_id:
                 prop_kwargs["session_id"] = session_id
-            if user_id:
-                prop_kwargs["user_id"] = user_id
+            if safe_user_id:
+                prop_kwargs["user_id"] = safe_user_id
             if tags:
                 prop_kwargs["tags"] = tags
             if safe_meta:
@@ -269,7 +322,7 @@ def trace_span(
 
             if prop_kwargs:
                 with propagate_attributes(**prop_kwargs):
-                    if make_public:
+                    if should_publish_public:
                         try:
                             client.set_current_trace_as_public()
                         except Exception:
@@ -277,7 +330,7 @@ def trace_span(
                     in_body = True
                     yield span
             else:
-                if make_public:
+                if should_publish_public:
                     try:
                         client.set_current_trace_as_public()
                     except Exception:

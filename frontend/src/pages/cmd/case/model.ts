@@ -17,6 +17,19 @@ export type RecordFile = CaseAttachment & { created_at?: string; uploaded_by?: s
 export type CaseRecord = Omit<CaseDetail, 'attachments' | 'rag_evidence'> & {
   description?: string;
   corrected_description?: string;
+  severity?: string | null;
+  safety_risk?: string | null;
+  priority_reasons?: string[];
+  unknown_factors?: string[];
+  issue_duration?: { display?: string | null; original_text?: string | null; normalized_days?: number | null } | null;
+  duration_text?: string | null;
+  affected_people?: { count?: number | null; display?: string | null } | null;
+  affected_households?: number | string | null;
+  affected_households_unit?: string | null;
+  affected_scope?: string | null;
+  policy_version?: string | null;
+  ai_summary?: string | null;
+  analysis_snapshot?: import('../../../api/types').AnalysisSnapshot | null;
   sla_paused?: boolean;
   rag_evidence: EvidencePack;
   attachments: RecordFile[];

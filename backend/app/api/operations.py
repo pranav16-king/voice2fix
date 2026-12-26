@@ -11,8 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session, desc, func
 
 from app.agents import rag
 from app.agents.action import (
@@ -25,7 +24,7 @@ from app.agents.action import (
 )
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.config import get_settings
-from app.core.database import get_db, sqlite_write_guard
+from app.core.database import get_db
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.core.rbac import (
@@ -191,6 +190,8 @@ def _serialize_workorder_item(
         "priority_score": t.priority_score if t else 50,
         "priority_band": t.priority_band if t else "MEDIUM",
         "priority_rationale": priority_factors.get("rationale") if isinstance(priority_factors, dict) else None,
+        "affected_households": None if hide_details else ((t.analysis_snapshot_json or {}).get("affected_households") if t else None),
+        "affected_scope": None if hide_details else ((t.analysis_snapshot_json or {}).get("affected_scope") if t else None),
         "sentiment_label": sentiment_info.get("label") if isinstance(sentiment_info, dict) else None,
         "sensitive": bool(t.sensitive) if t else False,
         "identity_hiding": bool(t.identity_hiding) if t else False,
@@ -242,17 +243,16 @@ def get_review_queue(
     ticket_ids = [ticket.ticket_id for ticket in tickets]
 
     def latest_by_ticket(model: Any, key: Any, *criteria: Any) -> dict[str, Any]:
-        rank = func.row_number().over(
-            partition_by=model.ticket_id,
-            order_by=(model.created_at.desc(), key.desc()),
-        )
-        ranked = (
-            db.query(key.label("record_id"), rank.label("position"))
+        records = (
+            db.query(model)
             .filter(model.ticket_id.in_(ticket_ids), *criteria)
-            .subquery()
+            .order_by(model.created_at.desc(), key.desc())
+            .all()
         )
-        records = db.query(model).join(ranked, key == ranked.c.record_id).filter(ranked.c.position == 1)
-        return {record.ticket_id: record for record in records}
+        out: dict[str, Any] = {}
+        for record in records:
+            out.setdefault(record.ticket_id, record)
+        return out
 
     policies = latest_by_ticket(PolicyDecision, PolicyDecision.decision_id)
     risks = latest_by_ticket(RiskAssessment, RiskAssessment.assessment_id)
@@ -297,7 +297,10 @@ def get_review_queue(
             reasoning = pol.reasoning if pol else ""
 
         if search_term:
-            hay = f"{t.ticket_id} {t.category} {t.subcategory} {summary_en} {t.department} {location}".lower()
+            snap_obj = t.analysis_snapshot_json if isinstance(t.analysis_snapshot_json, dict) else {}
+            aff_hh_val = None if (is_restricted and not is_privileged) else snap_obj.get("affected_households")
+            aff_scope_val = None if (is_restricted and not is_privileged) else snap_obj.get("affected_scope")
+            hay = f"{t.ticket_id} {t.category} {t.subcategory} {summary_en} {t.department} {location} {aff_scope_val or ''}".lower()
             if search_term not in hay:
                 continue
 
@@ -315,6 +318,12 @@ def get_review_queue(
                 "priority_score": t.priority_score,
                 "priority_band": t.priority_band,
                 "priority_factors": t.priority_factors_json,
+                "issue_duration": None if (is_restricted and not is_privileged) else (t.analysis_snapshot_json or {}).get("issue_duration"),
+                "duration_text": None if (is_restricted and not is_privileged) else (t.analysis_snapshot_json or {}).get("duration_text"),
+                "affected_people": None if (is_restricted and not is_privileged) else (t.analysis_snapshot_json or {}).get("affected_people"),
+                "affected_households": None if (is_restricted and not is_privileged) else (t.analysis_snapshot_json or {}).get("affected_households"),
+                "affected_households_unit": None if (is_restricted and not is_privileged) else (t.analysis_snapshot_json or {}).get("affected_households_unit"),
+                "affected_scope": None if (is_restricted and not is_privileged) else (t.analysis_snapshot_json or {}).get("affected_scope"),
                 "summary_en": summary_en,
                 "description": desc,
                 "language": t.language,
@@ -383,7 +392,7 @@ def get_review_case_detail(
     timeline = (
         db.query(TicketTimeline)
         .filter(TicketTimeline.ticket_id == ticket_id)
-        .order_by(TicketTimeline.created_at.asc(), TicketTimeline.id.asc())
+        .order_by(TicketTimeline.created_at.asc(), TicketTimeline.event_id.asc())
         .all()
     )
     rag_ev = rag.retrieve_evidence(db, ticket=ticket, actor_role=user.role, log_audit=False)
@@ -403,12 +412,26 @@ def get_review_case_detail(
         "assignee_id": ticket.assignee_id,
         "status": ticket.status,
         "urgency": ticket.urgency,
+        "priority": ticket.priority_band,
         "priority_score": ticket.priority_score,
         "priority_band": ticket.priority_band,
         "priority_factors": ticket.priority_factors_json,
+        "issue_duration": (ticket.analysis_snapshot_json or {}).get("issue_duration"),
+        "duration_text": (ticket.analysis_snapshot_json or {}).get("duration_text"),
+        "affected_people": (ticket.analysis_snapshot_json or {}).get("affected_people"),
+        "affected_households": (ticket.analysis_snapshot_json or {}).get("affected_households"),
+        "affected_households_unit": (ticket.analysis_snapshot_json or {}).get("affected_households_unit"),
+        "affected_scope": (ticket.analysis_snapshot_json or {}).get("affected_scope"),
+        "severity": (ticket.analysis_snapshot_json or {}).get("severity"),
+        "safety_risk": (ticket.analysis_snapshot_json or {}).get("safety_risk"),
+        "priority_reasons": list((ticket.analysis_snapshot_json or {}).get("priority_reasons") or []),
+        "unknown_factors": list((ticket.analysis_snapshot_json or {}).get("unknown_factors") or []),
+        "policy_version": (ticket.analysis_snapshot_json or {}).get("policy_version"),
+        "analysis_snapshot": dict(ticket.analysis_snapshot_json or {}) if ticket.analysis_snapshot_json else None,
         "description": ticket.description_scrubbed,
         "description_en": ticket.summary_en,
         "summary_en": ticket.summary_en,
+        "ai_summary": ticket.summary_en,
         "ai_summary_unverified": True,
         "language": ticket.language,
         "location": ticket.location,
@@ -575,10 +598,27 @@ def perform_review_action_endpoint(
             ticket_id=ticket_id,
             reasoning=req.reason or req.note or f"Rerouted to {req.department_id} by {user.user_id}.",
         )
-        for wo in db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).all():
-            wo.department_id = ticket.department_id
-            wo.department = ticket.department
-            wo.assignee_id = ticket.assignee_id
+        existing_wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).all()
+        if existing_wos:
+            for wo in existing_wos:
+                wo.department_id = ticket.department_id
+                wo.department = ticket.department
+                wo.assignee_id = ticket.assignee_id
+        else:
+            execute_tool(
+                db,
+                tool="workorder.create",
+                params={
+                    "ticket_id": ticket_id,
+                    "status": "ASSIGNED" if not ticket.restricted else "IN_REVIEW",
+                    "notes": req.reason or req.note or f"Rerouted to {ticket.department}.",
+                },
+                actor_type="HUMAN",
+                actor_id=user.user_id,
+                actor_role=user.role,
+                ticket_id=ticket_id,
+                reasoning=f"Created work order on reroute to {ticket.department_id}.",
+            )
         db.commit()
         return {"message": f"Rerouted {ticket_id} to {ticket.department}.", "status": ticket.status, "result": res}
 
@@ -711,8 +751,40 @@ def list_workorders(
         q = q.filter(WorkOrder.status == status_filter.upper())
 
     rows = q.order_by(WorkOrder.created_at.desc()).all()
+    covered_ticket_ids = {wo.ticket_id for wo in rows if wo.ticket_id}
+
+    # Include tickets routed to this department that do not yet have a persisted WorkOrder record
+    # (e.g. tickets mirrored prior to workorder sync or pending triage).
+    tq = db.query(Ticket)
+    if user.role == "department" and user.department_id:
+        tq = tq.filter(Ticket.department_id == user.department_id)
+    elif department_id:
+        tq = tq.filter(Ticket.department_id == department_id)
+    if status_filter:
+        tq = tq.filter(Ticket.status == status_filter.upper())
+    extra_tickets = [
+        t for t in tq.order_by(Ticket.created_at.desc()).all()
+        if t.ticket_id not in covered_ticket_ids
+    ]
+    for t in extra_tickets:
+        rows.append(
+            WorkOrder(
+                work_order_id=t.ticket_id,
+                incident_id=t.incident_id or "",
+                ticket_id=t.ticket_id,
+                department_id=t.department_id,
+                department=t.department,
+                assignee_id=t.assignee_id,
+                status=t.status or "IN_REVIEW",
+                notes="",
+                created_at=t.created_at,
+                updated_at=t.updated_at,
+            )
+        )
+
     if not rows:
         return {"workorders": [], "total": 0}
+    rows.sort(key=lambda w: w.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     t_ids = list({wo.ticket_id for wo in rows if wo.ticket_id})
     tickets_map = (
         {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(t_ids)).all()}
@@ -752,6 +824,41 @@ def list_workorders(
         for wo in rows
     ]
     return {"workorders": items, "total": len(items)}
+
+
+def _resolve_or_create_workorder(db: Session, workorder_id: str, user: User) -> WorkOrder:
+    """Resolve a WorkOrder by ID, or materialize one for a routed Ticket lacking a WorkOrder row."""
+    wo = db.get(WorkOrder, workorder_id)
+    if wo is not None:
+        return wo
+    ticket = db.get(Ticket, workorder_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"WorkOrder '{workorder_id}' not found.")
+    if user.role == "department" and user.department_id and ticket.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
+    existing = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).first()
+    if existing is not None:
+        return existing
+    actor_type = "DEPARTMENT" if user.role == "department" else "HUMAN"
+    res = execute_tool(
+        db,
+        tool="workorder.create",
+        params={
+            "ticket_id": ticket.ticket_id,
+            "status": ticket.status if ticket.status in {"IN_REVIEW", "ASSIGNED", "ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED", "RESOLVED"} else "ASSIGNED",
+            "notes": f"Materialized work order for routed ticket {ticket.ticket_id}.",
+        },
+        actor_type=actor_type,
+        actor_id=user.user_id,
+        actor_role=user.role,
+        ticket_id=ticket.ticket_id,
+        reasoning=f"Materialized missing work order for routed ticket {ticket.ticket_id}.",
+    )
+    db.commit()
+    created = db.get(WorkOrder, res["work_order_id"])
+    if created is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create work order.")
+    return created
 
 
 @router.post("/workorders", status_code=status.HTTP_201_CREATED)
@@ -802,69 +909,68 @@ def _apply_workorder_status(
 
     actor_type = "DEPARTMENT" if user.role == "department" else "HUMAN"
     wo_id = wo.work_order_id
-    with sqlite_write_guard(db, begin_immediate=True):
-        wo = db.get(WorkOrder, wo_id) or wo
-        try:
-            res = execute_tool(
-                db,
-                tool="workorder.update_status",
-                params={
-                    "work_order_id": wo.work_order_id,
-                    "ticket_id": wo.ticket_id,
-                    "status": mapped,
-                    "reason": reason,
-                    "after_photo_url": after_photo_url,
-                    "resolution_note": resolution_note,
-                    "ai_verification": ai_verification,
-                },
-                actor_type=actor_type,
-                actor_id=user.user_id,
-                actor_role=user.role,
-                ticket_id=wo.ticket_id,
-                reasoning=reason or resolution_note or f"WorkOrder {wo.work_order_id} marked {mapped}",
-            )
-        except ToolGatewayError as exc:
-            db.rollback()
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    wo = db.get(WorkOrder, wo_id) or wo
+    try:
+        res = execute_tool(
+            db,
+            tool="workorder.update_status",
+            params={
+                "work_order_id": wo.work_order_id,
+                "ticket_id": wo.ticket_id,
+                "status": mapped,
+                "reason": reason,
+                "after_photo_url": after_photo_url,
+                "resolution_note": resolution_note,
+                "ai_verification": ai_verification,
+            },
+            actor_type=actor_type,
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=wo.ticket_id,
+            reasoning=reason or resolution_note or f"WorkOrder {wo.work_order_id} marked {mapped}",
+        )
+    except ToolGatewayError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        if mapped == "RESOLVED" and not res.get("already_resolved"):
-            ticket = db.get(Ticket, wo.ticket_id)
-            execute_tool(
-                db,
-                tool="webhook.dispatch",
-                params={
-                    "ticket_id": wo.ticket_id,
-                    "work_order_id": wo.work_order_id,
-                    "event_type": "ticket.resolved",
-                    "department_id": wo.department_id,
-                    "webhook_idempotency_key": f"wh-ticket-resolved-{wo.work_order_id}-{wo.ticket_id}",
-                },
-                actor_type=actor_type,
-                actor_id=user.user_id,
-                actor_role=user.role,
-                ticket_id=wo.ticket_id,
-                reasoning="Dispatched ticket.resolved webhook after department resolution.",
-            )
-            if ticket and ticket.incident_id:
-                inc = db.get(Incident, ticket.incident_id)
-                if inc is not None:
-                    execute_tool(
-                        db,
-                        tool="notify.bulk",
-                        params={
-                            "incident_id": inc.incident_id,
-                            "event_type": "RESOLVED_PENDING_CITIZEN",
-                            "message": f"Department resolved {wo.work_order_id}. Please Confirm or Dispute in the app.",
-                        },
-                        actor_type=actor_type,
-                        actor_id=user.user_id,
-                        actor_role=user.role,
-                        ticket_id=wo.ticket_id,
-                        reasoning="Notified citizen(s) to confirm or dispute resolution.",
-                    )
+    if mapped == "RESOLVED" and not res.get("already_resolved"):
+        ticket = db.get(Ticket, wo.ticket_id)
+        execute_tool(
+            db,
+            tool="webhook.dispatch",
+            params={
+                "ticket_id": wo.ticket_id,
+                "work_order_id": wo.work_order_id,
+                "event_type": "ticket.resolved",
+                "department_id": wo.department_id,
+                "webhook_idempotency_key": f"wh-ticket-resolved-{wo.work_order_id}-{wo.ticket_id}",
+            },
+            actor_type=actor_type,
+            actor_id=user.user_id,
+            actor_role=user.role,
+            ticket_id=wo.ticket_id,
+            reasoning="Dispatched ticket.resolved webhook after department resolution.",
+        )
+        if ticket and ticket.incident_id:
+            inc = db.get(Incident, ticket.incident_id)
+            if inc is not None:
+                execute_tool(
+                    db,
+                    tool="notify.bulk",
+                    params={
+                        "incident_id": inc.incident_id,
+                        "event_type": "RESOLVED_PENDING_CITIZEN",
+                        "message": f"Department resolved {wo.work_order_id}. Please Confirm or Dispute in the app.",
+                    },
+                    actor_type=actor_type,
+                    actor_id=user.user_id,
+                    actor_role=user.role,
+                    ticket_id=wo.ticket_id,
+                    reasoning="Notified citizen(s) to confirm or dispute resolution.",
+                )
 
-        db.commit()
-        db.refresh(wo)
+    db.commit()
+    db.refresh(wo)
     return _serialize_workorder_item(db, wo, user.role)
 
 
@@ -876,9 +982,7 @@ def update_workorder_status_endpoint(
     user: User = Depends(require_department_or_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    wo = db.get(WorkOrder, workorder_id)
-    if wo is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"WorkOrder '{workorder_id}' not found.")
+    wo = _resolve_or_create_workorder(db, workorder_id, user)
 
     ai_check = None
     if body.status.strip().lower() in {"resolve", "resolved", "completed"} and body.after_photo_url:
@@ -909,9 +1013,7 @@ def accept_workorder_endpoint(
     user: User = Depends(require_department_or_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    wo = db.get(WorkOrder, workorder_id)
-    if wo is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WorkOrder not found.")
+    wo = _resolve_or_create_workorder(db, workorder_id, user)
     item = _apply_workorder_status(
         db,
         wo=wo,
@@ -930,9 +1032,7 @@ async def resolve_workorder_endpoint(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Resolve workorder with optional multipart after-photo upload OR JSON payload + AI photo check."""
-    wo = db.get(WorkOrder, workorder_id)
-    if wo is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WorkOrder not found.")
+    wo = _resolve_or_create_workorder(db, workorder_id, user)
     if user.role == "department" and user.department_id and wo.department_id != user.department_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
 

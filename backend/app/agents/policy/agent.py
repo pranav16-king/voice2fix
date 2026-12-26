@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.core.nlp import (
     detect_language,
@@ -20,8 +20,13 @@ from app.core.nlp import (
 )
 from app.core.audit import log_ai_audit
 from app.core.llm import get_llm_client
+from app.core.priority import (
+    POLICY_ENGINE_VERSION,
+    compute_priority,
+    resolve_priority_thresholds,
+)
 from app.core.tracing import observe_agent, record_local_span, trace_span
-from app.db.models import CategoryMaster, Incident, PolicyConfig, PolicyDecision, Ticket, TicketTimeline
+from app.db.models import CategoryMaster, Department, Incident, PolicyConfig, PolicyDecision, Ticket, TicketTimeline
 
 _URGENCY_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 _URGENCY_VAL = {"LOW": 0.25, "MEDIUM": 0.50, "HIGH": 0.75, "CRITICAL": 1.0}
@@ -78,55 +83,27 @@ def compute_holistic_priority(
     urgency: str,
     text_en: str,
     location: str,
+    original_text: str = "",
+    duration_text: str | None = None,
+    affected_households: int | None = None,
+    has_verified_evidence: bool = False,
+    policy_config: PolicyConfig | None = None,
 ) -> dict[str, Any]:
-    """Compute holistic priority = 100*(0.40*severity + 0.35*urgency + 0.25*affected_population).
+    """Delegate exclusively to the centralized priority engine (single source of truth).
 
     Responsible AI invariant (D-07 / RT-05): duplicate report count is NEVER an input.
     """
-    base_sev = _SEVERITY_BASE.get((master_row.default_priority if master_row else "MEDIUM").upper(), 0.52)
-    lower = f"{text_en} {location}".lower()
-    if any(w in lower for w in ("child", "harassment", "exposed wire", "live wire", "threat", "assault", "flood", "hospital")):
-        base_sev = max(base_sev, 0.90)
-    elif any(w in lower for w in ("slipping", "accident", "leak", "contaminated", "school")):
-        base_sev = max(base_sev, 0.75)
-    severity = round(_clamp(base_sev, 0.1, 1.0), 3)
-
-    urg_key = (urgency or "MEDIUM").strip().upper()
-    urg_val = _URGENCY_VAL.get(urg_key, 0.50)
-
-    if any(w in lower for w in ("district", "taluka", "entire city", "highway", "hospital", "main pipeline")):
-        pop = 0.90
-    elif any(w in lower for w in ("ward", "village", "road", "market", "colony", "school", "bus stop", "nagar")):
-        pop = 0.75
-    elif any(w in lower for w in ("street", "gate", "building", "hostel", "block", "lane")):
-        pop = 0.55
-    else:
-        pop = 0.35
-
-    score = round(100.0 * (0.40 * severity + 0.35 * urg_val + 0.25 * pop), 1)
-    if score >= 80.0:
-        band = "CRITICAL"
-    elif score >= 60.0:
-        band = "HIGH"
-    elif score >= 35.0:
-        band = "MEDIUM"
-    else:
-        band = "LOW"
-
-    return {
-        "score": score,
-        "band": band,
-        "factors": {
-            "severity": severity,
-            "urgency": urg_val,
-            "affected_population": pop,
-            "excludes_group_count": True,
-            "rationale": (
-                f"Severity {severity:.2f} (40%) + Urgency {urg_val:.2f} (35%) + "
-                f"Affected population {pop:.2f} (25%); duplicate submission count excluded."
-            ),
-        },
-    }
+    return compute_priority(
+        master_row=master_row,
+        urgency=urgency,
+        text_en=text_en,
+        original_text=original_text,
+        location=location,
+        duration_text=duration_text,
+        affected_households=affected_households,
+        has_verified_evidence=has_verified_evidence,
+        policy_config=policy_config,
+    )
 
 
 def _find_master_row(db: Session, ticket: Ticket) -> CategoryMaster | None:
@@ -157,6 +134,7 @@ def evaluate_policy(
     is_possibly_sensitive: bool = False,
     intake_confidence: float = 0.0,
     config_override: dict[str, Any] | None = None,
+    priority_snapshot: dict[str, Any] | None = None,
     persist: bool = True,
     trace_id: str | None = None,
 ) -> dict[str, Any]:
@@ -182,13 +160,14 @@ def evaluate_policy(
     top_sim = float(rag.get("top_similarity") or 0.0)
     sup_cases = int(rag.get("supporting_cases") or 0)
     res_rate = float(rag.get("resolution_rate") or 0.0)
+    # Exact documented RAG support factor: R = clamp(0.5*T + 0.3*min(N/3, 1) + 0.2*Q, 0.5, 1.0).
+    # Zero inflation when RAG returns empty/missing evidence (no synthetic 0.75 + 0.25*R floor lift).
     rag_support_factor = round(
         _clamp(0.5 * top_sim + 0.3 * min(sup_cases / 3.0, 1.0) + 0.2 * res_rate, 0.5, 1.0),
         4,
     )
-    # Calibrate confidence multiplier so low-sim hashed embeddings don't drag valid routine intake below 0.60,
-    # while still keeping full rag_support_factor visible and gating AUTO_RESOLVE strictly on top_sim & count.
-    rag_confidence_scale = round(0.75 + 0.25 * rag_support_factor, 4)
+    rag_confidence_scale = rag_support_factor
+    rag_missing_evidence = sup_cases == 0 and top_sim == 0.0
 
     with trace_span(
         "policy_evaluate",
@@ -203,15 +182,61 @@ def evaluate_policy(
         check_conf = 0.85
         final_conf = round(_clamp(intake_confidence * rag_confidence_scale, 0.0, 1.0), 4)
         master_row: CategoryMaster | None = None
+        priority_reassessed = False
+        previous_priority: dict[str, Any] | None = None
+        current_policy_ver = f"{POLICY_ENGINE_VERSION}:cfg-v{cfg.version}" if getattr(cfg, "version", None) is not None else POLICY_ENGINE_VERSION
 
         try:
             master_row = _find_master_row(db, ticket)
-            priority_info = compute_holistic_priority(
+            recomputed_priority = compute_holistic_priority(
                 master_row=master_row,
                 urgency=ticket.urgency,
                 text_en=ticket.summary_en or ticket.description_scrubbed,
+                original_text=ticket.description_scrubbed or ticket.description or "",
                 location=ticket.location,
+                policy_config=cfg,
             )
+            if (
+                priority_snapshot
+                and isinstance(priority_snapshot, dict)
+                and priority_snapshot.get("policy_version") == current_policy_ver
+                and priority_snapshot.get("priority") in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+                and priority_snapshot.get("priority_score") is not None
+                and not config_override
+            ):
+                snap_band = str(priority_snapshot["priority"]).upper()
+                snap_score = float(priority_snapshot["priority_score"])
+                # Reassess ONLY if a genuine safety-hazard override escalated beyond the reviewed snapshot.
+                if recomputed_priority["band"] == "CRITICAL" and snap_band != "CRITICAL":
+                    priority_reassessed = True
+                    previous_priority = {"priority": snap_band, "priority_score": snap_score}
+                    priority_info = recomputed_priority
+                    priority_info["reassessment_reason"] = (
+                        "Immediate public safety risk indicator triggered reassessment above reviewed draft priority."
+                    )
+                else:
+                    priority_info = {
+                        "priority": snap_band,
+                        "band": snap_band,
+                        "priority_score": snap_score,
+                        "score": snap_score,
+                        "severity": priority_snapshot.get("severity") or recomputed_priority["severity"],
+                        "safety_risk": priority_snapshot.get("safety_risk") or recomputed_priority["safety_risk"],
+                        "urgency": priority_snapshot.get("urgency") or ticket.urgency,
+                        "priority_reasons": list(priority_snapshot.get("priority_reasons") or recomputed_priority["priority_reasons"]),
+                        "unknown_factors": list(priority_snapshot.get("unknown_factors") or recomputed_priority["unknown_factors"]),
+                        "factors": dict(priority_snapshot.get("priority_factors") or recomputed_priority["factors"]),
+                        "thresholds": dict(priority_snapshot.get("thresholds") or resolve_priority_thresholds(cfg)),
+                        "policy_version": current_policy_ver,
+                    }
+            else:
+                if priority_snapshot and isinstance(priority_snapshot, dict):
+                    old_band = str(priority_snapshot.get("priority") or "").upper()
+                    old_score = priority_snapshot.get("priority_score")
+                    if old_band and (old_band != recomputed_priority["band"] or old_score != recomputed_priority["priority_score"]):
+                        priority_reassessed = True
+                        previous_priority = {"priority": old_band, "priority_score": old_score}
+                priority_info = recomputed_priority
 
             # Prompt injection check inside ticket text (always treated strictly as data)
             cleaned_text, injection_seen = strip_prompt_injections(ticket.description_scrubbed or ticket.summary_en)
@@ -312,9 +337,16 @@ def evaluate_policy(
                         f"rule R-05 sends to human review. AI-generated, unverified."
                     )
                 else:
+                    dept_row = db.get(Department, master_row.responsible_department_id)
+                    dept_active = (
+                        dept_row is not None
+                        and bool(getattr(dept_row, "is_active", True))
+                        and dept_row.department_id != "D009"
+                    )
                     urg_ok = _URGENCY_RANK.get(ticket.urgency.upper(), 2) <= _URGENCY_RANK.get(max_auto_urg, 2)
                     auto_eligible = (
                         auto_resolve_enabled
+                        and dept_active
                         and master_row.auto_resolution_allowed
                         and final_conf >= auto_min_conf
                         and top_sim >= rag_min_sim
@@ -323,7 +355,14 @@ def evaluate_policy(
                         and urg_ok
                         and not ticket.was_disputed
                     )
-                    if auto_eligible:
+                    if not dept_active:
+                        decision_str = "HUMAN_REVIEW"
+                        rule_applied = "R-07"
+                        reasoning = (
+                            f"Responsible department {master_row.responsible_department_id} is inactive or requires "
+                            f"manual coordination; routed to human review. AI-generated, unverified."
+                        )
+                    elif auto_eligible:
                         decision_str = "AUTO_RESOLVE"
                         rule_applied = "P-AUTO"
                         reasoning = (
@@ -357,10 +396,7 @@ def evaluate_policy(
         identity_flag = bool(master_row.identity_hiding) if master_row else bool(ticket.identity_hiding)
         restricted_flag = bool(sensitive_flag or identity_flag or is_possibly_sensitive or ticket.restricted)
         if master_row:
-            bands = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
             default = master_row.default_priority.upper()
-            if default in bands and priority_info["band"] in bands:
-                priority_info["band"] = max(default, priority_info["band"], key=bands.index)
             if (not master_row.auto_resolution_allowed or default == "CRITICAL") and decision_str.startswith("AUTO"):
                 decision_str = "HUMAN_REVIEW"
                 rule_applied = "R-06"
@@ -370,6 +406,13 @@ def evaluate_policy(
             "intake": round(intake_confidence, 4),
             "category_match": round(check_conf, 4),
             "rag": round(rag_support_factor, 4),
+            "rag_support": round(rag_support_factor, 4),
+            "rag_top_similarity": round(top_sim, 4),
+            "rag_supporting_cases": sup_cases,
+            "rag_resolution_rate": round(res_rate, 4),
+            "missing_evidence": rag_missing_evidence,
+            "formula_version": "policy-conf-v1",
+            "formula": "min(intake, category_match) * clamp(0.5*T + 0.3*min(N/3,1) + 0.2*Q, 0.5, 1.0)",
             "final": round(final_conf, 4),
         }
 
@@ -485,6 +528,9 @@ def evaluate_policy(
             "rule_text": rule_text,
             "confidence": conf_breakdown,
             "priority": priority_info,
+            "priority_reassessed": priority_reassessed,
+            "previous_priority": previous_priority,
+            "policy_version": current_policy_ver,
             "reasoning": reasoning,
             "sensitive": sensitive_flag,
             "identity_hiding": identity_flag,

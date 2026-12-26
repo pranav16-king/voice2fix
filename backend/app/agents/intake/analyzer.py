@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.core.translate import translate_text, translate_texts
 from app.db.models import CategoryMaster, Department, Draft
@@ -63,9 +63,12 @@ def build_live_voice_analysis_and_reply(
     is_patch: bool = False,
     changed_fields: list[str] | None = None,
     response_language: str | None = None,
+    readiness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build real grounded live voice analysis + dynamically translated chat & TTS response."""
+    """Build real grounded live voice analysis + dynamically translated officer reply."""
     payload = draft.payload_json or {}
+    mem = payload.get("memory") if isinstance(payload.get("memory"), dict) else {}
+    facts = mem.get("facts") if isinstance(mem.get("facts"), dict) else {}
     draft_lang = draft.language if draft.language in {"en", "mr", "hi"} else "en"
     lang = _resolve_response_language(response_language or payload.get("response_language"), draft_lang)
     routing = draft_routing(db, draft)
@@ -73,48 +76,64 @@ def build_live_voice_analysis_and_reply(
     cat_raw = draft.category or "General"
     sub_display = draft.subcategory or ""
     issue_label = f"{cat_raw} · {sub_display}" if sub_display else cat_raw
-    urg_label = (draft.urgency or "MEDIUM").strip().capitalize()
+    snap = payload.get("analysis_snapshot") if isinstance(payload.get("analysis_snapshot"), dict) else {}
+    pri_val = str(snap.get("priority") or draft.urgency or "MEDIUM").strip().upper()
+    pri_label = pri_val.capitalize()
+    pri_score = snap.get("priority_score")
     conf_pct = round(float(draft.confidence or 0.0) * 100)
-    missing = [m for m in (draft.missing_details_json or []) if m != "photo_optional"]
-    missing_prompts = [_MISSING_DETAIL_PHRASES[m] for m in missing if m in _MISSING_DETAIL_PHRASES]
     location_txt = (draft.location or "").strip()
-    location_prompt = (
-        "Where is the issue? Say or type the locality and taluka, "
-        "or use current location on the draft if you are there."
-    )
+    conv_state = str((readiness or {}).get("conversation_state") or mem.get("conversation_state") or "COLLECTING_DETAILS")
+    next_q = (readiness or {}).get("next_question") or mem.get("last_asked_question")
+    ready_for_review = bool((readiness or {}).get("ready_for_review")) or conv_state in {
+        "READY_FOR_REVIEW",
+        "AWAITING_CITIZEN_CONFIRMATION",
+    }
 
     if is_patch:
         changed = changed_fields or ["details"]
         changed_str = ", ".join(changed)
+        if next_q:
+            bot_message_en = (
+                f"Updated draft {draft.draft_id} (v{draft.version}) for {changed_str}. "
+                f"{next_q}"
+            )
+            speak_text_en = f"Updated {changed_str}. {next_q}"
+        else:
+            bot_message_en = (
+                f"Updated draft {draft.draft_id} (v{draft.version}) for {changed_str}. "
+                f"Department: {dept_name}, Priority: {pri_label}. "
+                "Please review the updated draft and say 'Submit grievance' to submit, or tell me if you want to change anything."
+            )
+            speak_text_en = (
+                f"I updated your draft for {changed_str}. Please review it and say Submit grievance if everything is correct."
+            )
+    elif ready_for_review and not next_q:
+        loc_line = f"Location: {location_txt}" if location_txt else "Location: missing"
         bot_message_en = (
-            f"Updated draft {draft.draft_id} (v{draft.version}) for {changed_str}. "
-            f"Department: {dept_name}, Urgency: {urg_label}."
-            + ("" if location_txt else " " + location_prompt)
+            f"I have collected the required information and prepared draft {draft.draft_id} (v{draft.version}) for your review:\n"
+            f"• Category: {issue_label} ({conf_pct}% confidence)\n"
+            f"• Department: {dept_name} | Priority: {pri_label}\n"
+            f"• {loc_line}\n"
+            "Please review the details. You can say 'Submit grievance' to submit it, or tell me if you want to change anything."
         )
         speak_text_en = (
-            f"I have updated your draft. Assigned department is {dept_name} with {urg_label} urgency. "
-            + (f"Location is set to {location_txt}. " if location_txt else "")
-            + ("Review and confirm whenever you are ready." if location_txt else location_prompt)
+            f"Your {cat_raw} draft is ready for review, assigned to {dept_name}. "
+            "Please check the details and say Submit grievance to submit, or tell me what to change."
         )
     else:
         loc_line = f"Location: {location_txt}" if location_txt else "Location: missing"
-        ask_line = (
-            location_prompt if not location_txt else
-            f"Could you also share {', '.join(missing_prompts)}?"
-            if missing_prompts
-            else "Please review the draft below, attach an optional photo, and confirm to submit."
-        )
+        ask_line = str(next_q or "Could you tell me the locality and taluka where this issue is happening?").strip()
         bot_message_en = (
-            f"Draft {draft.draft_id} is ready for your review:\n"
+            f"Draft {draft.draft_id} (v{draft.version}) updated:\n"
             f"• Category: {issue_label} ({conf_pct}% confidence)\n"
-            f"• Department: {dept_name} | Urgency: {urg_label}\n"
+            f"• Department: {dept_name} | Priority: {pri_label}\n"
             f"• {loc_line}\n"
             f"{ask_line}"
         )
         speak_text_en = (
-            f"I understood your complaint under {cat_raw}, routed to {dept_name} with {urg_label} urgency. "
-            + (f"Location detected is {location_txt}. " if location_txt else "")
-            + ask_line
+            f"Routed to {dept_name}. {ask_line}"
+            if int(draft.version or 1) == 1
+            else ask_line
         )
 
     if lang != "en":
@@ -139,7 +158,27 @@ def build_live_voice_analysis_and_reply(
         "verbatim_transcript": payload.get("verbatim_transcript"),
         "corrected_transcript": payload.get("corrected_transcript") or draft.description or "",
         "duration_text": payload.get("duration_text"),
+        "issue_duration": payload.get("issue_duration") or (
+            (payload.get("analysis_snapshot") or {}).get("issue_duration")
+            if isinstance(payload.get("analysis_snapshot"), dict)
+            else None
+        ),
+        "affected_people": payload.get("affected_people") or (
+            (payload.get("analysis_snapshot") or {}).get("affected_people")
+            if isinstance(payload.get("analysis_snapshot"), dict)
+            else None
+        ),
         "affected_households": payload.get("affected_households"),
+        "affected_households_unit": payload.get("affected_households_unit") or (
+            (payload.get("analysis_snapshot") or {}).get("affected_households_unit")
+            if isinstance(payload.get("analysis_snapshot"), dict)
+            else None
+        ),
+        "affected_scope": payload.get("affected_scope") or (
+            (payload.get("analysis_snapshot") or {}).get("affected_scope")
+            if isinstance(payload.get("analysis_snapshot"), dict)
+            else None
+        ),
         "category_id": draft.category_id,
         "category": draft.category,
         "subcategory": draft.subcategory,
@@ -150,7 +189,14 @@ def build_live_voice_analysis_and_reply(
         "identity_hiding": routing["identity_hiding"],
         "auto_resolution_allowed": routing["auto_resolution_allowed"],
         "urgency": draft.urgency,
+        "priority": pri_val,
+        "priority_band": pri_val,
+        "priority_score": pri_score,
         "location": location_txt,
+        "district": str(facts.get("district") or "").strip(),
+        "landmark": str(facts.get("landmark") or "").strip(),
+        "street": str(facts.get("street") or "").strip(),
+        "conversation_state": conv_state,
         "broad_location_taluka": (draft.broad_location_taluka or "").strip(),
         "broad_location_locality": (draft.broad_location_locality or "").strip(),
         "sentiment": sentiment,

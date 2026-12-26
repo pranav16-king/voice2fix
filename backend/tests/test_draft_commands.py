@@ -17,16 +17,14 @@ def test_explicit_draft_command(phrase, expected):
 
 
 def test_actions_target_only_current_open_draft():
+    import mongomock
     from fastapi import HTTPException
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import Session
 
     from app.api.chat import ChatMessageRequest, chat_message
-    from app.db.models import Base, Draft, User
+    from app.core.mongo_orm import MongoSession
+    from app.db.models import Draft, User
 
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    with Session(engine) as db:
+    with MongoSession(mongomock.MongoClient()["draft_cmd_test"]) as db:
         owner = User(user_id="owner")
         draft = Draft(draft_id="draft", session_id="session", user_id=owner.user_id,
                       language="en", status="DRAFT", description="Road surface")

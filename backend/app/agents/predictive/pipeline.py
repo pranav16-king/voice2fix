@@ -17,8 +17,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import case, func
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session, func
 
 from app.db.models import GrievanceHistory, RiskAssessment, Ticket
 from app.services.vector import get_vector_store
@@ -42,38 +41,22 @@ def _record_last_run(info: dict[str, Any]) -> None:
 
 def get_pipeline_status(db: Session) -> dict[str, Any]:
     """Return live counts of historical + new live grievance data feeding Agent 05."""
-    arch_total, arch_res = db.query(
-        func.count(GrievanceHistory.grievance_id),
-        func.sum(
-            case(
-                (
-                    func.lower(func.coalesce(GrievanceHistory.status, "")).in_(tuple(_RESOLVED_HIST))
-                    & GrievanceHistory.resolution_date.isnot(None),
-                    1,
-                ),
-                else_=0,
-            )
-        ),
-    ).one()
-    archive_total = int(arch_total or 0)
-    archive_resolved = int(arch_res or 0)
+    hist_rows = db.query(GrievanceHistory.status, GrievanceHistory.resolution_date).all()
+    archive_total = len(hist_rows)
+    archive_resolved = sum(
+        1
+        for st, rdate in hist_rows
+        if str(st or "").strip().lower() in _RESOLVED_HIST and rdate is not None
+    )
     archive_unresolved = archive_total - archive_resolved
 
-    lv_total, lv_res = db.query(
-        func.count(Ticket.ticket_id),
-        func.sum(
-            case(
-                (
-                    func.upper(func.coalesce(Ticket.status, "")).in_(tuple(_RESOLVED_LIVE))
-                    | Ticket.resolved_at.isnot(None),
-                    1,
-                ),
-                else_=0,
-            )
-        ),
-    ).one()
-    live_total = int(lv_total or 0)
-    live_resolved = int(lv_res or 0)
+    live_rows = db.query(Ticket.status, Ticket.resolved_at).all()
+    live_total = len(live_rows)
+    live_resolved = sum(
+        1
+        for st, rat in live_rows
+        if str(st or "").strip().upper() in _RESOLVED_LIVE or rat is not None
+    )
     live_unresolved = live_total - live_resolved
     risk_rows_count = int(db.query(func.count(RiskAssessment.assessment_id)).scalar() or 0)
 

@@ -21,8 +21,7 @@ from app.core.database import get_session_factory, init_db, reset_engine_for_tes
 from app.core.rbac import get_current_user
 from app.core.security import hash_password
 from app.db.models import CategoryMaster, ChatSessionMessage, Department, Draft, Ticket, User
-from app.voice import session as voice_session, usage as voice_usage
-from app.voice.streaming import SentenceChunker
+from app.core.streaming import SentenceChunker
 
 
 class StreamingChunkerTests(unittest.TestCase):
@@ -67,12 +66,10 @@ class StreamingAndScaleTests(unittest.IsolatedAsyncioTestCase):
         self._tmp = Path(tempfile.mkdtemp(prefix="v2f_stream_"))
         self._prev_env = {
             k: os.environ.get(k)
-            for k in ("APP_ENV", "SQLITE_PATH", "DATABASE_URL", "MONGODB_URI", "QDRANT_URL", "QDRANT_LOCAL_PATH", "GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY")
+            for k in ("APP_ENV", "MONGODB_URI", "QDRANT_URL", "QDRANT_LOCAL_PATH", "GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY")
         }
         os.environ.update(
             APP_ENV="test",
-            SQLITE_PATH=str(self._tmp / "s.db"),
-            DATABASE_URL="",
             MONGODB_URI="",
             QDRANT_URL="",
             QDRANT_LOCAL_PATH=str(self._tmp / "q"),
@@ -80,8 +77,11 @@ class StreamingAndScaleTests(unittest.IsolatedAsyncioTestCase):
             OPENROUTER_API_KEY="",
             GEMINI_API_KEY="",
         )
+        import mongomock
+        from app.core.mongo import set_mongo_database_for_tests
         get_settings.cache_clear()
         reset_engine_for_tests()
+        set_mongo_database_for_tests(mongomock.MongoClient()["voice2fix_stream_test"])
         init_db(force=True)
         with get_session_factory()() as db:
             db.add(Department(
@@ -186,36 +186,7 @@ class StreamingAndScaleTests(unittest.IsolatedAsyncioTestCase):
         finally:
             app.dependency_overrides.pop(get_current_user, None)
 
-    async def test_session_assistant_chunk_dedup_and_single_final_end(self):
-        emitted: list[dict] = []
-
-        class _WS:
-            async def send_json(self, data):
-                emitted.append(data)
-
-        u = voice_usage.Usage()
-        sess = voice_session.Session(_WS(), "fake", u)
-        sess.turn = 1
-        seen: list[tuple[list[str], bool]] = []
-
-        async def _fake_speak(clauses, tag, gen, *, emit_end=True):
-            seen.append((clauses, emit_end))
-            if emit_end:
-                await sess.emit("audio.end", generation=gen)
-
-        sess.speak = _fake_speak  # type: ignore[method-assign]
-        async with asyncio.TaskGroup() as tg:
-            sess.tasks = tg
-            await sess.control({"session": sess.id, "seq": 1, "turn": 1, "type": "assistant.chunk", "chunk_idx": 0, "text": "First phrase.", "language": "en-IN", "final": False})
-            # Duplicate chunk_idx=0 must be ignored.
-            await sess.control({"session": sess.id, "seq": 2, "turn": 1, "type": "assistant.chunk", "chunk_idx": 0, "text": "Duplicate.", "language": "en-IN", "final": False})
-            await sess.control({"session": sess.id, "seq": 3, "turn": 1, "type": "assistant.chunk", "chunk_idx": 1, "text": "Second phrase.", "language": "en-IN", "final": True})
-            await asyncio.sleep(0.05)
-            sess.interrupt()
-        self.assertEqual(seen, [(["First phrase."], False), (["Second phrase."], True)])
-        self.assertEqual(sum(1 for e in emitted if e["type"] == "audio.end"), 1)
-
-    def test_concurrent_id_gen_and_confirm_race_and_usage_window(self):
+    def test_concurrent_id_gen_and_confirm_race(self):
         from app.agents.intake.agent import _next_draft_id, _next_ticket_id, confirm_draft_and_run_pipeline
 
         # 1. ID generator: 24 threads -> 24 unique drafts & 24 unique tickets
@@ -284,12 +255,3 @@ class StreamingAndScaleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(returned)), 1)
         with get_session_factory()() as db:
             self.assertEqual(db.query(Ticket).filter(Ticket.draft_id == "DRF-CONC-1").count(), 1)
-
-        # 3. Usage limiter resets cleanly after 1 hour even when active
-        u = voice_usage.get_budget("usr-win-test")
-        u.starts = 60
-        u.chars = 4000
-        u.since -= 3601.0
-        u.reserve(chars=10)
-        self.assertEqual(u.chars, 10)
-        self.assertEqual(u.starts, 0)

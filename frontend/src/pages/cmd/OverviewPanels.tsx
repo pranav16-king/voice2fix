@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -255,14 +255,19 @@ export function District({ rows, now, days }: PanelProps & { days: number }) {
 export function Queue({ rows, now, privileged }: PanelProps & { privileged: boolean }) {
   const [filter, choose] = useState('All');
   const [page, go] = useState(0);
+  const [liveNow, setLiveNow] = useState(now);
+  useEffect(() => {
+    const id = window.setInterval(() => setLiveNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const categories = distribution(rows).map((group) => group.name);
   const tabs: [string, Ticket[]][] = [
     ['All', rows],
     ['Auto-resolved', rows.filter(automatic)],
     ['Human review', rows.filter(reviewing)],
     ['Duplicates', rows.filter(duplicate)],
-    ['SLA risk', rows.filter((t) => atRisk(t) || overdue(t, now))],
+    ['SLA risk', rows.filter((t) => atRisk(t) || overdue(t, liveNow))],
   ];
-  const categories = distribution(rows).map((group) => group.name);
   const filtered = tabs.find(([name]) => name === filter)![1];
   const pages = Math.ceil(filtered.length / 5);
   const index = Math.max(0, Math.min(page, pages - 1));
@@ -356,7 +361,7 @@ export function Queue({ rows, now, privileged }: PanelProps & { privileged: bool
                         {status}
                       </span>
                     </td>
-                    <td className={overdue(t, now) ? 'late' : ''}>{remaining(t, now)}</td>
+                    <td className={`tabular-nums whitespace-nowrap ${overdue(t, liveNow) ? 'late' : ''}`}>{remaining(t, liveNow)}</td>
                   </tr>
                 );
               })}

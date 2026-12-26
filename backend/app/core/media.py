@@ -10,10 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.database import mirror_to_mongo
+from app.core.mongo_orm import Session
 from app.db.models import Attachment
 
 logger = logging.getLogger(__name__)
@@ -202,22 +201,6 @@ def store_media_attachment(
         db.refresh(row)
     else:
         db.flush()
-
-    mirror_to_mongo(
-        "attachments",
-        row.att_id,
-        {
-            "att_id": row.att_id,
-            "filename": row.filename,
-            "original_filename": original_filename,
-            "sha256": row.sha256,
-            "file_uri": row.file_uri,
-            "thumbnail_uri": row.thumbnail_uri,
-            "storage_backend": row.storage_backend,
-            "draft_id": draft_id,
-            "ticket_id": ticket_id,
-        },
-    )
 
     return {
         "att_id": row.att_id,

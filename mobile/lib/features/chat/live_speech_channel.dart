@@ -57,7 +57,67 @@ class LiveSpeechChannel {
       MethodChannel('com.voice2fix.civic/speech');
   static const EventChannel _events =
       EventChannel('com.voice2fix.civic/speech_events');
+  static const MethodChannel _duplexChannel =
+      MethodChannel('com.voice2fix.civic/duplex');
   final WebSpeechBridge _webSpeech = WebSpeechBridge();
+  void Function()? _onBargeIn;
+  void Function(double level)? _onBargeInLevel;
+  bool _duplexHandlerAttached = false;
+  bool _bargeInActive = false;
+
+  void _ensureDuplexHandler() {
+    if (_duplexHandlerAttached || kIsWeb) return;
+    _duplexHandlerAttached = true;
+    _duplexChannel.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'barge_in':
+          _bargeInActive = false;
+          _onBargeIn?.call();
+          break;
+        case 'barge_in_level':
+          final raw = call.arguments;
+          if (raw is num) {
+            _onBargeInLevel?.call(raw.toDouble().clamp(0.05, 1.0));
+          }
+          break;
+        default:
+          break;
+      }
+    });
+  }
+
+  /// Starts native Android hardware-AEC barge-in VAD monitor while TTS plays.
+  /// Audio never touches disk or SpeechRecognizer (zero self-listening).
+  Future<bool> startBargeInMonitor({
+    required void Function() onBargeIn,
+    void Function(double level)? onLevel,
+  }) async {
+    if (kIsWeb) return false;
+    _onBargeIn = onBargeIn;
+    _onBargeInLevel = onLevel;
+    _ensureDuplexHandler();
+    try {
+      final ok = await _duplexChannel.invokeMethod<bool>('startBargeInMonitor');
+      _bargeInActive = ok == true;
+      return _bargeInActive;
+    } on MissingPluginException {
+      _bargeInActive = false;
+      return false;
+    } catch (_) {
+      _bargeInActive = false;
+      return false;
+    }
+  }
+
+  Future<void> stopBargeInMonitor() async {
+    _onBargeIn = null;
+    _onBargeInLevel = null;
+    if (kIsWeb || !_bargeInActive) return;
+    _bargeInActive = false;
+    try {
+      await _duplexChannel.invokeMethod<void>('stopBargeInMonitor');
+    } catch (_) {}
+  }
 
   void unlockAudioGesture() {
     if (kIsWeb) {

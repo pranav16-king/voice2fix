@@ -59,10 +59,51 @@ class AppStrings {
   ]) =>
       AppStrings._(language, translations);
 
+  static const Map<String, Map<String, String>> _draftFieldFallbacks = {
+    'mr': {
+      'Issue Duration': 'समस्येचा कालावधी',
+      'People Affected': 'प्रभावित व्यक्तींची संख्या',
+      'Priority': 'प्राधान्य',
+      'Low': 'कमी',
+      'Medium': 'मध्यम',
+      'High': 'उच्च',
+      'Critical': 'अत्यंत गंभीर',
+      'Pending Assessment': 'मूल्यांकन प्रलंबित',
+      'Not specified': 'नमूद केलेले नाही',
+    },
+    'hi': {
+      'Issue Duration': 'समस्या की अवधि',
+      'People Affected': 'प्रभावित लोगों की संख्या',
+      'Priority': 'प्राथमिकता',
+      'Low': 'कम',
+      'Medium': 'मध्यम',
+      'High': 'उच्च',
+      'Critical': 'अत्यंत गंभीर',
+      'Pending Assessment': 'मूल्यांकन लंबित',
+      'Not specified': 'उल्लेख नहीं किया गया',
+    },
+  };
+
   String _t(String en) {
     if (language == AppLanguage.en) return en;
     final translated = _translations[en.trim()];
-    return (translated != null && translated.trim().isNotEmpty) ? translated : en;
+    if (translated != null && translated.trim().isNotEmpty) return translated;
+    return _draftFieldFallbacks[language.code]?[en.trim()] ?? en;
+  }
+
+  /// Resolve a localized draft field label/value using an explicit draft language code.
+  String draftFieldText(String en, String draftLangCode) {
+    final code = draftLangCode.trim().toLowerCase();
+    if (code.startsWith('mr')) {
+      return _draftFieldFallbacks['mr']?[en.trim()] ?? en;
+    }
+    if (code.startsWith('hi')) {
+      return _draftFieldFallbacks['hi']?[en.trim()] ?? en;
+    }
+    if (language != AppLanguage.en && code.isEmpty) {
+      return _t(en);
+    }
+    return en;
   }
 
   // Brand & Splash
@@ -570,9 +611,15 @@ class AppStrings {
 
   String get configPauseDetectionLabel => _t('Pause detection');
 
-  String get durationField => _t('Duration');
+  String get durationField => _t('Issue Duration');
 
-  String get householdsField => _t('Affected households');
+  String get householdsField => _t('People Affected');
+
+  String get priorityLabel => _t('Priority');
+
+  String get priorityPending => _t('Pending Assessment');
+
+  String get notSpecified => _t('Not specified');
 
   String get recentChatsTitle => _t('Recent chats');
 
@@ -1014,8 +1061,11 @@ class AppStrings {
     'AI response',
     'Interface',
     'Pause detection',
-    'Duration',
-    'Affected households',
+    'Issue Duration',
+    'People Affected',
+    'Priority',
+    'Pending Assessment',
+    'Not specified',
     'Recent chats',
     'New chat',
     'No saved chats yet.',

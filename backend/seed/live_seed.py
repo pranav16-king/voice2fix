@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.agents import intake, predictive
 from app.core.config import get_settings

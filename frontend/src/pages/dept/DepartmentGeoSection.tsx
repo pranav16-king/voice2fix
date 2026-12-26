@@ -72,6 +72,11 @@ function talukaMatches(polyName: string, rawTaluka: string): boolean {
   return p === t || TALUKA_ALIASES[p] === t || TALUKA_ALIASES[t] === p;
 }
 
+function isUnspecifiedTaluka(val: string | null | undefined): boolean {
+  const n = normArea(val);
+  return !n || n === 'unspecified taluka' || n === 'unspecified';
+}
+
 const FitMapBounds: React.FC<{ points: LatLngTuple[]; expanded: boolean }> = ({
   points,
   expanded,
@@ -144,18 +149,33 @@ export const DepartmentGeoSection: React.FC<Props> = ({
   }, [talukaCoverage]);
 
   const activeTalukaPoints = useMemo<LatLngTuple[]>(() => {
-    if (markers.length > 0) {
-      return markers.map((m) => [m.latitude, m.longitude]);
-    }
+    const relevantMarkers =
+      selectedTaluka === 'ALL'
+        ? markers
+        : isUnspecifiedTaluka(selectedTaluka)
+          ? markers.filter((m) => isUnspecifiedTaluka(m.taluka))
+          : markers.filter((m) => talukaMatches(m.taluka ?? '', selectedTaluka));
+
     const matched = talukaPolygons.filter((tp) =>
       selectedTaluka !== 'ALL' ? talukaMatches(tp.name, selectedTaluka) : tp.total > 0,
     );
+
+    const points: LatLngTuple[] = relevantMarkers.map((m) => [m.latitude, m.longitude]);
+    if (points.length > 0) {
+      // Include active taluka centroids alongside GPS pins so locality-only areas stay in view.
+      for (const tp of matched) {
+        points.push([tp.center[0], tp.center[1]]);
+      }
+      return points;
+    }
+
     if (matched.length > 0) {
-      return matched.flatMap((tp) =>
-        tp.polygons.flatMap((poly) =>
+      return matched.flatMap((tp) => [
+        [tp.center[0], tp.center[1]] as LatLngTuple,
+        ...tp.polygons.flatMap((poly) =>
           poly.flatMap((ring) => ring.map((pt) => [pt[0], pt[1]] as LatLngTuple)),
         ),
-      );
+      ]);
     }
     return boundaries.flatMap((tp) =>
       tp.polygons.flatMap((poly) =>
@@ -177,19 +197,21 @@ export const DepartmentGeoSection: React.FC<Props> = ({
   const filteredAreas = useMemo(() => {
     if (selectedTaluka === 'ALL') return areaCoverage;
     return areaCoverage.filter((a) => {
-      const aTal = a.taluka || 'Unspecified Taluka';
-      return talukaMatches(aTal, selectedTaluka) || normArea(aTal) === normArea(selectedTaluka);
+      if (isUnspecifiedTaluka(selectedTaluka)) {
+        return isUnspecifiedTaluka(a.taluka);
+      }
+      return talukaMatches(a.taluka ?? '', selectedTaluka) || normArea(a.taluka) === normArea(selectedTaluka);
     });
   }, [areaCoverage, selectedTaluka]);
 
   const filteredIncidents = useMemo(() => {
     if (selectedTaluka === 'ALL') return groupedIncidents;
     return groupedIncidents.filter((inc) => {
+      if (isUnspecifiedTaluka(selectedTaluka)) {
+        return isUnspecifiedTaluka(inc.taluka);
+      }
       const incTal = inc.taluka || '';
       const incLoc = inc.location_label || '';
-      if (selectedTaluka === 'Unspecified Taluka') {
-        return !incTal;
-      }
       return (
         talukaMatches(incTal, selectedTaluka) ||
         incLoc.toLowerCase().includes(selectedTaluka.toLowerCase())
@@ -200,10 +222,10 @@ export const DepartmentGeoSection: React.FC<Props> = ({
   const filteredWorkOrders = useMemo(() => {
     if (selectedTaluka === 'ALL') return workOrders;
     return workOrders.filter((wo) => {
-      const woTal = wo.taluka || '';
-      if (selectedTaluka === 'Unspecified Taluka') {
-        return !woTal;
+      if (isUnspecifiedTaluka(selectedTaluka)) {
+        return isUnspecifiedTaluka(wo.taluka);
       }
+      const woTal = wo.taluka || '';
       return (
         talukaMatches(woTal, selectedTaluka) ||
         (wo.location || '').toLowerCase().includes(selectedTaluka.toLowerCase()) ||
@@ -552,6 +574,16 @@ export const DepartmentGeoSection: React.FC<Props> = ({
 
           {tab === 'work-orders' ? (
             <Card padding="none" className="overflow-hidden">
+              <div
+                role="status"
+                className="px-4 py-2.5 border-b border-line bg-raised text-[12px] text-muted flex items-start gap-2"
+              >
+                <Info className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>
+                  <Tr text="Showing all-time active work orders" /> ({filteredWorkOrders.length}).{' '}
+                  <Tr text={`The ${days}d selector above filters the map, area coverage, and incident summary only.`} />
+                </span>
+              </div>
               {filteredWorkOrders.length === 0 ? (
                 <div className="p-8 text-center text-[13px] text-muted">
                   <Tr text="No active work orders match the selected location." />

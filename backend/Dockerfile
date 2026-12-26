@@ -5,7 +5,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DATASETS_DIR=/app/datasets \
-    SQLITE_PATH=/app/data/voice2fix.db \
     QDRANT_LOCAL_PATH=/app/data/qdrant_local \
     UPLOADS_DIR=/app/data/uploads \
     PORT=8000
@@ -27,6 +26,7 @@ COPY backend/app /app/app
 COPY backend/assets/3d /app/assets/3d
 COPY backend/seed /app/seed
 COPY docs/datasets /app/datasets
+ENV AUTO_SEED_DATASETS=true
 
 # Non-root runtime user with writable data volume
 RUN useradd --create-home --uid 10001 --shell /bin/bash appuser \

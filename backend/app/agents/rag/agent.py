@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
+import os
 import statistics
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.core.audit import compute_input_hash, log_ai_audit
 from app.core.config import get_settings
@@ -18,11 +19,25 @@ from app.core.rbac import SENSITIVE_ROLES
 from app.core.redact import redact_dict, redact_text
 from app.core.tracing import observe_agent, record_local_span, trace_span
 from app.db.models import Attachment, CategoryMaster, GrievanceHistory, Ticket
-from app.services.vector import deterministic_hashed_embedding, get_vector_store
+from app.services.vector import get_embedding_version, get_vector_store
 
 _RESOLVED_STATUSES = frozenset({"resolved", "closed", "resolved_pending_citizen", "closed_auto"})
 _IMAGE_COLLECTION = "grievance_images_v1"
 _SYNTHETIC_ORIGIN_MARKERS = ("synthetic", "mock", "fixture", "evaluation", "demo", "sample", "test")
+
+
+def _demo_synthetic_evidence_enabled() -> bool:
+    """Allow SYNTHETIC_ARCHIVE precedents only when explicitly enabled outside production."""
+    settings = get_settings()
+    if (settings.app_env or "").strip().lower() == "production":
+        return False
+    return bool(getattr(settings, "demo_synthetic_evidence", False)) or (
+        os.getenv("DEMO_SYNTHETIC_EVIDENCE", "").strip().lower() in {"1", "true", "yes"}
+    )
+
+
+def _is_synthetic_archive_origin(origin: str) -> bool:
+    return origin.strip().upper() == "SYNTHETIC_ARCHIVE"
 
 
 def _verified_dataset_provenance() -> bool:
@@ -40,11 +55,14 @@ def _verified_dataset_provenance() -> bool:
 
 
 def _approved_precedent_origin(payload: dict[str, Any]) -> bool:
-    """Never use sample or unknown provenance as real grievance evidence."""
-    origin = str(payload.get("data_origin") or "").strip().lower()
-    if origin == "live_database":
+    """Never use sample or unknown provenance as real grievance evidence (unless explicit dev/demo mode)."""
+    origin = str(payload.get("data_origin") or "").strip()
+    origin_lower = origin.lower()
+    if origin_lower == "live_database":
         return True
-    if not origin or any(marker in origin for marker in _SYNTHETIC_ORIGIN_MARKERS):
+    if _demo_synthetic_evidence_enabled() and _is_synthetic_archive_origin(origin):
+        return True
+    if not origin or any(marker in origin_lower for marker in _SYNTHETIC_ORIGIN_MARKERS):
         return False
     return _verified_dataset_provenance()
 
@@ -143,7 +161,7 @@ def ticket_record(db: Session, ticket: Ticket) -> dict[str, Any]:
         "submission_date": ticket.created_at.date().isoformat() if ticket.created_at else None,
         "resolution_date": ticket.resolved_at.date().isoformat() if ticket.resolved_at else None,
         "submitted_at": ticket.created_at.isoformat() if ticket.created_at else None,
-        "embedding_version": "hashed_384_v1",
+        "embedding_version": get_embedding_version(),
     }
 
 
@@ -162,7 +180,7 @@ def index_ticket(
     log_ai_audit(
         db,
         agent="rag",
-        model=f"qdrant:{vs.settings.embed_provider}",
+        model=f"qdrant:{vs.embedding_provider.model_name}",
         confidence=1.0,
         reasoning=f"Indexed live ticket {ticket.ticket_id} into {vs.collection_name} ({len(record['image_ids'])} attachments, restricted={record['restricted']}).",
         action="INDEX_TICKET",
@@ -176,7 +194,7 @@ def index_ticket(
         trace_id=trace_id or ticket.trace_id or "",
         name="rag_index_ticket",
         agent="rag",
-        model=f"qdrant:{vs.settings.embed_provider}",
+        model=f"qdrant:{vs.embedding_provider.model_name}",
         confidence=1.0,
         reasoning=f"Indexed {ticket.ticket_id} in {vs.collection_name}",
         ticket_id=ticket.ticket_id,
@@ -217,7 +235,7 @@ def index_attachment(
     log_ai_audit(
         db,
         agent="rag",
-        model=f"qdrant:{vs.settings.embed_provider}",
+        model=f"qdrant:{vs.embedding_provider.model_name}",
         confidence=float(note.get("confidence", 0.75)),
         reasoning=(
             f"Indexed image caption for {attachment.att_id} in {_IMAGE_COLLECTION} "
@@ -260,6 +278,14 @@ def _rerank_hit(
         except Exception:
             res_days = None
 
+    data_origin = str(payload.get("data_origin") or "UNKNOWN_SOURCE")
+    is_synth_demo = _demo_synthetic_evidence_enabled() and _is_synthetic_archive_origin(data_origin)
+    provenance_label = (
+        "SYNTHETIC_DEMO"
+        if is_synth_demo
+        else ("LIVE" if data_origin.strip().upper() == "LIVE_DATABASE" else "VERIFIED_ARCHIVE")
+    )
+
     return {
         "case_id": str(hit.get("case_id") or payload.get("case_id") or payload.get("grievance_id") or ""),
         "similarity_score": round(sim, 4),
@@ -273,7 +299,9 @@ def _rerank_hit(
         "resolution_text": str(payload.get("resolution_text") or ""),
         "citizen_feedback": payload.get("citizen_feedback"),
         "source_type": str(payload.get("source_type") or "history"),
-        "data_origin": str(payload.get("data_origin") or "UNKNOWN_SOURCE"),
+        "data_origin": data_origin,
+        "is_synthetic_demo": is_synth_demo,
+        "provenance_label": provenance_label,
         "sensitive": bool(payload.get("sensitive")),
         "identity_hiding": bool(payload.get("identity_hiding")),
         "restricted": bool(payload.get("restricted") or payload.get("sensitive") or payload.get("identity_hiding")),
@@ -290,9 +318,9 @@ def _fallback_sql_precedents(
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Fallback cosine search directly over GrievanceHistory if Qdrant history index is empty (e.g. fast tests)."""
-    q_vec = deterministic_hashed_embedding(query_text, dim=get_settings().embed_dim)
     query = db.query(GrievanceHistory)
     verified_dataset = _verified_dataset_provenance()
+    demo_enabled = _demo_synthetic_evidence_enabled()
     if category_id:
         rows = query.filter(GrievanceHistory.category_id == category_id).limit(80).all()
     elif category:
@@ -300,17 +328,32 @@ def _fallback_sql_precedents(
     else:
         rows = query.limit(120).all()
 
-    scored: list[dict[str, Any]] = []
+    eligible_rows: list[GrievanceHistory] = []
+    docs: list[str] = []
     for r in rows:
-        origin = str(r.data_origin or "").strip().lower()
-        if not origin or any(marker in origin for marker in _SYNTHETIC_ORIGIN_MARKERS):
+        origin = str(r.data_origin or "").strip()
+        origin_lower = origin.lower()
+        if demo_enabled and _is_synthetic_archive_origin(origin):
+            pass
+        elif not origin or any(marker in origin_lower for marker in _SYNTHETIC_ORIGIN_MARKERS):
             continue
-        if not verified_dataset:
+        elif not verified_dataset:
             continue
         if (r.status or "").strip().lower() not in _RESOLVED_STATUSES:
             continue
-        doc = f"{r.category} {r.subcategory} {r.broad_location_taluka} {r.text_scrubbed}"
-        sim = _cosine(q_vec, deterministic_hashed_embedding(doc, dim=get_settings().embed_dim))
+        eligible_rows.append(r)
+        docs.append(f"{r.category} {r.subcategory} {r.broad_location_taluka} {r.text_scrubbed}")
+
+    if not eligible_rows:
+        return []
+
+    vs = get_vector_store()
+    q_vec = vs.embed_text(query_text)
+    doc_vecs = vs.embed_batch(docs)
+
+    scored: list[dict[str, Any]] = []
+    for r, d_vec in zip(eligible_rows, doc_vecs, strict=True):
+        sim = _cosine(q_vec, d_vec)
         scored.append(
             {
                 "case_id": r.grievance_id,
@@ -438,9 +481,19 @@ def retrieve_evidence(
                     safe_item["resolution_text"] = "[Restricted precedent — Sensitive Cell access required]"
                 visible_precedents.append(safe_item)
 
-        floor_items = [p for p in eligible_for_stats if p["rerank_score"] >= 0.40][:top_k]
-        if not floor_items and eligible_for_stats:
-            floor_items = eligible_for_stats[:top_k]
+        raw_floor = [p for p in eligible_for_stats if p["rerank_score"] >= 0.40][:top_k]
+        if not raw_floor and eligible_for_stats:
+            raw_floor = eligible_for_stats[:top_k]
+        # Deduplicate repeated retrievals of the same case_id so supporting_cases never double-counts.
+        seen_case_ids: set[str] = set()
+        floor_items: list[dict[str, Any]] = []
+        for p in raw_floor:
+            cid_key = str(p.get("case_id") or "")
+            if cid_key and cid_key in seen_case_ids:
+                continue
+            if cid_key:
+                seen_case_ids.add(cid_key)
+            floor_items.append(p)
 
         top_similarity = round(max((p["similarity_score"] for p in floor_items), default=0.0), 4)
         supporting_cases = len([p for p in floor_items if p["similarity_score"] >= 0.35])
@@ -563,7 +616,7 @@ def retrieve_evidence(
 
 @observe_agent(name="rag_verify_index", as_type="evaluator")
 def verify_index(db: Session) -> dict[str, Any]:
-    """Run V1-V13 index health verification across SQLite and Qdrant grievances_v1."""
+    """Run V1-V13 index health verification across MongoDB Atlas and Qdrant grievances_v1."""
     vs = get_vector_store()
     settings = get_settings()
     run_id = f"VER-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
@@ -713,7 +766,7 @@ def verify_index(db: Session) -> dict[str, Any]:
     log_ai_audit(
         db,
         agent="rag",
-        model=f"qdrant:{vs.settings.embed_provider}",
+        model=f"qdrant:{vs.embedding_provider.model_name}",
         confidence=1.0 if status == "HEALTHY" else 0.5,
         reasoning=f"RAG index verification {run_id} finished with status={status}, source_rows={len(source_ids)}, indexed={len(points)}, failures={len(failures)}.",
         action="INDEX_VERIFY",

@@ -40,7 +40,7 @@ export function Overview({ c, sla }: { c: CaseRecord; sla: string }) {
             c.priority_score != null ? c.priority_score + ' / 100' : '—',
             c.priority_score >= 60 ? 'risk' : 'plain',
           ],
-          [BrainCircuit, 'AI confidence · estimate', formatPercent(p?.confidence?.final)],
+          [BrainCircuit, 'Policy confidence · estimate', formatPercent(p?.confidence?.final)],
           [Clock3, 'SLA status', sla, sla.startsWith('Overdue') ? 'risk' : 'plain'],
           [Gavel, 'Policy decision', decision(c), p?.decision?.includes('HUMAN') ? 'warn' : 'plain'],
         ]}
@@ -91,6 +91,17 @@ export function Overview({ c, sla }: { c: CaseRecord; sla: string }) {
               ],
               ['Location', c.location],
               [
+                'Issue Duration',
+                c.issue_duration?.display || c.duration_text || null,
+              ],
+              [
+                'People Affected',
+                c.affected_people?.display ||
+                  (c.affected_households != null && String(c.affected_households).trim() !== ''
+                    ? `Not specified (${c.affected_households} ${c.affected_households_unit || 'households'} reported)`
+                    : c.affected_scope || null),
+              ],
+              [
                 'Configured SLA',
                 c.sla_days != null ? c.sla_days + (c.sla_days === 1 ? ' day' : ' days') : null,
               ],
@@ -107,6 +118,11 @@ export function Overview({ c, sla }: { c: CaseRecord; sla: string }) {
               ['Sensitive', c.sensitive ? 'Yes' : 'No'],
               ['Identity hiding', c.identity_hiding ? 'Yes' : 'No'],
               ['Auto-resolution', eligibility(c)],
+              ['Issue severity', c.severity ? humanize(c.severity) : null],
+              ['Safety risk', c.safety_risk ? humanize(c.safety_risk) : null],
+              ['Intake confidence', formatConfidence(p?.confidence?.intake)],
+              ['Category check', formatConfidence(p?.confidence?.category_match)],
+              ['RAG support', formatConfidence(p?.confidence?.rag)],
               ['Final confidence', formatConfidence(p?.confidence?.final)],
             ]}
           />

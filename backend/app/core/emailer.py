@@ -8,10 +8,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.database import mirror_to_mongo
+from app.core.mongo_orm import Session
 from app.db.models import Notification, NotificationLedger, OutboxEvent
 
 logger = logging.getLogger(__name__)
@@ -172,22 +171,6 @@ def send_email(
         db.commit()
     else:
         db.flush()
-
-    mirror_to_mongo(
-        "outbox",
-        event_id,
-        {
-            "event_id": event_id,
-            "event_type": event_type,
-            "channel": "EMAIL",
-            "to": to_email,
-            "subject": subject,
-            "status": status_val,
-            "http_status": http_status,
-            "provider_id": provider_id,
-            "created_at": now.isoformat(),
-        },
-    )
 
     return {
         "ok": True,

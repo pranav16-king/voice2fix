@@ -1,14 +1,14 @@
-"""Draft location validation and persistence checks in isolated SQLite."""
+"""Draft location validation and persistence checks in isolated mongomock."""
 
+import mongomock
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
 from app.agents.intake.agent import manual_edit_and_polish_draft
 from app.agents.intake.analyzer import build_live_voice_analysis_and_reply
 from app.api.chat import ManualCreateDraftRequest, ManualEditDraftRequest
-from app.db.models import Base, Draft, User
+from app.core.mongo_orm import MongoSession
+from app.db.models import Draft, User
 
 
 @pytest.mark.parametrize("schema", [ManualCreateDraftRequest, ManualEditDraftRequest])
@@ -22,9 +22,7 @@ def test_invalid_coordinate_pair(schema, coords):
 
 
 def test_location_update_and_address_correction():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    with Session(engine) as db:
+    with MongoSession(mongomock.MongoClient()["draft_loc_test"]) as db:
         draft = Draft(draft_id="test", user_id="owner", session_id="session", language="en")
         user = User(user_id=draft.user_id)
         db.add(draft)

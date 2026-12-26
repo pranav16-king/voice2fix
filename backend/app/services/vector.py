@@ -1,4 +1,4 @@
-"""Qdrant vector store wrapper (Qdrant Cloud with local persistent Qdrant fallback) and 384-dim embeddings."""
+"""Qdrant vector store wrapper (Qdrant Cloud with local persistent Qdrant fallback) and shared EmbeddingProvider."""
 
 from __future__ import annotations
 
@@ -6,11 +6,13 @@ import atexit
 import hashlib
 import logging
 import math
+import os
 import re
 import socket
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -71,13 +73,139 @@ def deterministic_hashed_embedding(text: str, dim: int = 384) -> list[float]:
     return vec
 
 
+_FALLBACK_PROVIDER_NAME = "hashed_384_lexical_fallback"
+
+
+@dataclass(frozen=True)
+class EmbeddingProvider:
+    """Shared embedding provider contract distinguishing dense embeddings from hashed fallback."""
+
+    provider_name: str
+    model_name: str
+    embedding_version: str
+    dim: int
+    is_fallback: bool
+    base_url: str | None = None
+    api_key: str | None = None
+
+    @property
+    def vector_space_family(self) -> str:
+        return "hashed" if self.is_fallback else f"dense:{self.provider_name}:{self.model_name}"
+
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        scrubbed = [redact_text(t or "")[0] for t in texts]
+        if self.provider_name == "openai_compatible":
+            from openai import OpenAI
+
+            if not self.api_key:
+                raise ValueError("Embedding API key is missing.")
+            kwargs: dict[str, Any] = {"api_key": self.api_key, "timeout": 10, "max_retries": 1}
+            if self.base_url:
+                kwargs["base_url"] = self.base_url
+            with OpenAI(**kwargs) as client:
+                req_kwargs: dict[str, Any] = {"model": self.model_name, "input": scrubbed}
+                resp = client.embeddings.create(**req_kwargs)
+            vectors = [[float(x) for x in item.embedding] for item in resp.data]
+            if len(vectors) != len(scrubbed):
+                raise RuntimeError("Embedding provider returned unexpected vector count.")
+            for vec in vectors:
+                if len(vec) != self.dim:
+                    raise ValueError(
+                        f"Embedding dimension mismatch for '{self.model_name}': "
+                        f"got {len(vec)}, expected {self.dim}."
+                    )
+            return vectors
+        return [deterministic_hashed_embedding(t, dim=self.dim) for t in scrubbed]
+
+    def embed_text(self, text: str) -> list[float]:
+        return self.embed_batch([text])[0]
+
+
+def resolve_embedding_provider(settings: Any | None = None) -> EmbeddingProvider:
+    """Resolve the active EmbeddingProvider from env vars and Settings without ever hiding fallback."""
+    cfg = settings if settings is not None else get_settings()
+    api_key = (
+        os.getenv("EMBEDDING_API_KEY")
+        or getattr(cfg, "embedding_api_key", None)
+        or os.getenv("INTAKE_EMBEDDING_KEY")
+        or getattr(cfg, "intake_embedding_key", None)
+        or ""
+    ).strip() or None
+    model = (
+        os.getenv("EMBEDDING_MODEL")
+        or getattr(cfg, "embedding_model", None)
+        or os.getenv("INTAKE_EMBEDDING_MODEL")
+        or getattr(cfg, "intake_embedding_model", None)
+        or ""
+    ).strip() or None
+    base_url = (
+        os.getenv("EMBEDDING_API_URL")
+        or getattr(cfg, "embedding_api_url", None)
+        or ""
+    ).strip() or None
+    raw_dim = (os.getenv("EMBEDDING_DIM") or "").strip()
+    if raw_dim.isdigit() and int(raw_dim) > 0:
+        configured_dim = int(raw_dim)
+    else:
+        configured_dim = int(getattr(cfg, "embedding_dim", 0) or getattr(cfg, "embed_dim", 384) or 384)
+
+    if api_key and model:
+        return EmbeddingProvider(
+            provider_name="openai_compatible",
+            model_name=model,
+            embedding_version=f"openai:{model}:{configured_dim}",
+            dim=configured_dim,
+            is_fallback=False,
+            base_url=base_url,
+            api_key=api_key,
+        )
+
+    embed_provider = (getattr(cfg, "embed_provider", None) or "hashed_384").strip().lower()
+    if embed_provider == "sentence_transformers":
+        st_model = "BAAI/bge-small-en-v1.5"
+        return EmbeddingProvider(
+            provider_name="sentence_transformers",
+            model_name=st_model,
+            embedding_version=f"st:{st_model}:{configured_dim}",
+            dim=configured_dim,
+            is_fallback=False,
+        )
+
+    return EmbeddingProvider(
+        provider_name=_FALLBACK_PROVIDER_NAME,
+        model_name=_FALLBACK_PROVIDER_NAME,
+        embedding_version=f"hashed_{configured_dim}_lexical_fallback_v1",
+        dim=configured_dim,
+        is_fallback=True,
+    )
+
+
+def get_embedding_version(settings: Any | None = None) -> str:
+    """Return active embedding_version without initializing Qdrant."""
+    return resolve_embedding_provider(settings).embedding_version
+
+
+def _version_family(version_str: str | None) -> str:
+    val = (version_str or "").strip().lower()
+    if not val:
+        return ""
+    if "hashed" in val or "local-hash" in val:
+        return "hashed"
+    return f"dense:{val}"
+
+
 class VectorStore:
     """Qdrant vector memory wrapper supporting Cloud + persistent local fallback."""
 
     def __init__(self) -> None:
         self.settings = get_settings()
+        self.embedding_provider = resolve_embedding_provider(self.settings)
         self.collection_name = self.settings.qdrant_collection
-        self.dim = self.settings.embed_dim
+        self.dim = self.embedding_provider.dim
+        self.embedding_version = self.embedding_provider.embedding_version
+        self._fallback_active = self.embedding_provider.is_fallback
         self.mode = "uninitialized"
         self._client: QdrantClient | None = None
         self._client_lock = threading.Lock()
@@ -165,25 +293,72 @@ class VectorStore:
                 self._client = None
             self.mode = "uninitialized"
 
-    def embed_text(self, text: str) -> list[float]:
-        """Compute embedding vector using configured provider with deterministic hashed fallback."""
-        provider = (self.settings.embed_provider or "hashed_384").lower()
-        if provider == "sentence_transformers":
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        """Compute embedding vectors using configured EmbeddingProvider with safe dimension-checked fallback."""
+        if not texts:
+            return []
+        provider = self.embedding_provider
+        if provider.provider_name == "sentence_transformers":
             try:
                 if self._st_model is None:
                     from sentence_transformers import SentenceTransformer
 
-                    self._st_model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-                vec = self._st_model.encode([redact_text(text)[0]], normalize_embeddings=True)[0]
-                out = [float(x) for x in vec.tolist()]
-                if len(out) == self.dim:
+                    self._st_model = SentenceTransformer(provider.model_name)
+                scrubbed = [redact_text(t or "")[0] for t in texts]
+                vecs = self._st_model.encode(scrubbed, normalize_embeddings=True)
+                out = [[float(x) for x in v.tolist()] for v in vecs]
+                if all(len(v) == self.dim for v in out):
+                    self._fallback_active = False
                     return out
+                raise ValueError("sentence-transformers output dimension mismatch.")
             except Exception as exc:
-                logger.warning("sentence-transformers unavailable (%s); using hashed_384.", exc)
-        return deterministic_hashed_embedding(text, dim=self.dim)
+                if self.dim != 384:
+                    raise RuntimeError(
+                        f"sentence-transformers unavailable ({type(exc).__name__}) and collection dim {self.dim} != 384."
+                    ) from exc
+                logger.warning("sentence-transformers unavailable (%s); using %s.", exc, _FALLBACK_PROVIDER_NAME)
+                self._fallback_active = True
+                return [deterministic_hashed_embedding(t, dim=self.dim) for t in texts]
+        if provider.provider_name == "openai_compatible":
+            try:
+                out = provider.embed_batch(texts)
+                self._fallback_active = False
+                return out
+            except Exception as exc:
+                logger.warning("Dense embedding provider failed (%s); refusing silent mixed-space fallback.", type(exc).__name__)
+                raise
+        self._fallback_active = True
+        return [deterministic_hashed_embedding(t, dim=self.dim) for t in texts]
 
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        return [self.embed_text(t) for t in texts]
+    def embed_text(self, text: str) -> list[float]:
+        """Compute embedding vector using configured provider with honest fallback tracking."""
+        return self.embed_batch([text])[0]
+
+    def _validate_collection_compatibility(self, client: QdrantClient, name: str) -> None:
+        """Prevent mixing hashed-384 and dense vectors or mismatched dimensions inside one collection."""
+        info = client.get_collection(name)
+        vectors_cfg = info.config.params.vectors
+        existing_size = getattr(vectors_cfg, "size", None)
+        if existing_size is not None and int(existing_size) != self.dim:
+            raise ValueError(
+                f"Vector dimension mismatch in collection '{name}': "
+                f"collection_dim={existing_size}, provider_dim={self.dim} ({self.embedding_version}). "
+                "Use a separate collection or reindex before querying/upserting."
+            )
+        active_family = "hashed" if (self.embedding_provider.is_fallback or self._fallback_active) else f"dense:{self.embedding_version.lower()}"
+        try:
+            pts, _ = client.scroll(collection_name=name, limit=1, with_payload=True, with_vectors=False)
+        except Exception:
+            pts = []
+        if pts:
+            stored_ver = (pts[0].payload or {}).get("embedding_version")
+            stored_family = _version_family(stored_ver)
+            if stored_family and stored_family != active_family:
+                raise ValueError(
+                    f"Embedding space mismatch in collection '{name}': "
+                    f"stored_version={stored_ver}, active_version={self.embedding_version}. "
+                    "Hash-384 and dense vectors must never mix in one collection."
+                )
 
     def ensure_payload_indexes(self, collection_name: str | None = None) -> None:
         """Create Qdrant payload indexes for frequently filtered metadata fields (idempotent)."""
@@ -221,6 +396,8 @@ class VectorStore:
                 vectors_config=models.VectorParams(size=self.dim, distance=models.Distance.COSINE),
             )
             self.ensure_payload_indexes(name)
+        else:
+            self._validate_collection_compatibility(client, name)
         return name
 
     @staticmethod
@@ -262,7 +439,7 @@ class VectorStore:
                     rec = {k: rec[k] for k in (
                         "case_id", "grievance_id", "ticket_id", "source_type", "data_origin",
                         "category_id", "category", "subcategory", "status", "sensitive",
-                        "identity_hiding", "index_revision",
+                        "identity_hiding", "index_revision", "embedding_version",
                     ) if k in rec}
                     rec["restricted"] = True
                     scrubbed_text = ""
@@ -271,6 +448,7 @@ class VectorStore:
                         **rec,
                         "case_id": case_id,
                         "text_scrubbed": scrubbed_text,
+                        "embedding_version": self.embedding_version,
                     }
                 )
                 for hash_key in ("index_revision", "content_hash"):
@@ -301,9 +479,10 @@ class VectorStore:
         collection_name: str | None = None,
     ) -> list[dict[str, Any]]:
         """Query Qdrant collection using cosine similarity and optional metadata filters."""
-        name = self.ensure_collection(collection_name)
+        name = collection_name or self.collection_name
         client = self.get_client()
         q_vec = self.embed_text(query)
+        self.ensure_collection(name)
 
         conditions: list[models.Condition] = []
         if case_ids is not None:
@@ -352,6 +531,10 @@ class VectorStore:
             "collection": name,
             "points_count": points,
             "embed_provider": self.settings.embed_provider,
+            "provider_name": self.embedding_provider.provider_name,
+            "embedding_model": self.embedding_provider.model_name,
+            "embedding_version": self.embedding_version,
+            "fallback_active": bool(self.embedding_provider.is_fallback or self._fallback_active),
             "embed_dim": self.dim,
             "local_path": str(self.active_local_path),
         }

@@ -22,7 +22,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.db.models import CategoryMaster, Department, GrievanceHistory, Incident, Ticket
 
@@ -365,9 +365,8 @@ def get_historical_profiles(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Build or return cached statistical profiles across all cohorts."""
-    bind = db.get_bind()
-    engine = getattr(bind, "engine", bind)
-    db_key = f"{id(engine)}|{getattr(engine, 'url', '')}"
+    bind = db.mongo_db
+    db_key = f"{id(getattr(bind, 'client', bind))}|{getattr(bind, 'name', '')}"
     cache_key = f"{db_key}|{as_of.isoformat() if as_of else 'LIVE'}|{int(include_live)}"
     now_mono = time.monotonic()
     if not force_refresh and as_of is None:

@@ -11,12 +11,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.agents.duplicate import notify_incident_members, recompute_incident_counts, split_incident_member
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.config import get_settings
 from app.core.emailer import send_email
+from app.core.notifications import build_structured_status_email, dispatch_ticket_status_notifications
 from app.core.llm import get_llm_client
 from app.core.rbac import SENSITIVE_ROLES
 from app.core.redact import redact_dict, redact_text
@@ -521,6 +522,19 @@ def execute_tool(
                 )
             )
             result = {"ticket_id": ticket.ticket_id, "status_from": old_status, "status_to": new_status}
+            if old_status != new_status:
+                dispatch_ticket_status_notifications(
+                    db,
+                    ticket=ticket,
+                    status_to=new_status,
+                    status_from=old_status,
+                    event_type=f"STATUS_{new_status}",
+                    actor=actor_type,
+                    message=params.get("message"),
+                    note=reasoning if reasoning and reasoning != f"Status transitioned {old_status} -> {new_status}." else None,
+                    skip_external_email=skip_external_email,
+                    idempotency_key=f"status-{ticket.ticket_id}-{old_status}-{new_status}-{uuid.uuid4().hex[:6]}",
+                )
 
         elif tool == "ticket.assign":
             if ticket is None:
@@ -557,6 +571,18 @@ def execute_tool(
                 )
             )
             result = {"ticket_id": ticket.ticket_id, "department_id": dept.department_id, "assignee_id": assignee}
+            dispatch_ticket_status_notifications(
+                db,
+                ticket=ticket,
+                status_to=ticket.status,
+                status_from=ticket.status,
+                event_type="REROUTED",
+                actor=actor_type,
+                message=f"Your grievance {ticket.ticket_id} has been assigned to {dept.department_name}.",
+                note=reasoning,
+                skip_external_email=skip_external_email,
+                idempotency_key=f"reroute-{ticket.ticket_id}-{dept.department_id}-{uuid.uuid4().hex[:6]}",
+            )
 
         elif tool == "ticket.set_flag":
             if ticket is None:
@@ -601,6 +627,17 @@ def execute_tool(
                 )
             )
             result = {"ticket_id": ticket.ticket_id, "status": close_status}
+            dispatch_ticket_status_notifications(
+                db,
+                ticket=ticket,
+                status_to=close_status,
+                status_from=old_st,
+                event_type=close_status,
+                actor=actor_type,
+                note=reasoning,
+                skip_external_email=skip_external_email,
+                idempotency_key=f"close-{ticket.ticket_id}-{close_status}",
+            )
 
         elif tool == "ticket.reopen":
             if ticket is None:
@@ -646,6 +683,18 @@ def execute_tool(
                 )
             )
             result = {"ticket_id": ticket.ticket_id, "status": "REOPENED", "reopen_count": ticket.reopen_count}
+            dispatch_ticket_status_notifications(
+                db,
+                ticket=ticket,
+                status_to="REOPENED",
+                status_from=old_st,
+                event_type="CITIZEN_DISPUTED",
+                actor=actor_type,
+                message=f"Your dispute on {ticket.ticket_id} was recorded. The grievance is reopened for review.",
+                note=dispute_reason,
+                skip_external_email=skip_external_email,
+                idempotency_key=f"reopen-{ticket.ticket_id}-{ticket.reopen_count}",
+            )
 
         elif tool == "workorder.create":
             if ticket is None:
@@ -755,6 +804,21 @@ def execute_tool(
                         )
                     )
                 result = {"work_order_id": wo.work_order_id, "status": wo.status, "ticket_id": wo.ticket_id}
+                if linked_ticket is not None and new_wo_st in {"ACCEPTED", "IN_PROGRESS", "RESOLVED", "COMPLETED"}:
+                    dispatch_ticket_status_notifications(
+                        db,
+                        ticket=linked_ticket,
+                        status_to=linked_ticket.status,
+                        status_from=old_t_st,
+                        event_type=new_wo_st,
+                        actor=actor_type,
+                        message=(
+                            f"Work order {wo.work_order_id} for {linked_ticket.ticket_id} is now {new_wo_st.replace('_', ' ').title()}."
+                        ),
+                        note=params.get("resolution_note") or params.get("reason") or None,
+                        skip_external_email=skip_external_email,
+                        idempotency_key=f"wo-{wo.work_order_id}-{new_wo_st}",
+                    )
 
         elif tool == "alert.create":
             al_id = f"ALR-{uuid.uuid4().hex[:10].upper()}"
@@ -805,13 +869,21 @@ def execute_tool(
             }
             channel = ch_map[tool]
             if channel == "EMAIL" and user and not skip_external_email:
+                subject, html_body, text_body = build_structured_status_email(
+                    ticket=ticket,
+                    status_to=ticket.status,
+                    event_type=str(params.get("event_type") or ticket.status),
+                    recipient_name=None if restricted else user.full_name,
+                    message=safe_msg,
+                    restricted=restricted,
+                )
                 email_res = send_email(
                     db,
                     to_email=user.email,
                     to_name=None if restricted else user.full_name,
-                    subject=f"Voice2Fix Update: {ticket.ticket_id}",
-                    html_body=f"<p>{safe_msg}</p>",
-                    text_body=safe_msg,
+                    subject=subject,
+                    html_body=html_body,
+                    text_body=text_body,
                     event_type=f"ticket.{params.get('event_type', 'updated')}",
                     ticket_id=ticket.ticket_id,
                     incident_id=ticket.incident_id,

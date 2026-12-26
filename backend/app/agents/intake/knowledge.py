@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import os
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -13,7 +14,7 @@ from rank_bm25 import BM25Okapi
 from app.core.config import get_settings
 from app.core.redact import redact_text
 from app.db.models import CategoryMaster, Department, GrievanceHistory
-from app.services.vector import deterministic_hashed_embedding, get_vector_store
+from app.services.vector import EmbeddingProvider, deterministic_hashed_embedding, get_vector_store
 
 HIERARCHY = json.loads(Path(__file__).with_name("hierarchy.json").read_text())
 PROTECTED = {"C010", "C017", "C018", "C026", "C030"}
@@ -123,15 +124,36 @@ def documents(data):
 def embed(model, texts):
     if model == "local-hash-384":
         return [deterministic_hashed_embedding(t, 384) for t in texts]
-    from openai import OpenAI
-
     cfg = get_settings()
-    if not cfg.intake_embedding_key or model != cfg.intake_embedding_model:
+    api_key = (
+        os.getenv("EMBEDDING_API_KEY")
+        or getattr(cfg, "embedding_api_key", None)
+        or cfg.intake_embedding_key
+    )
+    configured_model = (
+        os.getenv("EMBEDDING_MODEL")
+        or getattr(cfg, "embedding_model", None)
+        or cfg.intake_embedding_model
+    )
+    if not api_key or model != configured_model:
         raise ValueError("Embedding configuration changed")
-    with OpenAI(api_key=cfg.intake_embedding_key, timeout=10, max_retries=1) as client:
-        return [
-            v.embedding for v in client.embeddings.create(model=model, input=texts).data
-        ]
+    base_url = (
+        os.getenv("EMBEDDING_API_URL")
+        or getattr(cfg, "embedding_api_url", None)
+        or ""
+    ).strip() or None
+    raw_dim = (os.getenv("EMBEDDING_DIM") or "").strip()
+    dim = int(raw_dim) if raw_dim.isdigit() and int(raw_dim) > 0 else int(cfg.embed_dim or 384)
+    provider = EmbeddingProvider(
+        provider_name="openai_compatible",
+        model_name=model,
+        embedding_version=f"openai:{model}:{dim}",
+        dim=dim,
+        is_fallback=False,
+        base_url=base_url,
+        api_key=api_key,
+    )
+    return provider.embed_batch(texts)
 
 
 def build_index(data):

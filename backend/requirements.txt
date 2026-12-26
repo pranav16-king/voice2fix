@@ -13,9 +13,6 @@ python-ulid==4.2.0
 PyJWT==2.15.1
 bcrypt==5.1.0
 passlib==1.9.6
-SQLAlchemy==2.0.54
-alembic==1.20.1
-aiosqlite==0.22.1
 pymongo==4.20.2
 motor==3.7.1
 qdrant-client==1.20.0

@@ -36,19 +36,340 @@ class LocationCaptureException implements Exception {
   final LocationCaptureIssue issue;
 }
 
-/// Safe, lazy-initialized hardware wrapper for text-to-speech (`flutter_tts`),
-/// camera/gallery evidence photos (`image_picker` + `flutter_image_compress`),
-/// and GPS (`geolocator`).
+/// Safe, lazy-initialized hardware wrapper for on-device female text-to-speech
+/// (`flutter_tts`), camera/gallery evidence photos (`image_picker` +
+/// `flutter_image_compress`), and GPS (`geolocator`).
 ///
-/// Audio file recording and playback are intentionally omitted; voice input
-/// streams live via speech-to-text text submission cleanly.
+/// Uses zero bundled ML weights so the compressed APK stays well under 50 MB.
 class VoiceHardwareService {
   FlutterTts? _tts;
   ImagePicker? _picker;
   Completer<void>? _ttsDoneCompleter;
   DateTime? _lastStopAt;
+  final Map<String, Map<String, String>> _selectedVoiceByLang = {};
+  List<Map<String, String>>? _cachedVoices;
+  String? lastVoiceFallbackNotice;
+
+  static String _languageDisplayName(String langKey) => switch (langKey) {
+        'mr' => 'Marathi',
+        'hi' => 'Hindi',
+        _ => 'English',
+      };
+
+  // Known female voice identifiers/names across Android Google TTS, Samsung,
+  // Microsoft Edge/Windows, and Apple voices for Marathi, Hindi, and Indian English.
+  static const Map<String, List<String>> _preferredFemaleTokensByLang = {
+    'mr': <String>[
+      'mr-in-x-mrf',
+      'mr-in-x-mra',
+      'mr-in-x-mrc',
+      'mr-in-x-mre',
+      'aarohi',
+      'kavita',
+      'radhika',
+      'swara',
+      'supriya',
+      'sneha',
+      'meera',
+      'ananya',
+      'priya',
+      'shruti',
+      'female',
+    ],
+    'hi': <String>[
+      'hi-in-x-hia',
+      'hi-in-x-hic',
+      'hi-in-x-hie',
+      'hi-in-x-hif',
+      'swara',
+      'neerja',
+      'ananya',
+      'lekha',
+      'kalpana',
+      'aditi',
+      'kajal',
+      'priya',
+      'shruti',
+      'pooja',
+      'kavya',
+      'female',
+    ],
+    'en': <String>[
+      'en-in-x-ena',
+      'en-in-x-enc',
+      'en-in-x-ene',
+      'neerja',
+      'heera',
+      'veena',
+      'kavya',
+      'aditi',
+      'ananya',
+      'priya',
+      'aria',
+      'samantha',
+      'zira',
+      'karen',
+      'tessa',
+      'moira',
+      'fiona',
+      'sonia',
+      'libby',
+      'female',
+    ],
+  };
+
+  static const List<String> _maleVoiceTokens = <String>[
+    'mr-in-x-mrd',
+    'mr-in-x-mrb',
+    'hi-in-x-hib',
+    'hi-in-x-hid',
+    'en-in-x-enb',
+    'en-in-x-end',
+    'prabhat',
+    'madhur',
+    'hemant',
+    'rishi',
+    'manohar',
+    'arjun',
+    'rohan',
+    'david',
+    'mark',
+    'daniel',
+    'george',
+    'james',
+    'ravi',
+    'suresh',
+    'amit',
+    'vikram',
+    'andrew',
+    'brian',
+    'guy',
+  ];
+
+  static String _normLocale(String raw) =>
+      raw.trim().replaceAll('_', '-').toLowerCase();
+
+  static List<String> _localePriority(String languageCode) {
+    final short = languageCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    return switch (short) {
+      'mr' => const <String>['mr-in', 'mr', 'hi-in', 'hi', 'en-in', 'en'],
+      'hi' => const <String>['hi-in', 'hi', 'en-in', 'en'],
+      _ => const <String>['en-in', 'en', 'en-gb', 'en-us'],
+    };
+  }
+
+  /// Deterministically rank available device voices to pick the best natural
+  /// female voice for Marathi (`mr`), Hindi (`hi`), or Indian English (`en`).
+  @visibleForTesting
+  static Map<String, String>? selectBestFemaleVoice(
+    List<Map<String, String>> voices, {
+    required String languageCode,
+  }) {
+    if (voices.isEmpty) return null;
+    final short = languageCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    final langKey = (short == 'mr' || short == 'hi') ? short : 'en';
+    final priority = _localePriority(langKey);
+    final femaleTokens =
+        _preferredFemaleTokensByLang[langKey] ?? _preferredFemaleTokensByLang['en']!;
+
+    Map<String, String>? bestVoice;
+    var bestScore = -10000;
+
+    for (final voice in voices) {
+      final name = (voice['name'] ?? '').trim();
+      final locale = (voice['locale'] ?? '').trim();
+      if (name.isEmpty || locale.isEmpty) continue;
+
+      final normLoc = _normLocale(locale);
+      final baseLoc = normLoc.split('-').first;
+      final gender = (voice['gender'] ?? '').trim().toLowerCase();
+      final haystack = '$name $locale ${voice['features'] ?? ''} ${voice['quality'] ?? ''}'.toLowerCase();
+
+      var localeScore = -1;
+      for (var i = 0; i < priority.length; i++) {
+        final target = priority[i];
+        if (normLoc == target) {
+          localeScore = 120 - (i * 18);
+          break;
+        }
+        if (baseLoc == target || normLoc.startsWith('$target-')) {
+          localeScore = 105 - (i * 18);
+          break;
+        }
+      }
+      if (localeScore < 0) continue;
+
+      var score = localeScore;
+
+      // Strong explicit gender scoring.
+      final explicitFemale = gender == 'female' ||
+          RegExp(r'\bfemale\b|\bwoman\b|\bgirl\b').hasMatch(haystack);
+      final explicitMale = (gender == 'male') ||
+          (!explicitFemale &&
+              RegExp(r'\bmale\b|\bman\b|\bboy\b').hasMatch(haystack));
+
+      if (explicitFemale) score += 60;
+      if (explicitMale) score -= 120;
+
+      // Language-specific female voice IDs & names.
+      for (var i = 0; i < femaleTokens.length; i++) {
+        final tok = femaleTokens[i];
+        if (tok == 'female') continue;
+        if (haystack.contains(tok)) {
+          // Earlier tokens are exact known Indian female voice IDs/names.
+          score += (i < 4) ? 55 : 42;
+          break;
+        }
+      }
+
+      // Strongly penalize known male voice IDs/names.
+      for (final tok in _maleVoiceTokens) {
+        if (tok.contains('-x-')) {
+          if (haystack.contains(tok)) {
+            score -= 120;
+            break;
+          }
+        } else if (RegExp('\\b${RegExp.escape(tok)}\\b').hasMatch(haystack)) {
+          score -= 110;
+          break;
+        }
+      }
+
+      // Naturalness / neural quality bonus; prefer installed local voices for
+      // zero-latency offline reliability over network-only voices when tied.
+      if (RegExp(r'neural|natural|wavenet|enhanced|premium|studio|hq')
+          .hasMatch(haystack)) {
+        score += 14;
+      }
+      if (haystack.contains('-local') ||
+          (voice['network_required'] ?? '').toLowerCase() == 'false' ||
+          (voice['network_required'] ?? '') == '0') {
+        score += 8;
+      } else if (haystack.contains('-network')) {
+        score += 4;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestVoice = <String, String>{'name': name, 'locale': locale};
+      }
+    }
+
+    return bestVoice;
+  }
+
+  /// Cached voice chosen for a language code (`mr`, `hi`, `en`) after TTS init.
+  Map<String, String>? activeVoiceFor(String languageCode) {
+    final short = languageCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    final key = (short == 'mr' || short == 'hi') ? short : 'en';
+    return _selectedVoiceByLang[key];
+  }
+
+  Future<List<Map<String, String>>> _loadAvailableVoices() async {
+    if (_cachedVoices != null && _cachedVoices!.isNotEmpty) {
+      return _cachedVoices!;
+    }
+    try {
+      final raw = await _tts!.getVoices;
+      if (raw is List) {
+        final parsed = <Map<String, String>>[];
+        for (final entry in raw) {
+          if (entry is Map) {
+            final map = <String, String>{};
+            entry.forEach((k, v) {
+              if (k != null && v != null) {
+                map[k.toString()] = v.toString();
+              }
+            });
+            if ((map['name'] ?? '').isNotEmpty &&
+                (map['locale'] ?? '').isNotEmpty) {
+              parsed.add(map);
+            }
+          }
+        }
+        if (parsed.isNotEmpty) {
+          _cachedVoices = parsed;
+          return parsed;
+        }
+      }
+    } catch (_) {}
+    return const <Map<String, String>>[];
+  }
+
+  Future<bool> _configureFemaleVoice(String languageCode) async {
+    final short = languageCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    final langKey = (short == 'mr' || short == 'hi') ? short : 'en';
+    final isIndic = langKey == 'mr' || langKey == 'hi';
+
+    var chosen = _selectedVoiceByLang[langKey];
+    if (chosen == null) {
+      final voices = await _loadAvailableVoices();
+      chosen = selectBestFemaleVoice(voices, languageCode: langKey);
+      if (chosen != null) {
+        _selectedVoiceByLang[langKey] = chosen;
+      }
+    }
+
+    if (chosen != null) {
+      final chosenBase = _normLocale(chosen['locale'] ?? '').split('-').first;
+      // Do not silently speak Marathi/Hindi text with an English voice pack.
+      if (langKey == 'mr' && chosenBase != 'mr' && chosenBase != 'hi') {
+        lastVoiceFallbackNotice =
+            'Marathi local voice is unavailable on this device. Install the Marathi voice pack for spoken Marathi replies.';
+        return false;
+      }
+      if (langKey == 'hi' && chosenBase != 'hi') {
+        lastVoiceFallbackNotice =
+            'Hindi local voice is unavailable on this device. Install the Hindi voice pack for spoken Hindi replies.';
+        return false;
+      }
+      if (langKey == 'mr' && chosenBase == 'hi') {
+        lastVoiceFallbackNotice =
+            'Marathi local voice is unavailable on this device; using Hindi fallback voice.';
+      }
+      try {
+        await _tts!.setLanguage(chosen['locale']!);
+      } catch (_) {}
+      try {
+        await _tts!.setVoice(chosen);
+        return true;
+      } catch (_) {
+        _selectedVoiceByLang.remove(langKey);
+      }
+    }
+
+    final candidates = switch (langKey) {
+      'mr' => const <String>['mr-IN', 'hi-IN'],
+      'hi' => const <String>['hi-IN'],
+      _ => const <String>['en-IN', 'en-US'],
+    };
+    for (final tag in candidates) {
+      try {
+        final avail = await _tts!.isLanguageAvailable(tag);
+        if (avail == true || avail == 1) {
+          if (langKey == 'mr' && !tag.toLowerCase().startsWith('mr')) {
+            lastVoiceFallbackNotice =
+                'Marathi local voice is unavailable on this device; using Hindi fallback voice.';
+          }
+          await _tts!.setLanguage(tag);
+          return true;
+        }
+      } catch (_) {}
+    }
+    if (isIndic) {
+      final name = _languageDisplayName(langKey);
+      lastVoiceFallbackNotice =
+          '$name local voice is unavailable on this device. Install the $name voice pack for spoken $name replies.';
+      return false;
+    }
+    try {
+      await _tts!.setLanguage(candidates.first);
+    } catch (_) {}
+    return false;
+  }
 
   Future<bool> speakText(String text, {required String languageCode}) async {
+    lastVoiceFallbackNotice = null;
     try {
       if (_tts == null) {
         _tts = FlutterTts();
@@ -85,42 +406,39 @@ class VoiceHardwareService {
           await Future<void>.delayed(Duration(milliseconds: 80 - elapsedMs));
         }
       }
-      final candidates = switch (languageCode.toLowerCase()) {
-        'mr' => const <String>['mr-IN', 'hi-IN', 'en-IN'],
-        'hi' => const <String>['hi-IN', 'en-IN'],
-        _ => const <String>['en-IN', 'en-US'],
-      };
-      var langSet = false;
-      for (final tag in candidates) {
-        try {
-          final avail = await _tts!.isLanguageAvailable(tag);
-          if (avail == true || avail == 1) {
-            await _tts!.setLanguage(tag);
-            langSet = true;
-            break;
-          }
-        } catch (_) {}
-      }
-      if (!langSet) {
-        try {
-          await _tts!.setLanguage(candidates.first);
-        } catch (_) {}
+
+      final shortLang =
+          languageCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+      final isIndic = shortLang == 'mr' || shortLang == 'hi';
+      final voiceReady = await _configureFemaleVoice(languageCode);
+      if (!voiceReady && isIndic) {
+        if (identical(_ttsDoneCompleter, completer)) {
+          _ttsDoneCompleter = null;
+        }
+        return false;
       }
       try {
         await _tts!.setVolume(1.0);
-        await _tts!.setPitch(1.02);
-        await _tts!.setSpeechRate(kIsWeb ? 0.98 : 0.48);
+        // Slightly warm female pitch and natural conversational pacing.
+        await _tts!.setPitch(1.05);
+        await _tts!.setSpeechRate(kIsWeb ? 0.96 : 0.48);
       } catch (_) {}
 
       var speakRes = await _tts!.speak(text);
-      if (speakRes == 0 && !kIsWeb) {
-        // Retry once with default device voice when regional pack returns 0.
+      if (speakRes == 0 && !kIsWeb && !isIndic) {
         try {
-          await _tts!.setLanguage('en-IN');
+          _cachedVoices = null;
+          _selectedVoiceByLang.remove('en');
+          await _configureFemaleVoice('en');
           speakRes = await _tts!.speak(text);
         } catch (_) {}
       }
       if (speakRes == 0) {
+        if (isIndic && lastVoiceFallbackNotice == null) {
+          final name = _languageDisplayName(shortLang);
+          lastVoiceFallbackNotice =
+              '$name local voice could not play on this device. Check installed $name TTS voice packs.';
+        }
         if (identical(_ttsDoneCompleter, completer)) {
           _ttsDoneCompleter = null;
         }

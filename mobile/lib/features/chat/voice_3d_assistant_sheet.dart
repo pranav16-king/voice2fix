@@ -101,6 +101,7 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
     }
     if (chat.voicePhase == VoiceConversationPhase.waitingForContinuation ||
         chat.voicePhase == VoiceConversationPhase.userSpeaking ||
+        chat.voicePhase == VoiceConversationPhase.interrupted ||
         chat.isListening) {
       return 'listening';
     }
@@ -134,6 +135,7 @@ class _Voice3dFloatingAgentState extends ConsumerState<Voice3dFloatingAgent>
           : strings.listeningStatusLabel,
       VoiceConversationPhase.finalizingTranscript => strings.thinkingLabel,
       VoiceConversationPhase.validatingLanguage => strings.thinkingLabel,
+      VoiceConversationPhase.interrupted => strings.listeningStatusLabel,
       _ => switch (voiceState) {
           'listening' => partial.isNotEmpty
               ? '"$partial"'

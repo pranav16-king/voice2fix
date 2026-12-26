@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -55,15 +57,18 @@ class ForgotPasswordResult {
   const ForgotPasswordResult({
     required this.success,
     required this.message,
-    this.devCode,
   });
 
   final bool success;
   final String message;
-  final String? devCode;
 }
 
 class AuthNotifier extends Notifier<AuthState> {
+  static const String staffPortalMessage =
+      'Staff and officer accounts must sign in using the Voice2Fix web portal. This mobile app is for citizens only.';
+
+  static const String _genericResetSentMessage =
+      'If an account exists for that email address, a verification code has been sent.';
   @override
   AuthState build() {
     final signal = ref.watch(unauthorizedSessionSignalProvider);
@@ -96,12 +101,20 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  /// Validates persisted JWT via `GET /api/auth/me` with fast timeout fallback.
+  /// Validates persisted JWT via `GET /api/auth/me` with local JWT expiry check
+  /// and fast timeout fallback. Enforces citizen-only role access.
   Future<bool> verifySession() async {
     final token = await _storage.readToken();
     if (!ref.mounted) return false;
 
     if (token == null || token.isEmpty) {
+      state = const AuthState(status: AuthStatus.unauthenticated);
+      return false;
+    }
+
+    if (isJwtExpired(token)) {
+      await _storage.clearSession();
+      if (!ref.mounted) return false;
       state = const AuthState(status: AuthStatus.unauthenticated);
       return false;
     }
@@ -120,7 +133,20 @@ class AuthNotifier extends Notifier<AuthState> {
       if (!ref.mounted) return false;
       final user = _extractUser(response.data);
       if (user != null) {
-        await _storage.saveSession(token: token, user: user);
+        if (!_isCitizenRole(user.role)) {
+          await _storage.clearSession();
+          if (!ref.mounted) return false;
+          state = const AuthState(
+            status: AuthStatus.unauthenticated,
+            errorMessage: staffPortalMessage,
+          );
+          return false;
+        }
+        await _storage.saveSession(
+          token: token,
+          user: user,
+          persist: _storage.isSessionPersisted,
+        );
         if (!ref.mounted) return false;
         state = AuthState(
           status: AuthStatus.authenticated,
@@ -130,6 +156,15 @@ class AuthNotifier extends Notifier<AuthState> {
         return true;
       }
       if (cachedUser != null) {
+        if (!_isCitizenRole(cachedUser.role)) {
+          await _storage.clearSession();
+          if (!ref.mounted) return false;
+          state = const AuthState(
+            status: AuthStatus.unauthenticated,
+            errorMessage: staffPortalMessage,
+          );
+          return false;
+        }
         state = AuthState(
           status: AuthStatus.authenticated,
           user: cachedUser,
@@ -149,8 +184,19 @@ class AuthNotifier extends Notifier<AuthState> {
         state = const AuthState(status: AuthStatus.unauthenticated);
         return false;
       }
-      // Fast timeout / offline fallback if cached session exists locally.
-      if ((e.isTimeout || e.isNetworkError) && cachedUser != null) {
+      // Fast timeout / offline fallback if cached non-expired citizen session exists locally.
+      if ((e.isTimeout || e.isNetworkError) &&
+          cachedUser != null &&
+          !isJwtExpired(token)) {
+        if (!_isCitizenRole(cachedUser.role)) {
+          await _storage.clearSession();
+          if (!ref.mounted) return false;
+          state = const AuthState(
+            status: AuthStatus.unauthenticated,
+            errorMessage: staffPortalMessage,
+          );
+          return false;
+        }
         state = AuthState(
           status: AuthStatus.authenticated,
           user: cachedUser,
@@ -162,7 +208,16 @@ class AuthNotifier extends Notifier<AuthState> {
       return false;
     } catch (_) {
       if (!ref.mounted) return false;
-      if (cachedUser != null) {
+      if (cachedUser != null && !isJwtExpired(token)) {
+        if (!_isCitizenRole(cachedUser.role)) {
+          await _storage.clearSession();
+          if (!ref.mounted) return false;
+          state = const AuthState(
+            status: AuthStatus.unauthenticated,
+            errorMessage: staffPortalMessage,
+          );
+          return false;
+        }
         state = AuthState(
           status: AuthStatus.authenticated,
           user: cachedUser,
@@ -204,14 +259,10 @@ class AuthNotifier extends Notifier<AuthState> {
         );
       }
 
-      await _storage.writeToken(token);
-      await _storage.saveRememberedLogin(
-        rememberMe: rememberMe,
-        email: email.trim(),
-      );
-
+      // Fetch citizen profile using the candidate token BEFORE persisting anything
+      // so a failed profile fetch never leaves an orphaned token in storage.
       var user = _extractUser(response.data);
-      user ??= await _fetchMeWithToken();
+      user ??= await _fetchMeWithToken(tokenOverride: token);
       if (!ref.mounted) return false;
 
       if (user == null) {
@@ -220,7 +271,26 @@ class AuthNotifier extends Notifier<AuthState> {
         );
       }
 
-      await _storage.saveSession(token: token, user: user);
+      if (!_isCitizenRole(user.role)) {
+        await _storage.clearSession();
+        if (!ref.mounted) return false;
+        state = const AuthState(
+          status: AuthStatus.unauthenticated,
+          isLoading: false,
+          errorMessage: staffPortalMessage,
+        );
+        return false;
+      }
+
+      await _storage.saveRememberedLogin(
+        rememberMe: rememberMe,
+        email: email.trim(),
+      );
+      await _storage.saveSession(
+        token: token,
+        user: user,
+        persist: rememberMe,
+      );
       if (!ref.mounted) return false;
 
       state = AuthState(
@@ -304,13 +374,7 @@ class AuthNotifier extends Notifier<AuthState> {
         );
       }
 
-      await _storage.writeToken(token);
-      await _storage.saveRememberedLogin(
-        rememberMe: true,
-        email: email.trim(),
-      );
-
-      user ??= await _fetchMeWithToken();
+      user ??= await _fetchMeWithToken(tokenOverride: token);
       user ??= UserProfile(
         id: '',
         fullName: fullName.trim(),
@@ -319,7 +383,11 @@ class AuthNotifier extends Notifier<AuthState> {
         preferredLanguage: lang,
       );
 
-      await _storage.saveSession(token: token, user: user);
+      await _storage.saveRememberedLogin(
+        rememberMe: true,
+        email: email.trim(),
+      );
+      await _storage.saveSession(token: token, user: user, persist: true);
       if (!ref.mounted) return false;
 
       state = AuthState(
@@ -356,7 +424,7 @@ class AuthNotifier extends Notifier<AuthState> {
       fieldErrors: const <String, String>{},
     );
     try {
-      final response = await _api.post<dynamic>(
+      await _api.post<dynamic>(
         '/api/auth/forgot-password',
         data: <String, dynamic>{'email': email.trim()},
         options: Options(extra: const <String, dynamic>{'skipAuth': true}),
@@ -366,17 +434,9 @@ class AuthNotifier extends Notifier<AuthState> {
       }
       state = state.copyWith(isLoading: false);
 
-      final data = response.data;
-      String message = 'Verification code sent.';
-      String? devCode;
-      if (data is Map<String, dynamic>) {
-        message = (data['message'] ?? data['detail'] ?? message).toString();
-        devCode = (data['dev_code'] ?? data['debug_code'])?.toString();
-      }
-      return ForgotPasswordResult(
+      return const ForgotPasswordResult(
         success: true,
-        message: message,
-        devCode: devCode,
+        message: _genericResetSentMessage,
       );
     } on ApiException catch (e) {
       if (!ref.mounted) {
@@ -458,11 +518,12 @@ class AuthNotifier extends Notifier<AuthState> {
       if (!ref.mounted) return false;
       final newToken = _extractToken(response.data);
       final updatedUser = _extractUser(response.data);
+      final persist = _storage.isSessionPersisted;
       if (newToken != null && newToken.isNotEmpty) {
-        await _storage.writeToken(newToken);
+        await _storage.writeToken(newToken, persist: persist);
       }
       if (updatedUser != null) {
-        await _storage.writeUser(updatedUser);
+        await _storage.writeUser(updatedUser, persist: persist);
       } else {
         await refreshProfile();
       }
@@ -497,7 +558,7 @@ class AuthNotifier extends Notifier<AuthState> {
     final user = await _fetchMeWithToken();
     if (!ref.mounted) return null;
     if (user != null) {
-      await _storage.writeUser(user);
+      await _storage.writeUser(user, persist: _storage.isSessionPersisted);
       if (!ref.mounted) return null;
       state = state.copyWith(
         status: AuthStatus.authenticated,
@@ -555,7 +616,7 @@ class AuthNotifier extends Notifier<AuthState> {
       );
 
       if (updated != null) {
-        await _storage.writeUser(updated);
+        await _storage.writeUser(updated, persist: _storage.isSessionPersisted);
       }
       if (!ref.mounted) return false;
       state = state.copyWith(
@@ -589,13 +650,50 @@ class AuthNotifier extends Notifier<AuthState> {
     state = const AuthState(status: AuthStatus.unauthenticated);
   }
 
-  Future<UserProfile?> _fetchMeWithToken() async {
+  Future<UserProfile?> _fetchMeWithToken({String? tokenOverride}) async {
     try {
-      final response = await _api.get<dynamic>('/api/auth/me');
+      final options = tokenOverride != null && tokenOverride.isNotEmpty
+          ? Options(
+              headers: <String, dynamic>{
+                'Authorization': 'Bearer $tokenOverride',
+              },
+              extra: const <String, dynamic>{'skipAuth': true},
+            )
+          : null;
+      final response = await _api.get<dynamic>('/api/auth/me', options: options);
       return _extractUser(response.data);
     } catch (_) {
       return null;
     }
+  }
+
+  static bool _isCitizenRole(String? role) {
+    return (role ?? '').trim().toLowerCase() == 'citizen';
+  }
+
+  /// Returns true when [token] is a 3-part JWT whose `exp` claim is at or
+  /// before [now]. Opaque non-JWT tokens return false so server verification
+  /// remains authoritative.
+  static bool isJwtExpired(String token, {DateTime? now}) {
+    final parts = token.split('.');
+    if (parts.length != 3) return false;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (decoded is! Map<String, dynamic>) return false;
+      final exp = decoded['exp'];
+      if (exp is num) {
+        final expiry = DateTime.fromMillisecondsSinceEpoch(
+          (exp * 1000).round(),
+          isUtc: true,
+        );
+        final current = (now ?? DateTime.now()).toUtc();
+        return !expiry.isAfter(current);
+      }
+    } catch (_) {
+      return false;
+    }
+    return false;
   }
 
   static String _normalizeMobile(String raw) {

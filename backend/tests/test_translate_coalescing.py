@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 from app.api import translate as translate_api
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+import mongomock
+from app.core.mongo import set_mongo_database_for_tests
 from app.core.translate import (
     MAX_CHARS,
     _CACHE_LOCK,
@@ -30,8 +32,6 @@ from app.db.models import TranslationCache
 def isolated_translate_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     db_file = tmp_path / "translate_coalesce.db"
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
-    monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(tmp_path / "qdrant"))
     monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
     monkeypatch.setenv("MONGODB_URI", "")
@@ -43,6 +43,7 @@ def isolated_translate_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> T
         _INFLIGHT.clear()
     get_settings.cache_clear()
     reset_engine_for_tests()
+    set_mongo_database_for_tests(mongomock.MongoClient()["test_translate_coalescing"])
     init_db()
 
     app = FastAPI()

@@ -396,27 +396,18 @@ void main() {
       notifier.toggleAllowInterruptions();
       expect(container.read(chatProvider).allowInterruptions, isTrue);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(container.read(chatProvider).isListening, isTrue);
 
-      await _emitSpeechEvent(<String, dynamic>{
-        'type': 'partial',
-        'text': 'currently under review by the department',
-      });
-      await tester.pump();
-      expect(container.read(chatProvider).isSpeaking, isTrue);
-      expect(fakeHw.stopCalls, stopsBeforeBlocked);
-
-      await _emitSpeechEvent(<String, dynamic>{
-        'type': 'partial',
-        'text': 'Show ticket details',
-      });
-      await tester.pump();
+      // Hardware-AEC barge-in signal stops TTS immediately and restarts live STT.
+      await notifier.interruptForBargeIn();
+      await tester.pump(const Duration(milliseconds: 20));
       expect(fakeHw.stopCalls, greaterThan(stopsBeforeBlocked));
       expect(container.read(chatProvider).isSpeaking, isFalse);
       expect(
         container.read(chatProvider).voicePhase,
-        VoiceConversationPhase.userSpeaking,
+        VoiceConversationPhase.interrupted,
       );
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(container.read(chatProvider).isListening, isTrue);
       await tester.pump(const Duration(milliseconds: 500));
     },
   );

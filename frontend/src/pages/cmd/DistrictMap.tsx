@@ -240,13 +240,14 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
       window.removeEventListener('keydown', close);
     };
   }, []);
-  const available = useMemo(
-    () => query.data?.tickets.filter((t) => canMap(t) && timestamp(t.created_at) >= start) ?? [],
+  const windowTickets = useMemo(
+    () => query.data?.tickets.filter((t) => timestamp(t.created_at) >= start) ?? [],
     [query.data, start],
   );
-  const rows = useMemo(
+  const available = useMemo(() => windowTickets.filter(canMap), [windowTickets]);
+  const filteredAll = useMemo(
     () =>
-      available.filter(
+      windowTickets.filter(
         (t) =>
           (!category || category === t.category) &&
           (!department || department === t.department) &&
@@ -255,8 +256,33 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
           (!layers['Open only'] || !isDone(t)) &&
           (!locality || locality === t.locality),
       ),
-    [available, category, department, priority, layers, now, locality],
+    [windowTickets, category, department, priority, layers, now, locality],
   );
+  const hiddenRestricted = useMemo(() => filteredAll.filter((t) => !canMap(t)), [filteredAll]);
+  const rows = useMemo(() => filteredAll.filter(canMap), [filteredAll]);
+  const reconciliation = useMemo(() => {
+    let mapped = 0;
+    let approx = 0;
+    let unmapped = 0;
+    for (const t of rows) {
+      if (resolveNandedCoords(t.latitude, t.longitude, t.location) !== null) {
+        mapped += 1;
+      } else if (areaFor(t)) {
+        approx += 1;
+      } else {
+        unmapped += 1;
+      }
+    }
+    const hidden = hiddenRestricted.length;
+    return {
+      total: filteredAll.length,
+      mapped,
+      approx,
+      unmapped,
+      hidden,
+      unmappedAndHidden: unmapped + hidden,
+    };
+  }, [rows, hiddenRestricted.length, filteredAll.length]);
   const areas = useMemo(() => district(rows, now, false), [rows, now]);
   const ranked = [...areas].sort((a, b) => b.count - a.count);
   const missing = rows.filter((t) => !areaFor(t));
@@ -269,6 +295,7 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
     const coords = resolveNandedCoords(i.centroid_lat, i.centroid_lng, i.location_label);
     return coords ? [{ i, coords }] : [];
   });
+  const clustersWithoutGps = Math.max(0, clusters.length - pins.length);
   const choose = (name: string) => setSelected(selected === name ? '' : name);
   const reset = () => {
     setSelected('');
@@ -347,6 +374,47 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
           <RotateCcw />
           <Tr text="Reset" />
         </button>
+      </div>
+      <div
+        role="status"
+        aria-label="Map count reconciliation"
+        className="rounded-[12px] bg-surface border border-line px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px]"
+      >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-ink">
+          <span>
+            <strong className="font-semibold">{reconciliation.total}</strong>{' '}
+            <Tr text="Total" />
+          </span>
+          <span className="text-muted">·</span>
+          <span className="text-allow">
+            <strong className="font-semibold">{reconciliation.mapped}</strong>{' '}
+            <Tr text="Mapped" />
+          </span>
+          <span className="text-muted">·</span>
+          <span className="text-ask">
+            <strong className="font-semibold">{reconciliation.approx}</strong>{' '}
+            <Tr text="Approx/Cluster" />
+          </span>
+          <span className="text-muted">·</span>
+          <span className="text-muted">
+            <strong className="font-semibold text-ink">{reconciliation.unmappedAndHidden}</strong>{' '}
+            <Tr text="Unmapped/Hidden" />
+            <span className="ml-1">
+              ({reconciliation.unmapped} <Tr text="unmapped" /> · {reconciliation.hidden}{' '}
+              <Tr text="hidden" />)
+            </span>
+          </span>
+        </div>
+        {mode === 'Clusters' ? (
+          <span className="text-[11px] text-muted tabular-nums">
+            {clusters.length} <Tr text="clusters" /> · {pins.length} <Tr text="GPS pins" /> ·{' '}
+            {clustersWithoutGps} <Tr text="without GPS (not zero incidents)" />
+          </span>
+        ) : (
+          <span className="text-[11px] text-muted">
+            <Tr text="Non-GPS taluka/locality rows remain counted in Approx/Cluster." />
+          </span>
+        )}
       </div>
       <div className="district-board">
         <aside className="cc-panel district-controls">
@@ -489,8 +557,9 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
           </div>
           {mode === 'Clusters' ? (
             <>
-              <small>
-                {pins.length} <Tr text="with verified coordinates" />
+              <small className="tabular-nums">
+                {pins.length} <Tr text="with verified coordinates" /> · {clustersWithoutGps}{' '}
+                <Tr text="without GPS" />
               </small>
               <div className="district-items">
                 {clusters.map((i) => (

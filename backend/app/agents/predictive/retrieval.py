@@ -15,7 +15,7 @@ import logging
 from datetime import date
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.core.rbac import SENSITIVE_ROLES
 from app.db.models import GrievanceHistory, Ticket

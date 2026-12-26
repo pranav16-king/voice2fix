@@ -10,8 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session, func
 
 from app.api.operations import _serialize_workorder_item
 from app.core.database import get_db
@@ -422,39 +421,23 @@ def get_department_dashboard(
     tool_calls_count = 0
     approvals_pending_count = 0
     if ticket_ids:
-        pol_rank = func.row_number().over(
-            partition_by=PolicyDecision.ticket_id,
-            order_by=(PolicyDecision.created_at.desc(), PolicyDecision.decision_id.desc()),
-        )
-        pol_sub = (
-            db.query(PolicyDecision.decision_id.label("record_id"), pol_rank.label("rn"))
-            .filter(PolicyDecision.ticket_id.in_(ticket_ids))
-            .subquery()
-        )
-        pol_rows = (
+        pol_all = (
             db.query(PolicyDecision)
-            .join(pol_sub, PolicyDecision.decision_id == pol_sub.c.record_id)
-            .filter(pol_sub.c.rn == 1)
+            .filter(PolicyDecision.ticket_id.in_(ticket_ids))
+            .order_by(PolicyDecision.created_at.desc(), PolicyDecision.decision_id.desc())
             .all()
         )
-        latest_policies = {row.ticket_id: row for row in pol_rows}
+        for row in pol_all:
+            latest_policies.setdefault(row.ticket_id, row)
 
-        rsk_rank = func.row_number().over(
-            partition_by=RiskAssessment.ticket_id,
-            order_by=(RiskAssessment.created_at.desc(), RiskAssessment.assessment_id.desc()),
-        )
-        rsk_sub = (
-            db.query(RiskAssessment.assessment_id.label("record_id"), rsk_rank.label("rn"))
-            .filter(RiskAssessment.ticket_id.in_(ticket_ids))
-            .subquery()
-        )
-        risk_rows = (
+        risk_all = (
             db.query(RiskAssessment)
-            .join(rsk_sub, RiskAssessment.assessment_id == rsk_sub.c.record_id)
-            .filter(rsk_sub.c.rn == 1)
+            .filter(RiskAssessment.ticket_id.in_(ticket_ids))
+            .order_by(RiskAssessment.created_at.desc(), RiskAssessment.assessment_id.desc())
             .all()
         )
-        latest_risks = {row.ticket_id: row for row in risk_rows}
+        for row in risk_all:
+            latest_risks.setdefault(row.ticket_id, row)
         alerts_open_count = (
             db.query(func.count(Alert.alert_id))
             .filter(Alert.ticket_id.in_(ticket_ids), Alert.state == "OPEN")

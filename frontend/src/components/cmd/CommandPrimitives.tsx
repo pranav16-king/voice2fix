@@ -72,9 +72,11 @@ export const PriorityChip: React.FC<{
 
   const Icon = tone.Icon;
 
-  const tooltip = factors && (factors.severity !== undefined || factors.urgency !== undefined)
-    ? `Rule 02 Priority (${Math.round(score)}/100): Severity ${factors.severity ?? '—'} (40%) + Urgency ${factors.urgency ?? '—'} (35%) + Affected pop. ${factors.affected_population ?? '—'} (25%). Duplicate count excluded.`
-    : `Rule 02 Holistic Priority (${Math.round(score)}/100) — excludes duplicate complaint count`;
+  const tooltip = factors && (factors.safety_risk !== undefined || factors.service_impact !== undefined)
+    ? `Priority (${Math.round(score)}/100): Severity ${factors.severity ?? '—'} (40%) + Urgency ${factors.urgency ?? '—'} (25%) + Safety Risk ${factors.safety_risk ?? '—'} (20%) + Service Impact ${factors.service_impact ?? '—'} (15%). Duplicate count excluded.`
+    : factors && (factors.severity !== undefined || factors.urgency !== undefined)
+      ? `Rule 02 Priority (${Math.round(score)}/100): Severity ${factors.severity ?? '—'} (40%) + Urgency ${factors.urgency ?? '—'} (35%) + Affected pop. ${factors.affected_population ?? '—'} (25%). Duplicate count excluded.`
+      : `Rule 02 Holistic Priority (${Math.round(score)}/100) — excludes duplicate complaint count`;
 
   return (
     <span
@@ -89,34 +91,64 @@ export const PriorityChip: React.FC<{
 };
 
 /* =========================================================
-   SentimentChip (Rule 04 AI Estimate)
+   SentimentChip (Rule 04 AI Estimate — decoupled from priority)
    ========================================================= */
+const SENTIMENT_LABELS: Record<string, string> = {
+  POSITIVE: 'Positive',
+  NEUTRAL: 'Neutral',
+  NEGATIVE: 'Negative',
+  STRONGLY_NEGATIVE: 'Strongly negative',
+  MIXED: 'Mixed',
+  DISTRESSED: 'Negative',
+  UNKNOWN: 'Unknown',
+};
+
 export const SentimentChip: React.FC<{ sentiment: SentimentInfo }> = ({ sentiment }) => {
-  const label = sentiment.label.toUpperCase();
-  const trLabel = useTr(label);
+  const rawLabel = (sentiment.label || 'UNKNOWN').toUpperCase();
+  const displayLabel = SENTIMENT_LABELS[rawLabel] ?? 'Unknown';
+  const trLabel = useTr(displayLabel);
   const trAiNote = useTr('AI estimate');
 
   const meta =
-    label === 'DISTRESSED'
+    rawLabel === 'DISTRESSED' || rawLabel === 'STRONGLY_NEGATIVE'
       ? { cls: 'bg-block-bg text-block border-block/25', Icon: AlertCircle }
-      : label === 'NEGATIVE'
+      : rawLabel === 'NEGATIVE' || rawLabel === 'MIXED'
         ? { cls: 'bg-ask-bg text-ask border-ask/25', Icon: Frown }
-        : label === 'POSITIVE'
+        : rawLabel === 'POSITIVE'
           ? { cls: 'bg-allow-bg text-allow border-allow/25', Icon: Smile }
           : { cls: 'bg-raised text-muted border-line', Icon: Meh };
 
   const Icon = meta.Icon;
+  const isUnknown = rawLabel === 'UNKNOWN' || !(sentiment.score > 0);
+  const hasConfidenceMeaning = sentiment.score_meaning === 'confidence_estimate';
+  const scorePct = Math.round(
+    Math.min(100, Math.max(0, sentiment.score <= 1 ? sentiment.score * 100 : sentiment.score)),
+  );
+  const ctxHint = sentiment.emotional_context ? ` · ${sentiment.emotional_context}` : '';
+  const indicatorsHint = sentiment.indicators?.length
+    ? ` Indicators: ${sentiment.indicators.join(', ')}.`
+    : '';
+  const explHint = sentiment.explanation ? ` ${sentiment.explanation}` : '';
+  const scoreMeaningNote = isUnknown
+    ? 'Sentiment unavailable or unreliable.'
+    : hasConfidenceMeaning
+      ? `Confidence estimate: ${scorePct}%.`
+      : `Model estimate: ${sentiment.score.toFixed(2)}.`;
 
   return (
     <div className="inline-flex flex-col items-start gap-0.5">
       <span
-        title={`AI-estimated sentiment (unverified). Score: ${sentiment.score.toFixed(2)}. Does not alter priority directly.`}
-        className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] border text-[12px] font-semibold whitespace-nowrap tabular-nums ${meta.cls}`}
+        title={`AI-estimated sentiment (unverified)${ctxHint}. ${scoreMeaningNote}${indicatorsHint}${explHint} Independent of priority and routing.`}
+        className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] border text-[12px] font-medium whitespace-nowrap ${meta.cls}`}
       >
         <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span>{trLabel}</span>
-        <span className="font-mono-code text-[11px] opacity-80">{sentiment.score.toFixed(2)}</span>
       </span>
+      {!isUnknown && hasConfidenceMeaning ? (
+        <span className="text-[10px] text-muted tabular-nums">
+          {scorePct}% confidence
+        </span>
+      ) : null}
       <span className="inline-flex items-center gap-1 text-[10px] text-muted">
         <ShieldAlert className="w-2.5 h-2.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span>{trAiNote}</span>

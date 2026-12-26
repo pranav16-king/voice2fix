@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.core.database import get_db
 from app.core.security import decode_token
@@ -101,7 +101,7 @@ async def set_language(
 @public_router.post("/translate")
 @router.post("/translate")
 def translate_endpoint(body: TranslateRequest, db: Session = Depends(get_db)) -> Any:
-    """Translate text(s) dynamically using MAX_CHARS-chunked GoogleTranslator + SQLite cache."""
+    """Translate text(s) dynamically using MAX_CHARS-chunked GoogleTranslator + MongoDB Atlas cache."""
     raw_texts: list[str] | None = None
     if body.texts is not None:
         raw_texts = list(body.texts)

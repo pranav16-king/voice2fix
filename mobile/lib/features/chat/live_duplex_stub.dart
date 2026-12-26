@@ -15,6 +15,17 @@ enum VoicePhase {
   ended
 }
 
+/// Every frame, including silence, reaches provider endpointing.
+Uint8List encodePcmFrame(Uint8List frame, int sequence) {
+  if (frame.length != 640 && frame.length != 1280) {
+    throw ArgumentError('Expected a 20 or 40 ms 16 kHz PCM16 frame');
+  }
+  final packet = Uint8List(frame.length + 4);
+  ByteData.view(packet.buffer).setUint32(0, sequence);
+  packet.setRange(4, packet.length, frame);
+  return packet;
+}
+
 /// Noise-aware local voice gate with asymmetric floor tracking, ZCR &
 /// high-pass band filtering, 2-frame onset confirmation (or immediate strong
 /// onset), and pre-roll/hangover buffers sized by frame duration.

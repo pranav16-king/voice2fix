@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+import mongomock
+from app.core.mongo import set_mongo_database_for_tests
 from app.core.tracing import reset_tracing_for_tests
 from app.core.translate import _MEM_CACHE
 from app.core.llm import reset_llm_client_for_tests
@@ -28,8 +30,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     uploads_dir = tmp_path / "uploads"
 
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
-    monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
     monkeypatch.setenv("QDRANT_URL", "")
     monkeypatch.setenv("QDRANT_API_KEY", "")
@@ -48,6 +48,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     clear_events_for_tests()
     get_settings.cache_clear()
     reset_engine_for_tests()
+    set_mongo_database_for_tests(mongomock.MongoClient()["test_auth_security"])
     reset_vector_store_for_tests()
     reset_tracing_for_tests()
     reset_llm_client_for_tests()
@@ -139,13 +140,23 @@ def test_registration_validation_and_role_portal_login(client: TestClient) -> No
 
 @respx.mock
 def test_change_email_and_brevo_password_reset_flow(client: TestClient) -> None:
-    respx.post("https://api.brevo.com/v3/smtp/email").mock(
-        return_value=httpx.Response(201, json={"messageId": "<brevo-sec-01@brevo.test>"})
-    )
+    import re
+    from app.core.security import hash_reset_credential
+
+    sent_emails: list[dict] = []
+
+    def _capture_brevo(request: httpx.Request) -> httpx.Response:
+        import json
+
+        sent_emails.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(201, json={"messageId": "<brevo-sec-01@brevo.test>"})
+
+    respx.post("https://api.brevo.com/v3/smtp/email").mock(side_effect=_capture_brevo)
 
     login = client.post("/api/auth/login", json={"email": "priya@example.com", "password": "Citizen@1234"})
     assert login.status_code == 200
-    hdrs = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    old_token = login.json()["access_token"]
+    hdrs = {"Authorization": f"Bearer {old_token}"}
 
     # Wrong current password rejected
     bad_pw = client.post(
@@ -172,10 +183,16 @@ def test_change_email_and_brevo_password_reset_flow(client: TestClient) -> None:
     assert me.json()["email"] == "priya.new@example.com"
     assert me.json()["user"]["email"] == "priya.new@example.com"
 
-    # Forgot password -> Brevo mail + PasswordResetToken
+    # Forgot password -> generic response (no test_hint_masked) + hashed PasswordResetToken
     fp = client.post("/api/auth/forgot-password", json={"email": "priya.new@example.com"})
     assert fp.status_code == 200
-    assert fp.json()["email_delivery"]["status"] == "SENT"
+    assert "test_hint_masked" not in fp.json()
+    assert "email_delivery" not in fp.json()
+
+    reset_mail = sent_emails[-1]
+    match = re.search(r"<code>([^<]+)</code>", reset_mail["htmlContent"])
+    assert match is not None
+    reset_token = match.group(1)
 
     db = get_session_factory()()
     try:
@@ -186,7 +203,9 @@ def test_change_email_and_brevo_password_reset_flow(client: TestClient) -> None:
             .first()
         )
         assert tok_row is not None
-        reset_token = tok_row.token
+        stored_tok = tok_row.token or tok_row._extra.get("token_hash") or ""
+        assert stored_tok != reset_token
+        assert stored_tok == hash_reset_credential("token", reset_token)
     finally:
         db.close()
 
@@ -196,6 +215,9 @@ def test_change_email_and_brevo_password_reset_flow(client: TestClient) -> None:
         json={"email": "priya.new@example.com", "token": reset_token, "new_password": "NewCitizen@2026"},
     )
     assert rp.status_code == 200
+
+    # Prior JWT invalidated immediately via token_version rotation
+    assert client.get("/api/auth/me", headers=new_hdrs).status_code == 401
 
     # Reusing same reset token fails
     rp_reuse = client.post(

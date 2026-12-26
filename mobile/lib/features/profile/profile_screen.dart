@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -47,8 +50,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _openEditProfileSheet(UserProfile user) async {
-    final strings = ref.read(stringsProvider);
-
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -63,7 +64,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
     if (saved == true && mounted) {
       setState(() {
-        _statusMessage = strings.saveChanges;
+        _statusMessage = 'Profile updated';
         _statusType = FeedbackBannerType.success;
       });
     }
@@ -173,13 +174,22 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
             ),
             Expanded(
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  AppSpacing.s20,
-                  AppSpacing.s8,
-                  AppSpacing.s20,
-                  AppSpacing.dockClearance + safeBottom,
-                ),
+              child: RefreshIndicator(
+                color: colors.primary,
+                onRefresh: () async {
+                  await Future.wait<Object?>([
+                    ref.read(authProvider.notifier).refreshProfile(),
+                    ref.read(dashboardProvider.notifier).refresh(),
+                  ]);
+                },
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.s20,
+                    AppSpacing.s8,
+                    AppSpacing.s20,
+                    AppSpacing.dockClearance + safeBottom,
+                  ),
                 children: [
                   Center(
                     child: ConstrainedBox(
@@ -324,6 +334,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                 ],
               ),
+              ),
             ),
           ],
         ),
@@ -367,6 +378,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 icon: LucideIcons.mail,
                 label: strings.emailLabel,
                 value: user?.email.isNotEmpty == true ? user!.email : '—',
+              ),
+              _InfoTileRow(
+                icon: LucideIcons.badgeCheck,
+                label: 'Account role',
+                value: _formatRoleLabel(user?.role),
                 isLast: true,
               ),
             ],
@@ -493,14 +509,32 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     DashboardState dashState,
   ) {
     final colors = context.appColors;
+    final authState = ref.watch(authProvider);
     final channels = Map<String, dynamic>.from(user?.channels ?? const {});
     final pushOn = channels['push'] != false;
     final emailOn = channels['email'] != false;
     final whatsappOn = channels['whatsapp'] == true;
 
     Future<void> toggleChannel(String key, bool val) async {
+      final messenger = ScaffoldMessenger.of(context);
       final updated = <String, dynamic>{...channels, key: val};
-      await ref.read(authProvider.notifier).updateProfile(channels: updated);
+      final ok = await ref
+          .read(authProvider.notifier)
+          .updateProfile(channels: updated);
+      if (!mounted) return;
+      if (!ok) {
+        final err =
+            ref.read(authProvider).errorMessage ?? strings.errUnexpected;
+        setState(() {
+          _statusMessage = err;
+          _statusType = FeedbackBannerType.error;
+        });
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text(err)),
+          );
+      }
     }
 
     return Column(
@@ -523,7 +557,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   title: Text(strings.pushAlerts,
                       style: context.appText.titleMedium),
                   value: pushOn,
-                  onChanged: (v) => toggleChannel('push', v),
+                  onChanged: authState.isLoading
+                      ? null
+                      : (v) => toggleChannel('push', v),
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
@@ -531,7 +567,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   title: Text(strings.emailAlerts,
                       style: context.appText.titleMedium),
                   value: emailOn,
-                  onChanged: (v) => toggleChannel('email', v),
+                  onChanged: authState.isLoading
+                      ? null
+                      : (v) => toggleChannel('email', v),
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
@@ -541,7 +579,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     style: context.appText.titleMedium,
                   ),
                   value: whatsappOn,
-                  onChanged: (v) => toggleChannel('whatsapp', v),
+                  onChanged: authState.isLoading
+                      ? null
+                      : (v) => toggleChannel('whatsapp', v),
                 ),
               ],
             ),
@@ -803,7 +843,7 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
     final authState = ref.watch(authProvider);
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           AppSpacing.s20,
           AppSpacing.s16,
@@ -829,6 +869,7 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
               controller: _nameController,
               prefixIcon: LucideIcons.user,
               textCapitalization: TextCapitalization.words,
+              enabled: !authState.isLoading,
             ),
             const SizedBox(height: AppSpacing.s12),
             AppTextField(
@@ -837,6 +878,11 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
               controller: _mobileController,
               prefixIcon: LucideIcons.phone,
               keyboardType: TextInputType.phone,
+              enabled: !authState.isLoading,
+              inputFormatters: <TextInputFormatter>[
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9+\s\-()]')),
+                LengthLimitingTextInputFormatter(20),
+              ],
             ),
             const SizedBox(height: AppSpacing.s20),
             PrimaryButton(
@@ -850,14 +896,16 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
                       () => _validationError = strings.errFullNameTooShort);
                   return;
                 }
-                final digits = mobile.replaceAll(RegExp(r'\D'), '');
-                if (digits.length < 10 || digits.length > 15) {
+                final stripped = mobile.replaceAll(RegExp(r'[\s\-()]'), '');
+                final digitsOnly =
+                    stripped.startsWith('+') ? stripped.substring(1) : stripped;
+                if (!RegExp(r'^[0-9]{10,15}$').hasMatch(digitsOnly)) {
                   setState(() => _validationError = strings.errMobileInvalid);
                   return;
                 }
                 final ok = await ref.read(authProvider.notifier).updateProfile(
                       fullName: name,
-                      mobileNumber: mobile,
+                      mobileNumber: stripped,
                     );
                 if (!context.mounted) return;
                 if (ok) {
@@ -888,6 +936,7 @@ class _ChangeEmailSheetState extends ConsumerState<_ChangeEmailSheet> {
   final TextEditingController _currentPasswordController =
       TextEditingController();
   final TextEditingController _newEmailController = TextEditingController();
+  bool _obscurePassword = true;
   String? _errorMsg;
 
   @override
@@ -899,11 +948,12 @@ class _ChangeEmailSheetState extends ConsumerState<_ChangeEmailSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final authState = ref.watch(authProvider);
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           AppSpacing.s20,
           AppSpacing.s16,
@@ -934,6 +984,7 @@ class _ChangeEmailSheetState extends ConsumerState<_ChangeEmailSheet> {
               controller: _newEmailController,
               prefixIcon: LucideIcons.mail,
               keyboardType: TextInputType.emailAddress,
+              enabled: !authState.isLoading,
             ),
             const SizedBox(height: AppSpacing.s12),
             AppTextField(
@@ -941,7 +992,24 @@ class _ChangeEmailSheetState extends ConsumerState<_ChangeEmailSheet> {
               hintText: strings.passwordHint,
               controller: _currentPasswordController,
               prefixIcon: LucideIcons.lock,
-              obscureText: true,
+              obscureText: _obscurePassword,
+              enabled: !authState.isLoading,
+              suffix: IconButton(
+                tooltip: _obscurePassword
+                    ? strings.showPasswordLabel
+                    : strings.hidePasswordLabel,
+                constraints: const BoxConstraints(
+                  minWidth: AppSpacing.minTouchTarget,
+                  minHeight: AppSpacing.minTouchTarget,
+                ),
+                icon: Icon(
+                  _obscurePassword ? LucideIcons.eye : LucideIcons.eyeOff,
+                  size: 18,
+                  color: colors.textSecondary,
+                ),
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
+              ),
             ),
             const SizedBox(height: AppSpacing.s20),
             PrimaryButton(
@@ -994,9 +1062,14 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
   late final TextEditingController _emailCtrl;
   final TextEditingController _codeCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
+  final TextEditingController _confirmPassCtrl = TextEditingController();
   String? _infoMsg;
   String? _errorMsg;
   bool _stepCode = false;
+  bool _obscureNew = true;
+  bool _obscureConfirm = true;
+  int _cooldownSeconds = 0;
+  Timer? _cooldownTimer;
 
   @override
   void initState() {
@@ -1006,19 +1079,67 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _emailCtrl.dispose();
     _codeCtrl.dispose();
     _passCtrl.dispose();
+    _confirmPassCtrl.dispose();
     super.dispose();
+  }
+
+  void _startCooldown() {
+    _cooldownTimer?.cancel();
+    setState(() => _cooldownSeconds = 30);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_cooldownSeconds <= 1) {
+        timer.cancel();
+        setState(() => _cooldownSeconds = 0);
+      } else {
+        setState(() => _cooldownSeconds -= 1);
+      }
+    });
+  }
+
+  Future<void> _sendCode() async {
+    final strings = ref.read(stringsProvider);
+    final addr = _emailCtrl.text.trim();
+    if (addr.isEmpty) {
+      setState(() => _errorMsg = strings.errEmailRequired);
+      return;
+    }
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(addr)) {
+      setState(() => _errorMsg = strings.errEmailInvalid);
+      return;
+    }
+    final result = await ref
+        .read(authProvider.notifier)
+        .forgotPassword(email: addr);
+    if (!mounted) return;
+    if (result.success) {
+      _startCooldown();
+      setState(() {
+        _errorMsg = null;
+        _stepCode = true;
+        _infoMsg =
+            'If an account exists for $addr, a verification code has been sent. Check your inbox or spam folder.';
+      });
+    } else {
+      setState(() => _errorMsg = result.message);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final authState = ref.watch(authProvider);
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           AppSpacing.s20,
           AppSpacing.s16,
@@ -1057,23 +1178,78 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
               controller: _emailCtrl,
               prefixIcon: LucideIcons.mail,
               keyboardType: TextInputType.emailAddress,
-              enabled: !_stepCode,
+              enabled: !_stepCode && !authState.isLoading,
             ),
             if (_stepCode) ...[
               const SizedBox(height: AppSpacing.s12),
-              AppTextField(
-                label: strings.verificationCodeLabel,
-                hintText: strings.verificationCodeHint,
-                controller: _codeCtrl,
-                prefixIcon: LucideIcons.keyRound,
-              ),
-              const SizedBox(height: AppSpacing.s12),
-              AppTextField(
-                label: strings.newPasswordLabel,
-                hintText: strings.passwordRuleHint,
-                controller: _passCtrl,
-                prefixIcon: LucideIcons.lock,
-                obscureText: true,
+              AutofillGroup(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    AppTextField(
+                      label: strings.verificationCodeLabel,
+                      hintText: strings.verificationCodeHint,
+                      controller: _codeCtrl,
+                      prefixIcon: LucideIcons.keyRound,
+                      autofillHints: const <String>[AutofillHints.oneTimeCode],
+                      enabled: !authState.isLoading,
+                    ),
+                    const SizedBox(height: AppSpacing.s12),
+                    AppTextField(
+                      label: strings.newPasswordLabel,
+                      hintText: strings.passwordRuleHint,
+                      controller: _passCtrl,
+                      prefixIcon: LucideIcons.lock,
+                      obscureText: _obscureNew,
+                      autofillHints: const <String>[AutofillHints.newPassword],
+                      enabled: !authState.isLoading,
+                      suffix: IconButton(
+                        tooltip: _obscureNew
+                            ? strings.showPasswordLabel
+                            : strings.hidePasswordLabel,
+                        constraints: const BoxConstraints(
+                          minWidth: AppSpacing.minTouchTarget,
+                          minHeight: AppSpacing.minTouchTarget,
+                        ),
+                        icon: Icon(
+                          _obscureNew ? LucideIcons.eye : LucideIcons.eyeOff,
+                          size: 18,
+                          color: colors.textSecondary,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscureNew = !_obscureNew),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.s12),
+                    AppTextField(
+                      label: strings.confirmNewPasswordLabel,
+                      hintText: strings.confirmPasswordHint,
+                      controller: _confirmPassCtrl,
+                      prefixIcon: LucideIcons.lock,
+                      obscureText: _obscureConfirm,
+                      autofillHints: const <String>[AutofillHints.newPassword],
+                      enabled: !authState.isLoading,
+                      suffix: IconButton(
+                        tooltip: _obscureConfirm
+                            ? strings.showPasswordLabel
+                            : strings.hidePasswordLabel,
+                        constraints: const BoxConstraints(
+                          minWidth: AppSpacing.minTouchTarget,
+                          minHeight: AppSpacing.minTouchTarget,
+                        ),
+                        icon: Icon(
+                          _obscureConfirm
+                              ? LucideIcons.eye
+                              : LucideIcons.eyeOff,
+                          size: 18,
+                          color: colors.textSecondary,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscureConfirm = !_obscureConfirm),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
             const SizedBox(height: AppSpacing.s16),
@@ -1081,39 +1257,20 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
               PrimaryButton(
                 label: strings.sendResetCodeButton,
                 isLoading: authState.isLoading,
-                onPressed: () async {
-                  final addr = _emailCtrl.text.trim();
-                  if (addr.isEmpty) {
-                    setState(() => _errorMsg = strings.errEmailRequired);
-                    return;
-                  }
-                  final result = await ref
-                      .read(authProvider.notifier)
-                      .forgotPassword(email: addr);
-                  if (!context.mounted) return;
-                  setState(() {
-                    if (result.success) {
-                      _errorMsg = null;
-                      _stepCode = true;
-                      _infoMsg = result.devCode != null
-                          ? '${result.message} (${result.devCode})'
-                          : result.message;
-                    } else {
-                      _errorMsg = result.message;
-                    }
-                  });
-                },
+                onPressed: _sendCode,
               ),
               const SizedBox(height: AppSpacing.s8),
               SecondaryButton(
                 label: strings.alreadyHaveCodeAction,
-                onPressed: () {
-                  final addr = _emailCtrl.text;
-                  Navigator.of(context).pop(false);
-                  context.push('/forgot-password', extra: addr);
-                },
+                onPressed: authState.isLoading
+                    ? null
+                    : () {
+                        final addr = _emailCtrl.text;
+                        Navigator.of(context).pop(false);
+                        context.push('/forgot-password', extra: addr);
+                      },
               ),
-            ] else
+            ] else ...[
               PrimaryButton(
                 label: strings.updatePasswordButton,
                 isLoading: authState.isLoading,
@@ -1126,6 +1283,16 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
                     setState(() => _errorMsg = strings.errPasswordMinLength);
                     return;
                   }
+                  if (_confirmPassCtrl.text.isEmpty) {
+                    setState(
+                      () => _errorMsg = strings.errConfirmPasswordRequired,
+                    );
+                    return;
+                  }
+                  if (_confirmPassCtrl.text != _passCtrl.text) {
+                    setState(() => _errorMsg = strings.errPasswordMismatch);
+                    return;
+                  }
                   final ok =
                       await ref.read(authProvider.notifier).resetPassword(
                             email: _emailCtrl.text.trim(),
@@ -1134,6 +1301,7 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
                           );
                   if (!context.mounted) return;
                   if (ok) {
+                    _cooldownTimer?.cancel();
                     Navigator.of(context).pop(true);
                   } else {
                     setState(() {
@@ -1143,9 +1311,53 @@ class _ResetPasswordSheetState extends ConsumerState<_ResetPasswordSheet> {
                   }
                 },
               ),
+              const SizedBox(height: AppSpacing.s8),
+              Center(
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(
+                      AppSpacing.minTouchTarget,
+                      AppSpacing.minTouchTarget,
+                    ),
+                  ),
+                  onPressed: authState.isLoading || _cooldownSeconds > 0
+                      ? null
+                      : _sendCode,
+                  icon: Icon(
+                    LucideIcons.refreshCw,
+                    size: 16,
+                    color: _cooldownSeconds > 0
+                        ? colors.textDisabled
+                        : colors.primary,
+                  ),
+                  label: Text(
+                    _cooldownSeconds > 0
+                        ? strings.resendCooldown(_cooldownSeconds)
+                        : strings.resendCodeButton,
+                    style: context.appText.bodyMedium?.copyWith(
+                      color: _cooldownSeconds > 0
+                          ? colors.textDisabled
+                          : colors.primary,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+}
+
+String _formatRoleLabel(String? role) {
+  final normalized = (role ?? 'citizen').trim().toLowerCase();
+  if (normalized.isEmpty || normalized == 'citizen') return 'Citizen';
+  return normalized
+      .split(RegExp(r'[_\s]+'))
+      .where((p) => p.isNotEmpty)
+      .map((p) => '${p[0].toUpperCase()}${p.substring(1)}')
+      .join(' ');
 }

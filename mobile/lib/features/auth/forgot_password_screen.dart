@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -36,6 +37,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final TextEditingController _confirmPasswordController =
       TextEditingController();
 
+  final FocusNode _emailFocus = FocusNode();
   final FocusNode _codeFocus = FocusNode();
   final FocusNode _newPasswordFocus = FocusNode();
   final FocusNode _confirmFocus = FocusNode();
@@ -43,6 +45,15 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   _ResetStep _step = _ResetStep.requestEmail;
   bool _submittedStep1 = false;
   bool _submittedStep2 = false;
+  bool _emailHadFocus = false;
+  bool _codeHadFocus = false;
+  bool _newPasswordHadFocus = false;
+  bool _confirmHadFocus = false;
+  bool _emailTouched = false;
+  bool _codeTouched = false;
+  bool _newPasswordTouched = false;
+  bool _confirmTouched = false;
+  bool _obscureCode = false;
   bool _obscureNew = true;
   bool _obscureConfirm = true;
   String? _infoBanner;
@@ -55,15 +66,56 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     if (widget.initialEmail != null && widget.initialEmail!.isNotEmpty) {
       _emailController.text = widget.initialEmail!;
     }
+    _emailFocus.addListener(_onEmailFocus);
+    _codeFocus.addListener(_onCodeFocus);
+    _newPasswordFocus.addListener(_onNewPasswordFocus);
+    _confirmFocus.addListener(_onConfirmFocus);
+  }
+
+  void _onEmailFocus() {
+    if (_emailFocus.hasFocus) {
+      _emailHadFocus = true;
+    } else if (_emailHadFocus && !_emailTouched) {
+      setState(() => _emailTouched = true);
+    }
+  }
+
+  void _onCodeFocus() {
+    if (_codeFocus.hasFocus) {
+      _codeHadFocus = true;
+    } else if (_codeHadFocus && !_codeTouched) {
+      setState(() => _codeTouched = true);
+    }
+  }
+
+  void _onNewPasswordFocus() {
+    if (_newPasswordFocus.hasFocus) {
+      _newPasswordHadFocus = true;
+    } else if (_newPasswordHadFocus && !_newPasswordTouched) {
+      setState(() => _newPasswordTouched = true);
+    }
+  }
+
+  void _onConfirmFocus() {
+    if (_confirmFocus.hasFocus) {
+      _confirmHadFocus = true;
+    } else if (_confirmHadFocus && !_confirmTouched) {
+      setState(() => _confirmTouched = true);
+    }
   }
 
   @override
   void dispose() {
+    _emailFocus.removeListener(_onEmailFocus);
+    _codeFocus.removeListener(_onCodeFocus);
+    _newPasswordFocus.removeListener(_onNewPasswordFocus);
+    _confirmFocus.removeListener(_onConfirmFocus);
     _cooldownTimer?.cancel();
     _emailController.dispose();
     _codeController.dispose();
     _newPasswordController.dispose();
     _confirmPasswordController.dispose();
+    _emailFocus.dispose();
     _codeFocus.dispose();
     _newPasswordFocus.dispose();
     _confirmFocus.dispose();
@@ -136,14 +188,16 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     _startCooldown();
     setState(() {
       _step = _ResetStep.verifyAndReset;
-      _infoBanner = strings.codeSentBanner(email);
-      if (result.devCode != null &&
-          result.devCode!.isNotEmpty &&
-          _codeController.text.isEmpty) {
-        _codeController.text = result.devCode!;
-      }
+      _infoBanner =
+          'If an account exists for $email, a verification code has been sent. Check your inbox or spam folder.';
       if (!isResend) {
         _submittedStep2 = false;
+        _codeHadFocus = false;
+        _newPasswordHadFocus = false;
+        _confirmHadFocus = false;
+        _codeTouched = false;
+        _newPasswordTouched = false;
+        _confirmTouched = false;
       }
     });
   }
@@ -303,7 +357,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     AppStrings strings,
     AuthState authState,
   ) {
-    final emailErr = _submittedStep1
+    final emailErr = (_submittedStep1 || _emailTouched)
         ? _validateEmail(strings) ?? authState.fieldErrors['email']
         : authState.fieldErrors['email'];
 
@@ -347,6 +401,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
         ],
         AppTextField(
           controller: _emailController,
+          focusNode: _emailFocus,
           label: strings.emailLabel,
           hintText: strings.emailHint,
           errorText: emailErr,
@@ -357,7 +412,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           enabled: !authState.isLoading,
           onChanged: (_) {
             ref.read(authProvider.notifier).clearError();
-            if (_submittedStep1) setState(() {});
+            if (_submittedStep1 || _emailTouched) setState(() {});
           },
           onSubmitted: (_) => _sendCode(),
         ),
@@ -395,15 +450,16 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     AppStrings strings,
     AuthState authState,
   ) {
-    final codeErr = _submittedStep2
+    final codeErr = (_submittedStep2 || _codeTouched)
         ? _validateCode(strings) ?? authState.fieldErrors['code']
         : authState.fieldErrors['code'];
-    final newPassErr = _submittedStep2
+    final newPassErr = (_submittedStep2 || _newPasswordTouched)
         ? _validateNewPassword(strings) ??
             authState.fieldErrors['new_password']
         : authState.fieldErrors['new_password'];
-    final confirmErr =
-        _submittedStep2 ? _validateConfirmPassword(strings) : null;
+    final confirmErr = (_submittedStep2 || _confirmTouched)
+        ? _validateConfirmPassword(strings)
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -453,7 +509,10 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
               ),
               TextButton(
                 style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 36),
+                  minimumSize: const Size(
+                    AppSpacing.minTouchTarget,
+                    AppSpacing.minTouchTarget,
+                  ),
                   padding: const EdgeInsets.symmetric(
                     horizontal: AppSpacing.s8,
                   ),
@@ -483,86 +542,118 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           ),
           const SizedBox(height: AppSpacing.s16),
         ],
-        AppTextField(
-          controller: _codeController,
-          focusNode: _codeFocus,
-          label: strings.verificationCodeLabel,
-          hintText: strings.verificationCodeHint,
-          errorText: codeErr,
-          prefixIcon: LucideIcons.shieldCheck,
-          keyboardType: TextInputType.text,
-          textInputAction: TextInputAction.next,
-          enabled: !authState.isLoading,
-          onChanged: (_) {
-            ref.read(authProvider.notifier).clearError();
-            if (_submittedStep2) setState(() {});
-          },
-          onSubmitted: (_) => _newPasswordFocus.requestFocus(),
-        ),
-        const SizedBox(height: AppSpacing.s16),
-        AppTextField(
-          controller: _newPasswordController,
-          focusNode: _newPasswordFocus,
-          label: strings.newPasswordLabel,
-          hintText: strings.passwordHint,
-          helperText: strings.passwordRuleHint,
-          errorText: newPassErr,
-          prefixIcon: LucideIcons.lock,
-          obscureText: _obscureNew,
-          textInputAction: TextInputAction.next,
-          enabled: !authState.isLoading,
-          onChanged: (_) {
-            ref.read(authProvider.notifier).clearError();
-            if (_submittedStep2) setState(() {});
-          },
-          onSubmitted: (_) => _confirmFocus.requestFocus(),
-          suffix: IconButton(
-            tooltip: _obscureNew
-                ? strings.showPasswordLabel
-                : strings.hidePasswordLabel,
-            constraints: const BoxConstraints(
-              minWidth: AppSpacing.minTouchTarget,
-              minHeight: AppSpacing.minTouchTarget,
-            ),
-            icon: Icon(
-              _obscureNew ? LucideIcons.eye : LucideIcons.eyeOff,
-              size: 18,
-              color: colors.textSecondary,
-            ),
-            onPressed: () => setState(() => _obscureNew = !_obscureNew),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.s16),
-        AppTextField(
-          controller: _confirmPasswordController,
-          focusNode: _confirmFocus,
-          label: strings.confirmNewPasswordLabel,
-          hintText: strings.confirmPasswordHint,
-          errorText: confirmErr,
-          prefixIcon: LucideIcons.lock,
-          obscureText: _obscureConfirm,
-          textInputAction: TextInputAction.done,
-          enabled: !authState.isLoading,
-          onChanged: (_) {
-            ref.read(authProvider.notifier).clearError();
-            if (_submittedStep2) setState(() {});
-          },
-          onSubmitted: (_) => _submitReset(),
-          suffix: IconButton(
-            tooltip: _obscureConfirm
-                ? strings.showPasswordLabel
-                : strings.hidePasswordLabel,
-            constraints: const BoxConstraints(
-              minWidth: AppSpacing.minTouchTarget,
-              minHeight: AppSpacing.minTouchTarget,
-            ),
-            icon: Icon(
-              _obscureConfirm ? LucideIcons.eye : LucideIcons.eyeOff,
-              size: 18,
-              color: colors.textSecondary,
-            ),
-            onPressed: () =>
-                setState(() => _obscureConfirm = !_obscureConfirm),
+        AutofillGroup(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AppTextField(
+                controller: _codeController,
+                focusNode: _codeFocus,
+                label: strings.verificationCodeLabel,
+                hintText: strings.verificationCodeHint,
+                errorText: codeErr,
+                prefixIcon: LucideIcons.shieldCheck,
+                obscureText: _obscureCode,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.next,
+                autofillHints: const <String>[AutofillHints.oneTimeCode],
+                inputFormatters: const <TextInputFormatter>[
+                  _ResetCodeInputFormatter(),
+                ],
+                enabled: !authState.isLoading,
+                onChanged: (_) {
+                  ref.read(authProvider.notifier).clearError();
+                  if (_submittedStep2 || _codeTouched) setState(() {});
+                },
+                onSubmitted: (_) => _newPasswordFocus.requestFocus(),
+                suffix: IconButton(
+                  tooltip: _obscureCode ? 'Show code' : 'Hide code',
+                  constraints: const BoxConstraints(
+                    minWidth: AppSpacing.minTouchTarget,
+                    minHeight: AppSpacing.minTouchTarget,
+                  ),
+                  icon: Icon(
+                    _obscureCode ? LucideIcons.eye : LucideIcons.eyeOff,
+                    size: 18,
+                    color: colors.textSecondary,
+                  ),
+                  onPressed: () =>
+                      setState(() => _obscureCode = !_obscureCode),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.s16),
+              AppTextField(
+                controller: _newPasswordController,
+                focusNode: _newPasswordFocus,
+                label: strings.newPasswordLabel,
+                hintText: strings.passwordHint,
+                helperText: strings.passwordRuleHint,
+                errorText: newPassErr,
+                prefixIcon: LucideIcons.lock,
+                obscureText: _obscureNew,
+                textInputAction: TextInputAction.next,
+                autofillHints: const <String>[AutofillHints.newPassword],
+                enabled: !authState.isLoading,
+                onChanged: (_) {
+                  ref.read(authProvider.notifier).clearError();
+                  if (_submittedStep2 ||
+                      _newPasswordTouched ||
+                      _confirmTouched) {
+                    setState(() {});
+                  }
+                },
+                onSubmitted: (_) => _confirmFocus.requestFocus(),
+                suffix: IconButton(
+                  tooltip: _obscureNew
+                      ? strings.showPasswordLabel
+                      : strings.hidePasswordLabel,
+                  constraints: const BoxConstraints(
+                    minWidth: AppSpacing.minTouchTarget,
+                    minHeight: AppSpacing.minTouchTarget,
+                  ),
+                  icon: Icon(
+                    _obscureNew ? LucideIcons.eye : LucideIcons.eyeOff,
+                    size: 18,
+                    color: colors.textSecondary,
+                  ),
+                  onPressed: () => setState(() => _obscureNew = !_obscureNew),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.s16),
+              AppTextField(
+                controller: _confirmPasswordController,
+                focusNode: _confirmFocus,
+                label: strings.confirmNewPasswordLabel,
+                hintText: strings.confirmPasswordHint,
+                errorText: confirmErr,
+                prefixIcon: LucideIcons.lock,
+                obscureText: _obscureConfirm,
+                textInputAction: TextInputAction.done,
+                autofillHints: const <String>[AutofillHints.newPassword],
+                enabled: !authState.isLoading,
+                onChanged: (_) {
+                  ref.read(authProvider.notifier).clearError();
+                  if (_submittedStep2 || _confirmTouched) setState(() {});
+                },
+                onSubmitted: (_) => _submitReset(),
+                suffix: IconButton(
+                  tooltip: _obscureConfirm
+                      ? strings.showPasswordLabel
+                      : strings.hidePasswordLabel,
+                  constraints: const BoxConstraints(
+                    minWidth: AppSpacing.minTouchTarget,
+                    minHeight: AppSpacing.minTouchTarget,
+                  ),
+                  icon: Icon(
+                    _obscureConfirm ? LucideIcons.eye : LucideIcons.eyeOff,
+                    size: 18,
+                    color: colors.textSecondary,
+                  ),
+                  onPressed: () =>
+                      setState(() => _obscureConfirm = !_obscureConfirm),
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: AppSpacing.s20),
@@ -680,6 +771,31 @@ class _StepProgressPills extends StatelessWidget {
         color: active ? colors.emphasis : colors.border,
         borderRadius: BorderRadius.circular(AppRadius.full),
       ),
+    );
+  }
+}
+
+/// Strips whitespace (and hyphens from pasted numeric OTPs) while preserving
+/// valid alphanumeric reset tokens up to 64 characters.
+class _ResetCodeInputFormatter extends TextInputFormatter {
+  const _ResetCodeInputFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    var cleaned = newValue.text.replaceAll(RegExp(r'\s+'), '');
+    final withoutHyphens = cleaned.replaceAll('-', '');
+    if (RegExp(r'^[0-9]+$').hasMatch(withoutHyphens)) {
+      cleaned = withoutHyphens;
+    }
+    if (cleaned.length > 64) {
+      cleaned = cleaned.substring(0, 64);
+    }
+    return TextEditingValue(
+      text: cleaned,
+      selection: TextSelection.collapsed(offset: cleaned.length),
     );
   }
 }

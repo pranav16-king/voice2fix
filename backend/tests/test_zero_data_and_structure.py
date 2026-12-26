@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from app.agents.predictive import compute_duration_baselines, generate_bottleneck_insights, assess_ticket_risk
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+import mongomock
+from app.core.mongo import set_mongo_database_for_tests
 from app.core.llm import reset_llm_client_for_tests
 from app.core.tracing import reset_tracing_for_tests
 from app.db.models import CategoryMaster, Department, GrievanceHistory, Incident, Ticket, User
@@ -36,8 +38,6 @@ def test_empty_schema_startup_and_real_zero_data_calculations(
     db_file = tmp_path / "empty_schema.db"
     qdrant_dir = tmp_path / "qdrant"
     monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
-    monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
     monkeypatch.setenv("QDRANT_URL", "")
     monkeypatch.setenv("MONGODB_URI", "")
@@ -45,6 +45,7 @@ def test_empty_schema_startup_and_real_zero_data_calculations(
 
     get_settings.cache_clear()
     reset_engine_for_tests()
+    set_mongo_database_for_tests(mongomock.MongoClient()["test_zero_data_and_structure"])
     reset_vector_store_for_tests()
     reset_tracing_for_tests()
     reset_llm_client_for_tests()

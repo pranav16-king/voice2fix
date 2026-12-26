@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.agents import duplicate, policy, predictive, rag
 from app.agents.action import execute_tool
@@ -83,7 +83,7 @@ def rag_retrieve_endpoint(
 def rag_index_seed_endpoint(
     _admin: User = Depends(require_admin),
 ) -> dict[str, Any]:
-    """Re-seed Grievance History into SQLite and Qdrant grievances_v1."""
+    """Re-seed Grievance History into MongoDB Atlas and Qdrant grievances_v1."""
     return run_seed(reset=False, skip_vectors=False)
 
 

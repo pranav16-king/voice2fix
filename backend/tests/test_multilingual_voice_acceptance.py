@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+import mongomock
+from app.core.mongo import set_mongo_database_for_tests
 from app.core.llm import reset_llm_client_for_tests
 from app.core.multilingual import detect_language_with_confidence, detect_spoken_language
 from app.core.nlp import (
@@ -67,8 +69,6 @@ def offline_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     uploads_dir = tmp_path / "uploads"
 
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
-    monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
     monkeypatch.setenv("QDRANT_URL", "")
     monkeypatch.setenv("QDRANT_API_KEY", "")
@@ -98,6 +98,7 @@ def offline_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     clear_events_for_tests()
     get_settings.cache_clear()
     reset_engine_for_tests()
+    set_mongo_database_for_tests(mongomock.MongoClient()["test_multilingual_voice_acceptance"])
     reset_vector_store_for_tests()
     reset_tracing_for_tests()
     reset_llm_client_for_tests()
@@ -384,3 +385,113 @@ def test_duration_and_households_extractor_no_invented_numbers() -> None:
         "duration_text": None,
         "affected_households": None,
     }
+
+
+def test_roman_marathi_hindi_english_detection_and_switching() -> None:
+    assert detect_spoken_language("Majhi complaint history dakhav", hint="en") == "mr"
+    assert detect_spoken_language("magic grievance history ka", hint="en") == "mr"
+    assert detect_spoken_language("Meri complaint ka status batao", hint="en") == "hi"
+    assert detect_spoken_language("Show my grievance history", hint="mr") == "en"
+    assert detect_spoken_language("Show my grievance history", hint="hi") == "en"
+    # Neutral short follow-up preserves established conversation language.
+    assert detect_spoken_language("CIDCO", hint="mr") == "mr"
+    assert detect_spoken_language("CIDCO", hint="hi") == "hi"
+
+
+def test_roman_marathi_stream_and_multilingual_draft_continuity(offline_app: TestClient) -> None:
+    import json
+
+    hdrs = _register_citizen(offline_app, "roman.mr@test.local", preferred_language="en")
+
+    # 1. Roman Marathi ASR misrecognition ("magic grievance history ka") must stream Marathi reply.
+    stream_res = offline_app.post(
+        "/api/chat/stream",
+        headers=hdrs,
+        json={
+            "text": "magic grievance history ka",
+            "response_language": "same",
+            "source_mode": "VOICE",
+            "intent": "query",
+        },
+    )
+    assert stream_res.status_code == 200
+    events = [json.loads(line) for line in stream_res.text.splitlines() if line.strip()]
+    start_ev = next(e for e in events if e["type"] == "start")
+    done_ev = next(e for e in events if e["type"] == "done")
+    assert start_ev["detected_language"] == "mr"
+    assert start_ev["language"] == "mr"
+    assert done_ev["data"]["analysis"]["detected_speech_language"] == "mr"
+    assert done_ev["data"]["analysis"]["response_language"] == "mr"
+    # Offline reply must be Marathi Devanagari, not English.
+    assert "Voice2Fix" in done_ev["data"]["reply"] or "तक्रारी" in done_ev["data"]["reply"]
+    assert "I am the Voice2Fix" not in done_ev["data"]["reply"]
+
+    # 2. Explicit response_language='en' overrides auto reply language without altering detection.
+    ov_res = offline_app.post(
+        "/api/chat/stream",
+        headers=hdrs,
+        json={
+            "text": "Majhi complaint history dakhav",
+            "response_language": "en",
+            "source_mode": "VOICE",
+            "intent": "query",
+        },
+    )
+    assert ov_res.status_code == 200
+    ov_events = [json.loads(line) for line in ov_res.text.splitlines() if line.strip()]
+    ov_start = next(e for e in ov_events if e["type"] == "start")
+    assert ov_start["detected_language"] == "mr"
+    assert ov_start["language"] == "en"
+
+    # 3. Switching mr -> hi -> en within one active grievance draft preserves earlier facts.
+    mr_start = offline_app.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={
+            "text": "सिडको नांदेडमध्ये गेल्या चार दिवसांपासून पाणी आलेलं नाही",
+            "response_language": "same",
+            "source_mode": "VOICE",
+        },
+    )
+    assert mr_start.status_code == 200
+    d1 = mr_start.json()["draft"]
+    sess_id = mr_start.json()["session_id"]
+    draft_id = d1["draft_id"]
+    assert d1["broad_location_locality"] == "CIDCO"
+    assert d1["duration_text"] == "4 days"
+
+    hi_turn = offline_app.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={
+            "text": "मेरे पास 50 घरों में पानी की समस्या है",
+            "session_id": sess_id,
+            "draft_id": draft_id,
+            "response_language": "same",
+            "source_mode": "VOICE",
+        },
+    )
+    assert hi_turn.status_code == 200
+    d2 = hi_turn.json()["draft"]
+    assert d2["draft_id"] == draft_id
+    assert d2["broad_location_locality"] == "CIDCO"
+    assert d2["duration_text"] == "4 days"
+    assert d2["affected_households"] == 50
+
+    en_turn = offline_app.post(
+        "/api/chat/message",
+        headers=hdrs,
+        json={
+            "text": "Please note the landmark is near the main water tank",
+            "session_id": sess_id,
+            "draft_id": draft_id,
+            "response_language": "same",
+            "source_mode": "VOICE",
+        },
+    )
+    assert en_turn.status_code == 200
+    d3 = en_turn.json()["draft"]
+    assert d3["draft_id"] == draft_id
+    assert d3["broad_location_locality"] == "CIDCO"
+    assert d3["duration_text"] == "4 days"
+    assert d3["affected_households"] == 50

@@ -386,4 +386,38 @@ describe('Department Command Centre 4-Page Portal', () => {
     expect(screen.getByRole('button', { name: 'Sensitive Cases' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reports' })).toBeInTheDocument();
   });
+
+  it('stops SLA countdown and shows Completed once a work order or ticket is resolved', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+      if (path.includes('/department/context')) return { data: CONTEXT_FIXTURE };
+      if (path.includes('/department/grievances/')) return { data: DETAIL_FIXTURE };
+      if (path.includes('/workorders')) {
+        return {
+          data: {
+            workorders: [
+              {
+                ...WORKORDERS_FIXTURE.workorders[0],
+                status: 'RESOLVED',
+                ticket_status: 'RESOLVED_PENDING_CITIZEN',
+                sla_deadline: new Date(Date.now() + 3600 * 1000).toISOString(),
+              },
+            ],
+          },
+        };
+      }
+      if (path.includes('/directory/departments')) {
+        return { data: { departments: [CONTEXT_FIXTURE.department] } };
+      }
+      return { data: {} };
+    });
+
+    renderWithProviders(<DepartmentPortalPage view="work-orders" />, '/dept/work-orders');
+    expect((await screen.findAllByText('Completed')).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/left$/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'SLA At-Risk (0)' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Full Case' }));
+    expect(await screen.findByText('WO-D007-01 Details')).toBeInTheDocument();
+    expect(screen.queryByText(/left$/)).not.toBeInTheDocument();
+  });
 });

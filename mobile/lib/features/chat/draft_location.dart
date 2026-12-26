@@ -96,10 +96,11 @@ class _LocationSheetState extends State<_LocationSheet> {
     } on LocationCaptureException catch (e) {
       issue = e.issue;
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           busy = false;
         });
+      }
     }
   }
 

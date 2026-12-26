@@ -46,7 +46,7 @@ abstract final class VoiceMetrics {
       bool? interruptions}) {
     final values = <String, dynamic>{
       if (engine != null)
-        'engine': const ['sarvam', 'gemini', 'groq_whisper', 'android', 'web']
+        'engine': const ['gemini', 'groq_whisper', 'android', 'web', 'local_tts']
                 .contains(engine)
             ? engine
             : 'cloud',

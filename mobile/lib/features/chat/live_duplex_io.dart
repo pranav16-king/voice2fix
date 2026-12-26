@@ -379,9 +379,6 @@ class LiveDuplex {
           }
         });
       case 'audio.chunk':
-        if (!receivedAudio && !playbackOnly && provider == 'sarvam') {
-          _control('playback.state', {'active': true});
-        }
         receivedAudio = true;
         _phase(VoicePhase.speaking);
         _output(
@@ -448,9 +445,6 @@ class LiveDuplex {
   }
 
   void _finish() {
-    if (speaking && !playbackOnly && provider == 'sarvam') {
-      _control('playback.state', {'active': false});
-    }
     _order.playing = null;
     _deadline?.cancel();
     _playback?.complete();

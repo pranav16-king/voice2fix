@@ -225,15 +225,15 @@ export default function Mapping({
 
   const hasDuplication = members.length > 1 || caseSuggestions.length > 0;
 
-  const rawLat = (c as unknown as { latitude?: number | null }).latitude;
-  const rawLng = (c as unknown as { longitude?: number | null }).longitude;
+  const rawLat = c.latitude ?? null;
+  const rawLng = c.longitude ?? null;
   const verifiedPin = canSeeDetails ? resolveNandedCoords(rawLat, rawLng, c.location ?? '') : null;
 
   const matchedTaluka = useMemo(() => {
     if (!canSeeDetails) return null;
     return (
       boundaries.find((b) =>
-        matchTaluka(b.name, c.location ?? '', (c as unknown as { taluka?: string | null }).taluka),
+        matchTaluka(b.name, c.location ?? '', c.taluka ?? c.broad_location_taluka),
       ) ?? null
     );
   }, [canSeeDetails, c]);
@@ -299,15 +299,43 @@ export default function Mapping({
   }, [verifiedPin, focusedTaluka, matchedTaluka]);
 
   const talukaText =
-    (c as unknown as { taluka?: string | null; broad_location_taluka?: string | null }).taluka ||
-    (c as unknown as { broad_location_taluka?: string | null }).broad_location_taluka ||
-    matchedTaluka?.name ||
-    null;
+    c.taluka || c.broad_location_taluka || matchedTaluka?.name || null;
   const localityText =
-    (c as unknown as { locality?: string | null; broad_location_locality?: string | null })
-      .locality ||
-    (c as unknown as { broad_location_locality?: string | null }).broad_location_locality ||
-    null;
+    c.locality || c.broad_location_locality || null;
+
+  const precisionMeta = useMemo((): {
+    label: string;
+    tone: 'success' | 'warning' | 'danger' | 'neutral';
+  } => {
+    if (!canSeeDetails) {
+      return { label: 'Restricted', tone: 'danger' };
+    }
+    const rawPrecision = (c.location_precision ?? '').trim().toLowerCase();
+    const rawSource = (c.location_source ?? '').trim().toLowerCase();
+    if (verifiedPin) {
+      if (rawPrecision.includes('taluka')) {
+        return { label: 'Taluka Approx', tone: 'warning' };
+      }
+      if (
+        rawPrecision.includes('locality') ||
+        rawPrecision.includes('approx') ||
+        (rawSource && (rawSource.includes('locality') || rawSource.includes('geocod')) && !rawSource.includes('gps'))
+      ) {
+        return { label: 'Locality Approx', tone: 'warning' };
+      }
+      return { label: 'Exact GPS', tone: 'success' };
+    }
+    if (rawPrecision.includes('taluka')) {
+      return { label: 'Taluka Approx', tone: 'warning' };
+    }
+    if (rawPrecision.includes('locality') || localityText) {
+      return { label: 'Locality Approx', tone: 'warning' };
+    }
+    if (matchedTaluka || talukaText) {
+      return { label: 'Taluka Approx', tone: 'warning' };
+    }
+    return { label: 'Unmapped', tone: 'neutral' };
+  }, [canSeeDetails, c.location_precision, c.location_source, verifiedPin, localityText, matchedTaluka, talukaText]);
 
   const dotColor = (dupReports: number, reports: number) => {
     if (dupReports >= 3) return colors.block;
@@ -429,16 +457,17 @@ export default function Mapping({
           </button>
         ) : null}
 
-        <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] rounded-[8px] bg-surface/95 border border-line px-2.5 py-1 text-[11px] font-medium text-ink">
+        <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] rounded-[8px] bg-surface/95 border border-line px-2.5 py-1.5 text-[11px] font-medium text-ink flex items-center gap-2 flex-wrap">
+          <StatusChip label={precisionMeta.label} tone={precisionMeta.tone} />
           {verifiedPin ? (
             <Tr text="Verified GPS pin plotted" />
           ) : focusedTaluka ? (
-            <>
+            <span>
               <Tr text="Mapped by taluka boundary" />: <strong>{focusedTaluka}</strong> ·{' '}
               <Tr text="0 verified GPS pins" />
-            </>
+            </span>
           ) : (
-            <Tr text="Shaded by duplicate report count per taluka" />
+            <Tr text="No coordinates recorded — zero fabricated pins" />
           )}
         </div>
       </div>
@@ -604,6 +633,17 @@ export default function Mapping({
             {leafletSection}
             <Facts
               rows={[
+                [
+                  'Location precision',
+                  <span className="inline-flex items-center gap-2 flex-wrap">
+                    <StatusChip label={precisionMeta.label} tone={precisionMeta.tone} />
+                    {canSeeDetails && c.location_source ? (
+                      <span className="text-[11px] text-muted font-mono-code">
+                        {c.location_source}
+                      </span>
+                    ) : null}
+                  </span>,
+                ],
                 ['Taluka', canSeeDetails ? talukaText : 'Restricted'],
                 ['Locality', canSeeDetails ? localityText : 'Restricted'],
                 ['Recorded location', canSeeDetails ? c.location : 'Restricted'],

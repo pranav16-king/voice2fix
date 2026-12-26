@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -74,6 +75,7 @@ def create_access_token(
     department_id: str | None = None,
     full_name: str | None = None,
     pseudonym: str | None = None,
+    token_version: int = 0,
     expires_minutes: int | None = None,
 ) -> str:
     """Create a signed HS256 JWT bearer token for a human or department user."""
@@ -87,6 +89,7 @@ def create_access_token(
         "department_id": department_id,
         "full_name": full_name,
         "pseudonym": pseudonym,
+        "tv": int(token_version or 0),
         "type": "access",
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=ttl)).timestamp()),
@@ -143,3 +146,11 @@ def generate_reset_code_and_token() -> tuple[str, str]:
     code = f"{secrets.randbelow(900000) + 100000}"
     token = secrets.token_urlsafe(32)
     return code, token
+
+
+def hash_reset_credential(purpose: str, value: str) -> str:
+    """Compute a keyed HMAC-SHA256 hex digest for password reset credentials."""
+    settings = get_settings()
+    normalized = (value or "").strip()
+    message = f"{purpose.strip().lower()}:{normalized}".encode("utf-8")
+    return hmac.new(settings.jwt_secret.encode("utf-8"), message, hashlib.sha256).hexdigest()

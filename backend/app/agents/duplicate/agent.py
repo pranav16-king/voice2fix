@@ -8,13 +8,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.core.audit import log_ai_audit, log_human_audit
-from app.core.config import get_settings
 from app.core.emailer import send_email
 from app.core.llm import get_llm_client
-from app.core.redact import redact_text
+from app.core.nlp import detect_possibly_sensitive
 from app.core.tracing import observe_agent, record_local_span, trace_span
 from app.db.models import (
     AuditLog,
@@ -30,7 +29,9 @@ from app.db.models import (
     WorkOrder,
 )
 from app.services.events import publish_event
-from app.services.vector import deterministic_hashed_embedding, get_vector_store
+from app.services.vector import get_vector_store
+
+_SYNTHETIC_ORIGIN_MARKERS = ("synthetic", "mock", "fixture", "evaluation", "demo", "sample", "test")
 
 _CLOSED_TICKET_STATUSES = frozenset({"CLOSED", "CLOSED_AUTO"})
 
@@ -83,7 +84,7 @@ def _geo_score(a: Ticket, b: Ticket) -> float:
     loc_a = (a.location or "").strip().lower()
     loc_b = (b.location or "").strip().lower()
     if not loc_a or not loc_b or a.location_id == "UNKNOWN" or b.location_id == "UNKNOWN":
-        return 0.3
+        return 0.0
 
     toks_a = {t for t in loc_a.replace(",", " ").replace("(", " ").replace(")", " ").split() if len(t) >= 3}
     toks_b = {t for t in loc_b.replace(",", " ").replace("(", " ").replace(")", " ").split() if len(t) >= 3}
@@ -117,12 +118,25 @@ def _category_score(a: Ticket, b: Ticket) -> float:
     return 0.0
 
 
+def _is_live_payload(payload: dict[str, Any]) -> bool:
+    if str(payload.get("source_type") or "").strip().upper() != "LIVE":
+        return False
+    if payload.get("restricted") or payload.get("sensitive") or payload.get("identity_hiding"):
+        return False
+    origin = str(payload.get("data_origin") or "").strip().lower()
+    if origin and (origin != "live_database" or any(m in origin for m in _SYNTHETIC_ORIGIN_MARKERS)):
+        return False
+    return True
+
+
 def _semantic_score(a: Ticket, b: Ticket) -> float:
-    dim = get_settings().embed_dim
+    store = get_vector_store()
     txt_a = f"{a.category} {a.subcategory} {a.location} {a.summary_en or a.description_scrubbed}"
     txt_b = f"{b.category} {b.subcategory} {b.location} {b.summary_en or b.description_scrubbed}"
-    va = deterministic_hashed_embedding(txt_a, dim=dim)
-    vb = deterministic_hashed_embedding(txt_b, dim=dim)
+    va = store.embed_text(txt_a)
+    vb = store.embed_text(txt_b)
+    if not va or len(va) != len(vb):
+        return 0.0
     return round(max(0.0, min(1.0, sum(x * y for x, y in zip(va, vb)))), 4)
 
 
@@ -146,7 +160,7 @@ def _candidate_tickets(db: Session, ticket: Ticket) -> tuple[list[Ticket], set[s
         for offset in range(0, len(ids), 512):
             hits = store.search(query, limit=32, case_ids=ids[offset:offset+512])
             for hit in hits:
-                if hit["payload"].get("source_type") == "LIVE" and not hit["payload"].get("restricted"):
+                if _is_live_payload(hit["payload"]):
                     scores[hit["case_id"]] = hit["score"]
     except Exception:
         # SQL also covers a new complaint not yet visible in the cloud.
@@ -330,15 +344,42 @@ def notify_incident_members(
             )
         )
 
-        # Optional email channel if opted-in and not suppressed for seed
+        # 2b. Mobile push ledger row
+        if not user or (user.channels_json or {}).get("push", True):
+            db.add(
+                NotificationLedger(
+                    ledger_id=f"NL-{uuid.uuid4().hex[:12].upper()}",
+                    incident_id=incident.incident_id,
+                    event=event_type,
+                    ticket_id=ticket.ticket_id,
+                    channel="PUSH",
+                    recipient=ticket.citizen_pseudonym,
+                    status="DELIVERED",
+                    attempts=1,
+                    delivered_at=now,
+                )
+            )
+
+        # Optional structured email channel if opted-in and not suppressed for seed
+        from app.core.notifications import build_structured_status_email, status_meta
+
+        meta = status_meta(event_type)
         if user and (user.channels_json or {}).get("email", True) and not skip_external_email:
+            subject, html_body, text_body = build_structured_status_email(
+                ticket=ticket,
+                status_to=ticket.status,
+                event_type=event_type,
+                recipient_name=None if restricted else user.full_name,
+                message=safe_msg,
+                restricted=restricted,
+            )
             send_email(
                 db,
                 to_email=user.email,
                 to_name=None if restricted else user.full_name,
-                subject=f"Voice2Fix Update: {ticket.ticket_id}",
-                html_body=f"<p>{safe_msg}</p>",
-                text_body=safe_msg,
+                subject=subject,
+                html_body=html_body,
+                text_body=text_body,
                 event_type=f"fanout.{event_type.lower()}",
                 ticket_id=ticket.ticket_id,
                 incident_id=incident.incident_id,
@@ -357,6 +398,11 @@ def notify_incident_members(
             actor=actor,
             message=safe_msg,
             restricted=restricted,
+            payload={
+                "title": f"{ticket.ticket_id} · {meta['title']}",
+                "status": ticket.status,
+                "event_type": event_type,
+            },
         )
         ledger_results.append({"ledger_id": ledger_id, "ticket_id": ticket.ticket_id, "status": "DELIVERED"})
 
@@ -383,7 +429,16 @@ def evaluate_duplicates(
         trace_id=resolved_trace,
         input_data={"ticket_id": ticket.ticket_id, "category_id": ticket.category_id},
     ):
-        is_restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
+        is_restricted = bool(
+            ticket.restricted
+            or ticket.sensitive
+            or ticket.identity_hiding
+            or detect_possibly_sensitive(
+                ticket.summary_en or "",
+                ticket.description_scrubbed or "",
+                None,
+            )
+        )
 
         # Rule D-05: Sensitive / Identity-Hiding tickets are NEVER auto-linked to routine incidents
         if is_restricted:
@@ -453,6 +508,12 @@ def evaluate_duplicates(
                 and (ticket.department_id == cand.department_id or sem >= 0.85)
                 and not cand.restricted
                 and not cand.sensitive
+                and not cand.identity_hiding
+                and not detect_possibly_sensitive(
+                    cand.summary_en or "",
+                    cand.description_scrubbed or "",
+                    None,
+                )
             )
             if score > best_score:
                 best_score = score

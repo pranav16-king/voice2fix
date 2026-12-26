@@ -186,12 +186,18 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
               <Scale className="w-3.5 h-3.5 text-muted" strokeWidth={1.75} />
               <Tr text="Policy Decision" />
             </span>
-            <StatusChip label={policy.decision} />
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <UnverifiedAiBadge label="AI estimate · unverified" />
+              <StatusChip label={policy.decision} />
+            </div>
           </div>
           <div className="text-[11px] text-muted font-mono-code">
             {policy.rule_applied} · conf {Math.round(policy.confidence_final * 100)}%
           </div>
           <p className="text-[12px] text-ink leading-snug">{policy.reasoning}</p>
+          <p className="text-[11px] text-muted border-t border-line pt-1">
+            <Tr text="Automated policy estimate — officer verification required." />
+          </p>
         </div>
       ) : null}
 
@@ -203,7 +209,10 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
               <Bot className="w-3.5 h-3.5 text-muted" strokeWidth={1.75} />
               <Tr text="Predictive SLA Risk" />
             </span>
-            <StatusChip label={`${Math.round(risk.risk * 100)}% · ${risk.band}`} />
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <UnverifiedAiBadge label="AI estimate · unverified" />
+              <StatusChip label={`${Math.round(risk.risk * 100)}% · ${risk.band}`} />
+            </div>
           </div>
           <p className="text-[12px] text-muted leading-snug">
             {risk.explanation || risk.basis_text}
@@ -213,15 +222,21 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
               <Tr text="Low historical sample size" /> (n={risk.sample_size_n})
             </span>
           ) : null}
+          <p className="text-[11px] text-muted border-t border-line pt-1">
+            <Tr text="Statistical estimate from historical data, not a guaranteed SLA outcome." />
+          </p>
         </div>
       ) : null}
 
       {/* RAG Precedents (Agent 2) */}
       {rag.length > 0 ? (
         <div className="rounded-[10px] bg-raised border border-line p-3 flex flex-col gap-2">
-          <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ink">
-            <History className="w-3.5 h-3.5 text-muted" strokeWidth={1.75} />
-            <Tr text="RAG Historical Precedents" /> ({rag.length})
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ink">
+              <History className="w-3.5 h-3.5 text-muted" strokeWidth={1.75} />
+              <Tr text="RAG Historical Precedents" /> ({rag.length})
+            </div>
+            <UnverifiedAiBadge label="AI estimate · unverified" />
           </div>
           <div className="flex flex-col gap-1.5">
             {rag.slice(0, 3).map((item, idx) => (
@@ -240,6 +255,9 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
               </div>
             ))}
           </div>
+          <p className="text-[11px] text-muted border-t border-line pt-1">
+            <Tr text="Retrieved reference context only — does not verify or decide this ticket." />
+          </p>
         </div>
       ) : null}
 

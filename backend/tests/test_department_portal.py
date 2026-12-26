@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+import mongomock
+from app.core.mongo import set_mongo_database_for_tests
 from app.core.llm import reset_llm_client_for_tests
 from app.core.security import hash_password
 from app.core.tracing import reset_tracing_for_tests
@@ -28,8 +30,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     uploads_dir = tmp_path / "uploads"
 
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
-    monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
     monkeypatch.setenv("QDRANT_URL", "")
     monkeypatch.setenv("QDRANT_API_KEY", "")
@@ -46,6 +46,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     clear_events_for_tests()
     get_settings.cache_clear()
     reset_engine_for_tests()
+    set_mongo_database_for_tests(mongomock.MongoClient()["test_department_portal"])
     reset_vector_store_for_tests()
     reset_tracing_for_tests()
     reset_llm_client_for_tests()

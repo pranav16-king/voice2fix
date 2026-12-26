@@ -1,4 +1,4 @@
-"""Incremental sentence/phrase chunker for real-time streaming TTS synthesis.
+"""Incremental sentence/phrase chunker for real-time streaming conversational replies.
 
 Guarantees monotonic ordering, natural phrase boundaries, and zero repeated
 or skipped characters across arbitrary token chunk boundaries.
@@ -8,13 +8,29 @@ from __future__ import annotations
 
 import re
 
-from .provider import speakable
-
 _HARD_END_CHARS = frozenset(".!?।\n")
 _SOFT_BREAK_CHARS = frozenset(",;:—–")
 _ABBREVIATIONS = frozenset({"dr", "mr", "mrs", "ms", "st", "no", "vs", "rs", "dept", "ward", "sec"})
 _MIN_SOFT_CLAUSE_CHARS = 48
 _MAX_FORCE_FLUSH_CHARS = 180
+_MAX_SPEAKABLE_CHARS = 450
+
+
+def speakable(text: str) -> list[str]:
+    """Keep only sanitized public speech text, bounded and split into <=3 clauses."""
+    text = re.sub(
+        r"(?is)<(think|analysis|reasoning|tool\w*)\b[^>]*>.*?(?:</\1>|$)|\x60{3}.*?(?:\x60{3}|$)",
+        "",
+        text,
+    )
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"https?://\S+|<[^>]+>|[*#_\x60]", "", text)
+    if re.search(r"^\s*[\{\[]|[{}]|\x22[^\x22]+\x22\s*:|(?im:^\s*(?:tool|analysis|reasoning)\s*:)", text):
+        return []
+    text = " ".join(text.split())
+    if len(text) > _MAX_SPEAKABLE_CHARS:
+        text = text[:_MAX_SPEAKABLE_CHARS].rsplit(" ", 1)[0]
+    return [part for part in re.split(r"(?<=[.!?।])\s+", text) if part][:3]
 
 
 def clean_speech_segment(text: str) -> str:
@@ -60,13 +76,11 @@ class SentenceChunker:
             return True
         if ch != ".":
             return False
-        # Require whitespace after '.' so decimals (2.5), URLs, and abbreviations don't split.
         if idx + 1 >= len(buf) or not buf[idx + 1].isspace():
             return False
         prev = buf[:idx]
         prev_char = prev[-1] if prev else ""
         if prev_char.isdigit():
-            # Allow numbered items/times only if not a plain decimal.
             return False
         word = re.findall(r"[A-Za-z]+$", prev)
         if word and word[0].lower() in _ABBREVIATIONS:
@@ -77,17 +91,14 @@ class SentenceChunker:
         buf = self._buf
         if not buf.strip():
             return None
-        # 1. Hard sentence boundary (. ! ? । \n)
         for idx, ch in enumerate(buf):
             if ch in _HARD_END_CHARS and self._is_real_sentence_end(buf, idx):
                 return idx + 1
-        # 2. Soft phrase boundary once buffer is long enough for low-latency first speech
         if len(buf) >= self._min_soft:
             for idx in range(self._min_soft - 1, len(buf)):
                 ch = buf[idx]
                 if ch in _SOFT_BREAK_CHARS and idx + 1 < len(buf) and buf[idx + 1].isspace():
                     return idx + 1
-        # 3. Safety bound: break on last whitespace if model emits a huge run-on clause
         if len(buf) >= self._max_clause:
             ws = buf.rfind(" ", self._min_soft, self._max_clause)
             if ws != -1:

@@ -10,13 +10,18 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session, func, or_
 
 from app.core.audit import log_human_audit
-from app.core.database import get_db, mirror_to_mongo
+from app.core.database import get_db
 from app.core.emailer import send_email
-from app.core.rbac import get_optional_user, require_admin
+from app.core.rbac import (
+    DEPARTMENT_AND_STAFF_ROLES,
+    SENSITIVE_ROLES,
+    get_current_user,
+    get_optional_user,
+    require_admin,
+)
 from app.core.redact import mask_email
 from app.core.security import hash_password, normalize_email
 from app.db.models import CategoryMaster, DataAsset, Department, GrievanceHistory, Ticket, User, WorkOrder
@@ -83,10 +88,10 @@ def _serialize_department(
         "jurisdictions": dept.jurisdictions_json,
         "contact_email": mask_email(dept.contact_email) if mask_contacts else dept.contact_email,
         "contact_channel": dept.contact_channel,
-        "mock_webhook_id": dept.mock_webhook_id,
+        "mock_webhook_id": "" if mask_contacts else dept.mock_webhook_id,
         "is_real_contact": dept.is_real_contact,
         "notes": dept.notes,
-        "supervisor_id": dept.supervisor_id,
+        "supervisor_id": None if mask_contacts else dept.supervisor_id,
         "working_hours": dept.working_hours,
         "is_active": dept.is_active,
     }
@@ -148,6 +153,18 @@ def list_assets(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Return seeded data asset manifests and live table/vector counts."""
     manifests = db.query(DataAsset).order_by(DataAsset.asset_name.asc()).all()
     vs_status = get_vector_store().status()
+    vs_client = get_vector_store().get_client()
+    collection_counts: dict[str, int] = {}
+    for col_name in ("departments_v1", "category_master_v1", vs_status["collection"]):
+        try:
+            collection_counts[col_name] = (
+                int(vs_client.count(collection_name=col_name, exact=True).count)
+                if vs_client.collection_exists(col_name)
+                else 0
+            )
+        except Exception:
+            collection_counts[col_name] = -1
+    vs_status = {**vs_status, "collections": collection_counts}
     return {
         "assets": [
             {
@@ -251,13 +268,11 @@ def list_departments(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return department directory entries (contact emails masked for citizen callers)."""
-    from sqlalchemy import func
-
     query = db.query(Department)
     if active_only:
         query = query.filter(Department.is_active.is_(True))
     rows = query.order_by(Department.department_id.asc()).all()
-    mask_contacts = bool(user is not None and user.role == "citizen")
+    mask_contacts = user is None or user.role == "citizen"
 
     ticket_counts = dict(
         db.query(Ticket.department_id, func.count(Ticket.ticket_id))
@@ -420,10 +435,6 @@ def create_department(
         commit=True,
     )
 
-    mirror_to_mongo("departments", dept.department_id, _serialize_department(dept))
-    if created_cat is not None:
-        mirror_to_mongo("category_master", created_cat.category_id, _serialize_category(created_cat))
-
     return {
         "department": _serialize_department(dept),
         "department_user": {
@@ -494,8 +505,6 @@ def update_department_email(
         commit=True,
     )
 
-    mirror_to_mongo("departments", dept.department_id, _serialize_department(dept))
-
     return {
         "department": _serialize_department(dept),
         "contact_email": dept.contact_email,
@@ -561,9 +570,16 @@ def search_history(
     status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Search historical grievances via Qdrant semantic similarity + SQLite metadata filters."""
+    """Search historical grievances (department/staff only; sensitive rows hidden from non-privileged roles)."""
+    if user.role not in DEPARTMENT_AND_STAFF_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Historical grievance archive requires department or staff authorization.",
+        )
+    can_view_sensitive = user.role in SENSITIVE_ROLES
     cleaned_q = q.strip()
     if cleaned_q:
         filters: dict[str, Any] = {}
@@ -579,7 +595,8 @@ def search_history(
             filters["status"] = status_filter
 
         vs = get_vector_store()
-        hits = vs.search(cleaned_q, limit=limit, filters=filters or None)
+        search_limit = limit if can_view_sensitive else min(100, limit * 2)
+        hits = vs.search(cleaned_q, limit=search_limit, filters=filters or None)
         case_ids = [h["case_id"] for h in hits if h.get("case_id")]
         rows_by_id = {
             r.grievance_id: r
@@ -591,13 +608,21 @@ def search_history(
             cid = h.get("case_id")
             row = rows_by_id.get(cid)
             if row is not None:
+                if not can_view_sensitive and (row.sensitive or row.identity_hiding):
+                    continue
                 item = _serialize_history(row)
                 item["similarity_score"] = h["score"]
                 results.append(item)
             else:
                 payload = dict(h["payload"])
+                if not can_view_sensitive and (
+                    bool(payload.get("sensitive")) or bool(payload.get("identity_hiding"))
+                ):
+                    continue
                 payload["similarity_score"] = h["score"]
                 results.append(payload)
+            if len(results) >= limit:
+                break
 
         return {
             "query": cleaned_q,
@@ -607,6 +632,11 @@ def search_history(
         }
 
     query = db.query(GrievanceHistory)
+    if not can_view_sensitive:
+        query = query.filter(
+            GrievanceHistory.sensitive.is_(False),
+            GrievanceHistory.identity_hiding.is_(False),
+        )
     if category:
         query = query.filter(GrievanceHistory.category == category)
     if category_id:
@@ -622,16 +652,30 @@ def search_history(
     rows = query.order_by(GrievanceHistory.grievance_id.asc()).offset(offset).limit(limit).all()
     return {
         "query": "",
-        "mode": "sqlite",
+        "mode": "mongodb_atlas",
         "total": total,
         "results": [_serialize_history(r) for r in rows],
     }
 
 
 @router.get("/history/{case_id}")
-def get_history_case(case_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Return a single historical grievance precedent record."""
+def get_history_case(
+    case_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return a single historical grievance precedent record (department/staff only)."""
+    if user.role not in DEPARTMENT_AND_STAFF_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Historical grievance archive requires department or staff authorization.",
+        )
     row = db.get(GrievanceHistory, case_id)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"History case '{case_id}' not found.")
+    if (row.sensitive or row.identity_hiding) and user.role not in SENSITIVE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restricted historical case requires Sensitive Cell, Supervisor, or Admin authorization.",
+        )
     return {"case": _serialize_history(row)}

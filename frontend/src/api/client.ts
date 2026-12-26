@@ -2,12 +2,12 @@ import axios, { AxiosError } from 'axios';
 
 const RAW_BASE = import.meta.env.VITE_API_BASE_URL;
 
+// Default to same-origin '/api' in both dev (Vite proxy) and production so builds
+// never embed localhost URLs or trigger mixed-content errors on remote hosts.
 export const API_BASE_URL: string =
   typeof RAW_BASE === 'string' && RAW_BASE.trim().length > 0
     ? RAW_BASE.replace(/\/+$/, '')
-    : import.meta.env.DEV
-      ? '/api'
-      : 'http://127.0.0.1:8000/api';
+    : '/api';
 
 const TOKEN_KEY = 'v2f_token';
 
@@ -85,7 +85,7 @@ export function getApiErrorMessage(err: unknown, fallback = 'Request failed'): s
     if (typeof data?.message === 'string' && data.message.trim()) return data.message;
     if (typeof data?.error === 'string' && data.error.trim()) return data.error;
     if (err.code === 'ERR_NETWORK' || !err.response) {
-      return 'Backend API unreachable at 127.0.0.1:8000';
+      return 'Backend API is unreachable. Check your network connection and server status.';
     }
     if (err.message) return err.message;
   }

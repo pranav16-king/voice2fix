@@ -13,13 +13,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 from pydantic import ValidationError
-from sqlalchemy import inspect, text
-from sqlalchemy.exc import DBAPIError
 
 from app.api import assets, auth, media, translate
 from app.core.audit import AuditEntrySchema, log_ai_audit, log_human_audit
 from app.core.config import get_settings
-from app.core.database import get_engine, get_session_factory, init_db, reset_engine_for_tests
+from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+from app.core.mongo import set_mongo_database_for_tests
+import mongomock
 from app.core.media import process_and_strip_image
 from app.core.redact import mask_email, redact_dict, redact_text
 from app.core.security import create_service_token, hash_password, verify_password, verify_service_token
@@ -42,14 +42,11 @@ from seed.run import run_seed, sync_datasets_to_mongo
 
 @pytest.fixture()
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Isolate SQLite DB, local Qdrant, and uploads directory per test function."""
-    db_file = tmp_path / "test_voice2fix.db"
+    """Isolate mongomock DB, local Qdrant, and uploads directory per test function."""
     qdrant_dir = tmp_path / "qdrant_local"
     uploads_dir = tmp_path / "uploads"
 
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
-    monkeypatch.setenv("SQLITE_PATH", str(db_file))
     monkeypatch.setenv("QDRANT_LOCAL_PATH", str(qdrant_dir))
     monkeypatch.setenv("QDRANT_URL", "")
     monkeypatch.setenv("QDRANT_API_KEY", "")
@@ -68,12 +65,12 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _MEM_CACHE.clear()
     get_settings.cache_clear()
     reset_engine_for_tests()
+    set_mongo_database_for_tests(mongomock.MongoClient()["phase1_test"])
     reset_vector_store_for_tests()
     init_db()
 
     yield {
         "tmp_path": tmp_path,
-        "db_file": db_file,
         "qdrant_dir": qdrant_dir,
         "uploads_dir": uploads_dir,
     }
@@ -107,43 +104,6 @@ def _make_jpeg_with_exif() -> bytes:
 
 
 def test_db_tables_wal_mode_and_audit_immutability(isolated_env: dict[str, Path]) -> None:
-    engine = get_engine()
-    inspector = inspect(engine)
-    tables = set(inspector.get_table_names())
-    expected = {
-        "users",
-        "password_reset_tokens",
-        "category_master",
-        "departments",
-        "grievance_history",
-        "drafts",
-        "draft_versions",
-        "tickets",
-        "ticket_timeline",
-        "incidents",
-        "incident_members",
-        "policy_decisions",
-        "risk_assessments",
-        "work_orders",
-        "alerts",
-        "attachments",
-        "notifications",
-        "notification_ledger",
-        "outbox",
-        "webhook_targets",
-        "tool_calls",
-        "approval_requests",
-        "audit_log",
-        "policy_config",
-        "translation_cache",
-        "data_assets",
-    }
-    assert expected.issubset(tables)
-
-    with engine.connect() as conn:
-        mode = conn.execute(text("PRAGMA journal_mode;")).scalar()
-        assert str(mode).lower() == "wal"
-
     db = get_session_factory()()
     try:
         # AI_SYSTEM without model/confidence/reasoning must fail validation
@@ -169,16 +129,14 @@ def test_db_tables_wal_mode_and_audit_immutability(isolated_env: dict[str, Path]
         assert "9876543210" not in row.reasoning
         assert "[REDACTED_PHONE]" in row.reasoning
 
-        # Append-only trigger blocks UPDATE and DELETE
-        with pytest.raises(DBAPIError):
-            db.execute(text("UPDATE audit_log SET reasoning = 'tampered'"))
+        # Append-only guard blocks UPDATE and DELETE on AuditLog
+        row.reasoning = "tampered"
+        with pytest.raises(ValueError, match="append-only"):
             db.commit()
         db.rollback()
 
-        with pytest.raises(DBAPIError):
-            db.execute(text("DELETE FROM audit_log"))
-            db.commit()
-        db.rollback()
+        with pytest.raises(ValueError, match="append-only"):
+            db.query(AuditLog).delete()
     finally:
         db.close()
 
@@ -246,7 +204,7 @@ def test_translation_cache_and_chunked_translator(api_client: TestClient, monkey
     assert data["translated_text"] == "पाणीपुरवठा"
     assert "google_translator" in data["provider"]
 
-    # Seed SQLite cache directly and confirm cache hit works via /api/translate
+    # Seed MongoDB cache directly and confirm cache hit works via /api/translate
     db = get_session_factory()()
     try:
         res = translate_texts(["Pothole near gate 2"], source="en", target="hi", db=db)
@@ -300,10 +258,29 @@ def test_media_exif_strip_and_upload_serve(api_client: TestClient) -> None:
     with Image.open(io.BytesIO(processed["clean_bytes"])) as after_img:
         assert len(after_img.getexif()) == 0
 
-    upload_resp = api_client.post(
+    # Unauthenticated upload is rejected
+    unauth = api_client.post(
         "/api/media/upload",
         files={"file": ("evidence.jpg", jpeg_with_exif, "image/jpeg")},
-        data={"draft_id": "DRF-TEST-01"},
+    )
+    assert unauth.status_code in (401, 403)
+
+    reg = api_client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Media Tester",
+            "email": "media.tester@example.com",
+            "password": "Password@123",
+            "mobile_number": "9876500099",
+        },
+    )
+    assert reg.status_code == 201
+    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    upload_resp = api_client.post(
+        "/api/media/upload",
+        headers=hdrs,
+        files={"file": ("evidence.jpg", jpeg_with_exif, "image/jpeg")},
     )
     assert upload_resp.status_code == 201
     body = upload_resp.json()
@@ -311,15 +288,18 @@ def test_media_exif_strip_and_upload_serve(api_client: TestClient) -> None:
     assert body["storage_backend"] == "local"
     assert body["file_uri"].startswith("/api/media/file/")
 
-    file_resp = api_client.get(body["file_uri"])
+    # Unauthenticated download is rejected
+    assert api_client.get(body["file_uri"]).status_code in (401, 403)
+
+    file_resp = api_client.get(body["file_uri"], headers=hdrs)
     assert file_resp.status_code == 200
     assert len(file_resp.content) > 0
 
-    thumb_resp = api_client.get(body["thumbnail_uri"])
+    thumb_resp = api_client.get(body["thumbnail_uri"], headers=hdrs)
     assert thumb_resp.status_code == 200
 
     # Path traversal blocked
-    bad_resp = api_client.get("/api/media/file/..%2Fsecret.txt")
+    bad_resp = api_client.get("/api/media/file/..%2Fsecret.txt", headers=hdrs)
     assert bad_resp.status_code in (400, 404)
 
 
@@ -359,7 +339,9 @@ def test_vector_store_deterministic_and_local_search(isolated_env: dict[str, Pat
 
 @respx.mock
 def test_auth_lifecycle_and_brevo_outbox_ledger(api_client: TestClient) -> None:
-    respx.post("https://api.brevo.com/v3/smtp/email").mock(
+    import re as _re
+
+    brevo_route = respx.post("https://api.brevo.com/v3/smtp/email").mock(
         return_value=httpx.Response(201, json={"messageId": "<brevo-msg-123@brevo.test>"})
     )
 
@@ -424,16 +406,25 @@ def test_auth_lifecycle_and_brevo_outbox_ledger(api_client: TestClient) -> None:
     assert chg.json()["user"]["email"] == "asha.new@example.com"
     assert chg.json()["email_delivery"]["status"] == "SENT"
 
-    # Forgot password -> creates reset token + sends Brevo mail
+    # Forgot password -> creates hashed reset token + sends Brevo mail with generic response (no hint leak)
     fp = api_client.post("/api/auth/forgot-password", json={"email": "asha.new@example.com"})
     assert fp.status_code == 200
-    assert "test_hint_masked" in fp.json()
+    assert "test_hint_masked" not in fp.json()
+
+    # Extract 6-digit OTP from mocked Brevo email payload; verify DB stores HMAC digest, not plaintext
+    assert brevo_route.calls
+    sent_payload = brevo_route.calls[-1].request.content.decode("utf-8", errors="ignore")
+    otp_match = _re.search(r"\b(\d{6})\b", sent_payload)
+    assert otp_match is not None
+    reset_code = otp_match.group(1)
 
     db = get_session_factory()()
     try:
         reset_row = db.query(PasswordResetToken).filter(PasswordResetToken.email == "asha.new@example.com").first()
         assert reset_row is not None
-        reset_code = reset_row.code
+        stored_code = reset_row.code or reset_row._extra.get("code_hash") or ""
+        assert stored_code != reset_code
+        assert len(stored_code) == 64
         assert db.query(OutboxEvent).count() == 2
         assert db.query(NotificationLedger).count() == 2
     finally:
@@ -444,6 +435,9 @@ def test_auth_lifecycle_and_brevo_outbox_ledger(api_client: TestClient) -> None:
         json={"email": "asha.new@example.com", "code": reset_code, "new_password": "NewPassword@456"},
     )
     assert rp.status_code == 200
+
+    # Prior JWT is invalidated after password reset (token_version incremented)
+    assert api_client.get("/api/auth/me", headers=headers).status_code == 401
 
     # Old password fails, new password succeeds
     assert (
@@ -523,10 +517,12 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     assert csv_res.status_code == 200
     assert "category_id,category,subcategory" in csv_res.text
 
-    case_res = api_client.get("/api/history/GRV-00001")
+    assert api_client.get("/api/history/GRV-00001").status_code in (401, 403)
+    assert api_client.get("/api/history/GRV-00001", headers=cit_hdrs).status_code == 403
+    case_res = api_client.get("/api/history/GRV-00001", headers=admin_hdrs)
     assert case_res.status_code == 200
     assert case_res.json()["case"]["grievance_id"] == "GRV-00001"
-    assert api_client.get("/api/history/GRV-99999").status_code == 404
+    assert api_client.get("/api/history/GRV-99999", headers=admin_hdrs).status_code == 404
 
     # Non-admin blocked from creating department
     forbidden = api_client.post(
@@ -579,7 +575,7 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     assert jur.status_code == 200
     assert "Nanded" in jur.json()["talukas"]
 
-    hist = api_client.get("/api/history/search?q=water+pipeline+leakage&limit=5")
+    hist = api_client.get("/api/history/search?q=water+pipeline+leakage&limit=5", headers=admin_hdrs)
     assert hist.status_code == 200
     assert hist.json()["total"] == 5
     assert hist.json()["results"][0]["similarity_score"] > 0
@@ -589,73 +585,32 @@ def test_sync_datasets_to_mongo_requires_config_and_upserts_master_csvs(
     isolated_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.core.database as db_mod
+    import app.core.mongo as mongo_mod
     import seed.run as seed_mod
 
-    # 1. Fails cleanly when MONGODB_URI is not configured
+    # 1. Fails cleanly when MONGODB_URI is not configured and no test DB is active
+    mongo_mod.reset_mongo_for_tests()
     with pytest.raises(RuntimeError, match="MONGODB_URI"):
         sync_datasets_to_mongo(raise_on_unavailable=True)
 
-    # 2. When MongoDB DB handle is available, upserts 20 departments + 30 categories
-    class _FakeBulkRes:
-        def __init__(self, upserted: int, modified: int, matched: int) -> None:
-            self.upserted_count = upserted
-            self.modified_count = modified
-            self.matched_count = matched
-
-    class _FakeCollection:
-        def __init__(self) -> None:
-            self.docs: dict[str, dict[str, Any]] = {}
-            self.indexes: list[Any] = []
-
-        def count_documents(self, _filter: dict[str, Any]) -> int:
-            return len(self.docs)
-
-        def bulk_write(self, ops: list[Any], ordered: bool = False) -> _FakeBulkRes:
-            upserted = 0
-            modified = 0
-            matched = 0
-            for op in ops:
-                doc = getattr(op, "_doc", None) or op._doc
-                key = str(doc["_id"])
-                if key in self.docs:
-                    matched += 1
-                    modified += 1
-                else:
-                    upserted += 1
-                self.docs[key] = doc
-            return _FakeBulkRes(upserted=upserted, modified=modified, matched=matched)
-
-        def create_index(self, field: str, unique: bool = False) -> None:
-            self.indexes.append((field, unique))
-
-    fake_collections = {
-        "departments": _FakeCollection(),
-        "category_master": _FakeCollection(),
-    }
-
-    class _FakeMongoDb:
-        def __getitem__(self, name: str) -> _FakeCollection:
-            return fake_collections.setdefault(name, _FakeCollection())
-
-    fake_mdb = _FakeMongoDb()
-    monkeypatch.setattr(db_mod, "get_mongo_db", lambda: fake_mdb)
-    monkeypatch.setattr(seed_mod, "get_mongo_db", lambda: fake_mdb)
+    # 2. When MongoDB DB handle is available, upserts 20 departments + 30 categories + 800 history rows
+    fake_mdb = mongomock.MongoClient()["sync_datasets_test"]
+    mongo_mod.set_mongo_database_for_tests(fake_mdb)
     monkeypatch.setattr(seed_mod, "mongo_status", lambda: {"configured": True, "reachable": True, "database": "voice2fix"})
 
     res = sync_datasets_to_mongo(raise_on_unavailable=True)
     assert res["synced"] is True
     assert res["before_counts"] == {"departments": 0, "category_master": 0, "grievance_history": 0}
-    assert res["departments"]["collection_count"] == 20
-    assert res["category_master"]["collection_count"] == 30
-    assert res["grievance_history"]["collection_count"] == 800
-    assert fake_collections["departments"].docs["D001"]["department_name"] == "Public Works Department"
-    assert fake_collections["category_master"].docs["C017"]["sensitive"] is True
-    assert fake_collections["grievance_history"].docs["GRV-00001"]["category_id"] == "C021"
+    assert fake_mdb["departments"].count_documents({}) == 20
+    assert fake_mdb["category_master"].count_documents({}) == 30
+    assert fake_mdb["grievance_history"].count_documents({}) == 800
+    assert fake_mdb["departments"].find_one({"department_id": "D001"})["department_name"] == "Public Works Department"
+    assert fake_mdb["category_master"].find_one({"category_id": "C017"})["sensitive"] is True
+    assert fake_mdb["grievance_history"].find_one({"grievance_id": "GRV-00001"})["category_id"] == "C021"
 
     # Re-run to verify idempotent upserts
     res2 = sync_datasets_to_mongo(raise_on_unavailable=True)
-    assert res2["departments"]["upserted"] == 0
-    assert res2["departments"]["matched"] == 20
-    assert res2["category_master"]["collection_count"] == 30
-    assert res2["grievance_history"]["collection_count"] == 800
+    assert res2["departments"] == 20
+    assert fake_mdb["departments"].count_documents({}) == 20
+    assert fake_mdb["category_master"].count_documents({}) == 30
+    assert fake_mdb["grievance_history"].count_documents({}) == 800

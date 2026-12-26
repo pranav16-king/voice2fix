@@ -20,12 +20,10 @@ from typing import Any
 from app.core.audit import log_human_audit
 from app.core.config import get_settings
 from app.core.database import (
-    bulk_mirror_to_mongo,
     get_mongo_db,
     get_session_factory,
     init_db,
     mongo_status,
-    sync_sqlite_to_mongo,
 )
 from app.core.redact import redact_text
 from app.core.security import hash_password
@@ -117,7 +115,7 @@ def _build_category_doc(row: dict[str, str]) -> dict[str, Any]:
 
 
 def sync_datasets_to_mongo(*, raise_on_unavailable: bool = True) -> dict[str, Any]:
-    """Check MongoDB Atlas status and idempotently upsert departments, category_master, and all 800 CSV grievances."""
+    """Check MongoDB Atlas status and idempotently upsert departments, category_master, and all CSV grievances."""
     settings = get_settings()
     rows_dept, rows_cat, rows_hist = load_datasets(settings.datasets_dir, optional_history=True)
 
@@ -139,71 +137,15 @@ def sync_datasets_to_mongo(*, raise_on_unavailable: bool = True) -> dict[str, An
         "category_master": int(mdb["category_master"].count_documents({})),
         "grievance_history": int(mdb["grievance_history"].count_documents({})),
     }
-
-    dept_docs = [_build_department_doc(r) for r in rows_dept]
-    cat_docs = [_build_category_doc(r) for r in rows_cat]
-
-    dept_res = bulk_mirror_to_mongo("departments", "department_id", dept_docs)
-    cat_res = bulk_mirror_to_mongo("category_master", "category_id", cat_docs)
-
-    hist_res = None
-    if rows_hist:
-        hist_docs = []
-        for r in rows_hist:
-            gid = r["grievance_id"].strip()
-            taluka = r["broad_location_taluka"].strip()
-            hist_docs.append(
-                {
-                    "grievance_id": gid,
-                    "complaint_text": r["complaint_text"].strip(),
-                    "category_id": r["category_id"].strip(),
-                    "category": r["category"].strip(),
-                    "subcategory": r["subcategory"].strip(),
-                    "department_id": r["department_id"].strip(),
-                    "broad_location_taluka": taluka,
-                    "broad_location_locality": r["broad_location_locality"].strip(),
-                    "location_id": f"TALUKA-{taluka.upper().replace(' ', '_')}" if taluka else "UNKNOWN",
-                    "submission_date": r["submission_date"].strip(),
-                    "resolution_date": r["resolution_date"].strip(),
-                    "status": r["status"].strip(),
-                    "resolution_text": r["resolution_text"].strip(),
-                    "citizen_feedback": r["citizen_feedback"].strip(),
-                    "priority": r["priority"].strip().upper(),
-                    "sla_days": int(r["sla_days"]),
-                    "sensitive": _parse_bool(r["sensitive"]),
-                    "identity_hiding": _parse_bool(r["identity_hiding"]),
-                    "resolution_actor": r["resolution_actor"].strip(),
-                    "ai_auto_closed": _parse_bool(r["ai_auto_closed"]),
-                    "data_origin": r["data_origin"].strip(),
-                }
-            )
-        hist_res = bulk_mirror_to_mongo("grievance_history", "grievance_id", hist_docs)
-
-    mdb["departments"].create_index("department_id", unique=True)
-    mdb["category_master"].create_index("category_id", unique=True)
-    mdb["category_master"].create_index("responsible_department_id")
-    if rows_hist:
-        mdb["grievance_history"].create_index("grievance_id", unique=True)
-        mdb["grievance_history"].create_index("category_id")
-
-    # Sync any live SQLite operational records (tickets, drafts, users, incidents) as well.
-    db = get_session_factory()()
-    try:
-        full_sync = sync_sqlite_to_mongo(db)
-    finally:
-        db.close()
-
-    result = {
+    res = run_seed(skip_vectors=True, reference_data_only=True)
+    return {
         "synced": True,
         "database": settings.mongodb_db_name,
         "before_counts": before_counts,
-        "departments": dept_res,
-        "category_master": cat_res,
-        "grievance_history": hist_res,
-        "full_sync": full_sync.get("collections", {}),
+        "departments": res["departments"],
+        "category_master": res["categories"],
+        "grievance_history": res["grievance_history"],
     }
-    logger.info("MongoDB Atlas complete dataset sync completed: %s", result)
-    return result
 
 
 def run_seed(
@@ -296,7 +238,9 @@ def run_seed(
                 existing.is_real_contact = _parse_bool(row["is_real_contact"])
                 existing.notes = row["notes"].strip()
             dept_count += 1
+        db.info["bulk_unique_prechecked"] = True
         db.flush()
+        db.info.pop("bulk_unique_prechecked", None)
 
         # 2. Seed Category Master (30 rows)
         cat_count = 0
@@ -340,7 +284,9 @@ def run_seed(
                 existing_cat.auto_resolution_allowed = auto_allowed
                 existing_cat.policy_note = row["policy_note"].strip()
             cat_count += 1
+        db.info["bulk_unique_prechecked"] = True
         db.flush()
+        db.info.pop("bulk_unique_prechecked", None)
 
         # 3. Seed Grievance History (800 rows) & collect Qdrant docs
         hist_count = 0
@@ -461,7 +407,9 @@ def run_seed(
                 }
             )
 
+        db.info["bulk_unique_prechecked"] = True
         db.flush()
+        db.info.pop("bulk_unique_prechecked", None)
 
         # 4. Seed User Accounts (20 Departments + 4 Staff + 1 Sample Citizen)
         created_users = 0
@@ -669,12 +617,8 @@ def run_seed(
             qdrant_mode = str(vs_status["mode"])
             qdrant_total = int(vs_status["points_count"])
 
-        # 8b. Mirror datasets + grievance_history into MongoDB Atlas whenever configured & reachable
-        mongo_sync = (
-            sync_datasets_to_mongo(raise_on_unavailable=False)
-            if settings.mongodb_uri
-            else {"synced": False, "reason": "MONGODB_URI not configured."}
-        )
+        # 8b. Primary database is already MongoDB Atlas
+        mongo_sync = {"synced": True, "database": settings.mongodb_db_name}
 
         # 9. Append immutable SYSTEM audit entry
         log_human_audit(

@@ -10,8 +10,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field, field_validator
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm.exc import StaleDataError
+from app.core.mongo_orm import DuplicateRecordError, StaleDocumentError
 
 from app.agents.intake import classifier as ai
 from app.agents.intake import knowledge
@@ -20,7 +19,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.nlp import (
     detect_possibly_sensitive,
-    extract_taluka_and_locality,
+    resolve_structured_location,
     strip_prompt_injections,
 )
 from app.core.rbac import require_roles
@@ -189,7 +188,7 @@ def view(db, issue):
 def commit(db):
     try:
         db.commit()
-    except (IntegrityError, StaleDataError):
+    except (DuplicateRecordError, StaleDocumentError):
         db.rollback()
         raise HTTPException(409, "State changed. Refresh the issue.") from None
 
@@ -197,7 +196,7 @@ def commit(db):
 def record(db, issue, message, actor, session):
     try:
         db.flush()
-    except StaleDataError:
+    except StaleDocumentError:
         db.rollback()
         raise HTTPException(409, "State changed. Refresh the issue.") from None
     details = read(issue.details)
@@ -315,7 +314,7 @@ def process(db, user, body, issue=None):
         db.flush()
         db.add(issue)
         db.commit()
-    except (IntegrityError, StaleDataError):
+    except (DuplicateRecordError, StaleDocumentError):
         db.rollback()
         duplicate = (
             db.query(Message)
@@ -576,24 +575,49 @@ def confirm(issue_id: str, body: Revision, db=database, user=citizen):
             raise ValueError()
     except (KeyError, ValueError):
         raise HTTPException(409, "Routing policy has changed.") from None
-    taluka = extract_taluka_and_locality(db, info["source"])[1]
-    enabled = get_settings().intake_routing_enabled and knowledge.operational(dept)
-    eligible = enabled and taluka and taluka in dept.jurisdictions_json
-    item.status = (
-        "READY_TO_ROUTE"
-        if eligible
-        else "HUMAN_REVIEW"
-        if enabled
-        else "SHADOW_CONFIRMED"
+    loc_info = resolve_structured_location(db, info.get("cleaned_query") or info["source"])
+    taluka = loc_info["taluka"]
+    locality = loc_info["locality"]
+    parent_conflict = bool(loc_info["parent_conflict"])
+    info.update(
+        {
+            "location": loc_info["location"] or taluka,
+            "broad_location_taluka": taluka,
+            "broad_location_locality": locality,
+            "location_id": loc_info["location_id"],
+            "location_source": loc_info["location_source"],
+            "location_precision": loc_info["location_precision"],
+            "location_parent_conflict": parent_conflict,
+        }
     )
+    enabled = get_settings().intake_routing_enabled and knowledge.operational(dept)
+    eligible = (
+        enabled
+        and not parent_conflict
+        and bool(taluka)
+        and taluka in (dept.jurisdictions_json or [])
+    )
+    if parent_conflict:
+        item.status = "HUMAN_REVIEW"
+        info["review_reason"] = "location_parent_conflict"
+        info["requires_human_review"] = True
+    else:
+        item.status = (
+            "READY_TO_ROUTE"
+            if eligible
+            else "HUMAN_REVIEW"
+            if enabled
+            else "SHADOW_CONFIRMED"
+        )
     event = RoutingEvent(
         issue_id=item.id, department=dept.department_id, state=item.status
     )
     if item.status != "HUMAN_REVIEW":
         db.add(event)
+    item.details = seal(info)
     try:
         db.flush()
-    except (IntegrityError, StaleDataError):
+    except (DuplicateRecordError, StaleDocumentError):
         db.rollback()
         raise HTTPException(409, "Concurrent confirmation.") from None
     if eligible:
@@ -606,9 +630,21 @@ def confirm(issue_id: str, body: Revision, db=database, user=citizen):
             subcategory=master.subcategory,
             description=info["cleaned_query"],
             language=info["language"],
-            location=taluka,
+            location=loc_info["location"] or taluka,
             broad_location_taluka=taluka,
+            broad_location_locality=locality,
+            location_id=loc_info["location_id"],
             urgency=master.default_priority,
+            payload_json={
+                "location_source": loc_info["location_source"],
+                "location_precision": loc_info["location_precision"],
+                "location_id": loc_info["location_id"],
+                "broad_location_taluka": taluka,
+                "broad_location_locality": locality,
+                "latitude": None,
+                "longitude": None,
+                "location_candidates": loc_info["candidates"],
+            },
         )
         db.add(draft)
         db.flush()

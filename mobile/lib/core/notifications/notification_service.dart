@@ -274,9 +274,17 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
           (decoded['message'] ?? decoded['summary'] ?? eventType).toString();
       final restricted = decoded['restricted'] == true;
 
-      final title = ticketId != null && ticketId.isNotEmpty
-          ? '$ticketId · ${_humanTitleForEvent(eventType)}'
-          : _humanTitleForEvent(eventType);
+      final nestedPayload = decoded['payload'];
+      final nestedTitle = nestedPayload is Map
+          ? (nestedPayload['title'] ?? '').toString().trim()
+          : '';
+      final directTitle = (decoded['title'] ?? '').toString().trim();
+      final eventTitle = directTitle.isNotEmpty ? directTitle : nestedTitle;
+      final title = eventTitle.isNotEmpty
+          ? eventTitle
+          : (ticketId != null && ticketId.isNotEmpty
+              ? '$ticketId · ${_humanTitleForEvent(eventType)}'
+              : _humanTitleForEvent(eventType));
 
       final notif = CitizenNotification(
         id: eventId,
@@ -316,14 +324,33 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
   static String _humanTitleForEvent(String eventType) {
     switch (eventType.toLowerCase()) {
       case 'grievance.created':
+      case 'ticket.received':
         return 'Grievance Registered';
+      case 'ticket.in_review':
+        return 'Under Officer Review';
       case 'ticket.assigned':
-        return 'Officer Assigned';
+      case 'ticket.rerouted':
+        return 'Assigned to Department';
+      case 'ticket.accepted':
+        return 'Accepted by Field Team';
+      case 'ticket.in_progress':
+        return 'Field Work In Progress';
+      case 'ticket.pending_citizen':
+      case 'ticket.info_requested':
+        return 'Action Required: More Details';
       case 'ticket.resolved':
       case 'ticket.auto_resolved':
-        return 'Resolution Proposed';
+      case 'ticket.resolved_pending_citizen':
+      case 'ticket.auto_resolved_pending_citizen':
+        return 'Resolution Ready — Confirm';
       case 'ticket.reopened':
-        return 'Ticket Reopened';
+      case 'ticket.citizen_disputed':
+        return 'Grievance Reopened';
+      case 'ticket.closed':
+      case 'ticket.closed_auto':
+        return 'Grievance Closed';
+      case 'ticket.escalated':
+        return 'Priority Escalation';
       case 'workorder.created':
       case 'workorder.updated':
         return 'Field Work Update';

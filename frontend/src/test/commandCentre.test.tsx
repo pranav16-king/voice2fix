@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '../theme/ThemeProvider';
@@ -22,6 +22,7 @@ import { fetchOverviewTickets } from '../api/commandCentre';
 import { DuplicateGroupsMapPage } from '../pages/cmd/DuplicateGroupsMapPage';
 import { LoginPage } from '../pages/auth/LoginPage';
 import { resolveNandedCoords } from '../utils/nandedGeo';
+import { formatIstShort, formatSlaCountdown } from '../utils/formatters';
 
 function renderWithProviders(ui: React.ReactElement, initialRoute = '/') {
   const qc = new QueryClient({
@@ -177,11 +178,11 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     expect(screen.getByText('Duplicate Group')).toBeInTheDocument();
     expect(screen.getByText('SLA / Alert')).toBeInTheDocument();
 
-    // Unverified AI chip + Duplicate group ×4 + Confidence + Policy Rule
+    // Unverified AI chip + Duplicate group 4 related reports + Confidence 58% + Policy Rule
     expect(screen.getByText('Burst water main in Ward 5 causing supply outage')).toBeInTheDocument();
     expect(screen.getByText('AI-generated, unverified')).toBeInTheDocument();
-    expect(screen.getByText('×4')).toBeInTheDocument();
-    expect(screen.getByText('0.58')).toBeInTheDocument();
+    expect(screen.getByText('4 related reports')).toBeInTheDocument();
+    expect(screen.getByText('58%')).toBeInTheDocument();
     expect(screen.getByText('R-05')).toBeInTheDocument();
 
     // Restricted ticket is locked for 'officer'
@@ -192,8 +193,12 @@ describe('Voice2Fix Command Centre Phase 2', () => {
       screen.queryByText('Confidential harassment report inside municipal office'),
     ).not.toBeInTheDocument();
 
-    // Filter chip test: click "Low confidence"
-    fireEvent.click(screen.getByRole('button', { name: /Low confidence/i }));
+    // Filter chip test: click "Low confidence" inside the filter toolbar
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Queue filters' })).getByRole('button', {
+        name: /Low confidence/i,
+      }),
+    );
     expect(screen.getByText('GRV-20261110-0015')).toBeInTheDocument();
     expect(screen.queryByText('GRV-20261110-0017')).not.toBeInTheDocument();
   });
@@ -230,7 +235,7 @@ describe('Voice2Fix Command Centre Phase 2', () => {
           },
         };
       }
-      return { data: { total: 0, mode: 'sqlite', results: [] } };
+      return { data: { total: 0, mode: 'mongodb_atlas', results: [] } };
     });
 
     const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
@@ -831,5 +836,68 @@ describe('Voice2Fix Command Centre Phase 2', () => {
       expect(screen.getByText('Empty database detected — first-time setup required')).toBeInTheDocument();
     });
     expect(screen.getByRole('button', { name: /Create Admin/i })).toBeInTheDocument();
+  });
+
+  it('ticks live reverse SLA countdowns every second without refetching and normalizes naive UTC ISO dates', async () => {
+    const fixedNow = new Date('2026-12-25T11:28:00Z').getTime();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(fixedNow);
+    try {
+      // Naive UTC ISO string (missing Z) must NOT shift by +05:30 IST.
+      expect(formatIstShort('2026-12-25T11:28:00')).toMatch(/25 Dec,?\s*16:58 IST/);
+      expect(formatSlaCountdown('2026-12-25T11:28:05', fixedNow).text).toBe('00m 05s left');
+      expect(formatSlaCountdown('2026-12-25T11:27:55', fixedNow).text).toBe('Overdue 00m 05s');
+
+      const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValue({
+        data: {
+          queue: [
+            {
+              ticket_id: 'GRV-LIVE-SLA-1',
+              category_id: 'C003',
+              category: 'Water Supply',
+              subcategory: 'Pipeline leakage',
+              department_id: 'D002',
+              department: 'Water Supply Department',
+              status: 'ASSIGNED',
+              urgency: 'HIGH',
+              priority_score: 66.3,
+              priority_band: 'HIGH',
+              summary_en: 'Water pipeline leakage near government school.',
+              language: 'en',
+              location: 'Ardhapur Town, Ardhapur',
+              taluka: 'Ardhapur',
+              locality: 'Ardhapur Town',
+              affected_scope: 'Complete colony',
+              sentiment: { label: 'NEUTRAL', score: 0.5 },
+              confidence: { final: 0.77 },
+              decision: 'AUTO_ROUTE',
+              rule_applied: 'P-ROUTE',
+              has_policy_decision: true,
+              duplicate_count: 1,
+              sla_days: 3,
+              sla_deadline: '2026-12-25T11:30:05',
+              created_at: '2026-12-25T11:28:00',
+            },
+          ],
+        },
+      });
+
+      renderWithProviders(<ReviewQueuePage />, '/cmd/queue');
+      expect(await screen.findByText('02m 05s left')).toBeInTheDocument();
+      expect(screen.getByText('Complete colony')).toBeInTheDocument();
+      const initialCalls = getSpy.mock.calls.length;
+
+      await React.act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByText('02m 04s left')).toBeInTheDocument();
+      await React.act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByText('02m 02s left')).toBeInTheDocument();
+      expect(getSpy.mock.calls.length).toBe(initialCalls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -5,7 +5,7 @@ export const day = 86_400_000;
 const ist = 330 * 60_000;
 export const midnight = (ms: number) => Math.floor((ms + ist) / day) * day - ist;
 
-// SQLite UTC values can lack an explicit time zone.
+// MongoDB Atlas UTC values can lack an explicit time zone on legacy mirrored records.
 export function timestamp(value?: string | null) {
   if (!value) return NaN;
   return Date.parse(/T/.test(value) && !/(Z|[+-]\d\d:\d\d)$/i.test(value) ? value + 'Z' : value);
@@ -32,14 +32,19 @@ export function remaining(t: Ticket, now: number) {
   if (t.sla_paused) return 'Paused';
   const diff = timestamp(t.sla_deadline) - now;
   if (!Number.isFinite(diff)) return '—';
-  if (diff < 0) return 'Overdue';
-  const minutes = Math.ceil(diff / 60000);
-  const hours = Math.floor(minutes / 60);
-  return hours >= 24
-    ? Math.floor(hours / 24) + 'd ' + (hours % 24) + 'h'
-    : hours
-      ? hours + 'h ' + (minutes % 60) + 'm'
-      : minutes + 'm';
+  const totalSecs = Math.floor(Math.abs(diff) / 1000);
+  const days = Math.floor(totalSecs / 86_400);
+  const hours = Math.floor((totalSecs % 86_400) / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const span =
+    days > 0
+      ? `${days}d ${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`
+      : hours > 0
+        ? `${pad(hours)}h ${pad(mins)}m ${pad(secs)}s`
+        : `${pad(mins)}m ${pad(secs)}s`;
+  return diff < 0 ? `Overdue ${span}` : `${span} left`;
 }
 
 export function distribution(rows: Ticket[]) {

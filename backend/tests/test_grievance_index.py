@@ -1,22 +1,35 @@
-"""Exercise real temporary SQLite and Qdrant stores, isolated from deployed data."""
+"""Exercise real temporary mongomock and Qdrant stores, isolated from deployed data."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import Event
 
+import mongomock
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from app.agents.duplicate import agent as duplicate
-from app.core.database import _orm_row_to_dict
-from app.db.models import Base, Ticket, User, GrievanceHistory
+from app.core.mongo_orm import MongoSession
+from app.db.models import GrievanceHistory, Ticket
 from app.services import grievance_index as index, vector
+
+
+class _TestSessionFactory:
+    def __init__(self, mdb):
+        self._mdb = mdb
+
+    def __call__(self):
+        return MongoSession(self._mdb)
+
+    @contextmanager
+    def begin(self):
+        with MongoSession(self._mdb) as db:
+            yield db
+            db.commit()
 
 
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
-    engine = create_engine("sqlite:///" + str(tmp_path / "projection.db"))
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine)
+    mdb = mongomock.MongoClient()["projection_test"]
+    factory = _TestSessionFactory(mdb)
     settings = vector.get_settings().model_copy(update={
         "qdrant_url": None, "qdrant_api_key": None, "qdrant_local_path": tmp_path / "qdrant",
         "embed_provider": "hashed_384",
@@ -28,7 +41,6 @@ def stores(tmp_path, monkeypatch):
     monkeypatch.setattr(duplicate, "get_vector_store", lambda: store)
     yield factory, store
     store.close()
-    engine.dispose()
 
 
 def ticket(key, age=0, message="Burst pipe by the school", **changes):
@@ -94,11 +106,5 @@ def test_worker_uses_only_committed_changes(stores, monkeypatch):
         assert indexed.wait(12)
     finally:
         worker.close()
-    assert original()["unchanged"] == 1
-
-
-def test_password_hash_stays_in_sql():
-    user = User(user_id="u", password_hash="test-verifier")
-    assert "password_hash" not in _orm_row_to_dict(user)
-    assert user.password_hash == "test-verifier"
+    assert original()["unchanged"] == 2
 

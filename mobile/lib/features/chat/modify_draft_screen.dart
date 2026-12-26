@@ -45,6 +45,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
   final TextEditingController _patchController = TextEditingController();
   final TextEditingController _locationController = TextEditingController();
   final TextEditingController _wardController = TextEditingController();
+  final TextEditingController _affectedController = TextEditingController();
   final TextEditingController _descriptionController = TextEditingController();
   final TextEditingController _missingController = TextEditingController();
 
@@ -87,6 +88,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
     _selectedUrgency = draft.urgency;
     _locationController.text = draft.location;
     _wardController.text = draft.ward;
+    _affectedController.text = draft.affectedHouseholds;
     _descriptionController.text = draft.description;
     _missingController.text = draft.missingDetails.join(', ');
     _syncedControllers = true;
@@ -97,6 +99,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
     _patchController.dispose();
     _locationController.dispose();
     _wardController.dispose();
+    _affectedController.dispose();
     _descriptionController.dispose();
     _missingController.dispose();
     super.dispose();
@@ -122,6 +125,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
       final updated = ref.read(chatProvider).activeDraft;
       if (updated != null) {
         _locationController.text = updated.location;
+        _affectedController.text = updated.affectedHouseholds;
         _descriptionController.text = updated.description;
         _selectedUrgency = updated.urgency;
         _selectedCategory = updated.category;
@@ -276,6 +280,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
             location: loc,
           selectedLocation: _selectedLocation,
             ward: _wardController.text.trim(),
+            affectedScope: _affectedController.text.trim(),
             urgency: _selectedUrgency,
             description: desc,
             pendingPhoto: _stagedPhoto,
@@ -310,6 +315,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
           location: loc,
           selectedLocation: _selectedLocation,
           ward: _wardController.text.trim(),
+          affectedScope: _affectedController.text.trim(),
           urgency: _selectedUrgency,
           description: desc,
           missingDetails: missing,
@@ -761,6 +767,25 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
               tooltip: strings.useGpsTooltip,
               onPressed: _fillGpsLocation,
               icon: Icon(LucideIcons.mapPin, size: 18, color: colors.primary),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s16),
+          Text(
+            strings.householdsField,
+            style: context.appText.bodyMedium?.copyWith(
+              color: colors.textPrimary,
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s8),
+          TextField(
+            controller: _affectedController,
+            keyboardType: TextInputType.text,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              hintText: 'e.g. 20 households, 3 persons, Complete colony, Complete school',
+              prefixIcon: Icon(LucideIcons.users, size: 18),
             ),
           ),
           const SizedBox(height: AppSpacing.s16),

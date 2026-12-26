@@ -154,6 +154,9 @@ export interface DepartmentGrievanceDetailResponse {
     location_id: string | null;
     latitude: number | null;
     longitude: number | null;
+    location_precision?: string | null;
+    location_source?: string | null;
+    data_origin?: string | null;
     citizen_pseudonym: string | null;
     sentiment: { label?: string; score?: number };
     sensitive: boolean;
@@ -251,6 +254,7 @@ export interface DepartmentGrievanceDetailResponse {
 export interface DepartmentGeoResponse {
   department_id: string;
   days: number;
+  data_origin?: string | null;
   markers: Array<{
     ticket_id: string;
     incident_id: string | null;
@@ -262,6 +266,8 @@ export interface DepartmentGeoResponse {
     locality?: string | null;
     latitude: number;
     longitude: number;
+    location_precision?: string | null;
+    location_source?: string | null;
     priority_band: string;
     priority_score: number;
     status: string;

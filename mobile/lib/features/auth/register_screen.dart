@@ -39,6 +39,18 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   bool _termsAccepted = false;
   bool _submittedOnce = false;
 
+  bool _fullNameHadFocus = false;
+  bool _mobileHadFocus = false;
+  bool _emailHadFocus = false;
+  bool _passwordHadFocus = false;
+  bool _confirmHadFocus = false;
+
+  bool _fullNameTouched = false;
+  bool _mobileTouched = false;
+  bool _emailTouched = false;
+  bool _passwordTouched = false;
+  bool _confirmTouched = false;
+
   late final TapGestureRecognizer _termsTapRecognizer;
   late final TapGestureRecognizer _privacyTapRecognizer;
 
@@ -47,10 +59,60 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     super.initState();
     _termsTapRecognizer = TapGestureRecognizer()..onTap = _showTermsSheet;
     _privacyTapRecognizer = TapGestureRecognizer()..onTap = _showTermsSheet;
+    _fullNameFocus.addListener(_onFullNameFocus);
+    _mobileFocus.addListener(_onMobileFocus);
+    _emailFocus.addListener(_onEmailFocus);
+    _passwordFocus.addListener(_onPasswordFocus);
+    _confirmFocus.addListener(_onConfirmFocus);
+  }
+
+  void _onFullNameFocus() {
+    if (_fullNameFocus.hasFocus) {
+      _fullNameHadFocus = true;
+    } else if (_fullNameHadFocus && !_fullNameTouched) {
+      setState(() => _fullNameTouched = true);
+    }
+  }
+
+  void _onMobileFocus() {
+    if (_mobileFocus.hasFocus) {
+      _mobileHadFocus = true;
+    } else if (_mobileHadFocus && !_mobileTouched) {
+      setState(() => _mobileTouched = true);
+    }
+  }
+
+  void _onEmailFocus() {
+    if (_emailFocus.hasFocus) {
+      _emailHadFocus = true;
+    } else if (_emailHadFocus && !_emailTouched) {
+      setState(() => _emailTouched = true);
+    }
+  }
+
+  void _onPasswordFocus() {
+    if (_passwordFocus.hasFocus) {
+      _passwordHadFocus = true;
+    } else if (_passwordHadFocus && !_passwordTouched) {
+      setState(() => _passwordTouched = true);
+    }
+  }
+
+  void _onConfirmFocus() {
+    if (_confirmFocus.hasFocus) {
+      _confirmHadFocus = true;
+    } else if (_confirmHadFocus && !_confirmTouched) {
+      setState(() => _confirmTouched = true);
+    }
   }
 
   @override
   void dispose() {
+    _fullNameFocus.removeListener(_onFullNameFocus);
+    _mobileFocus.removeListener(_onMobileFocus);
+    _emailFocus.removeListener(_onEmailFocus);
+    _passwordFocus.removeListener(_onPasswordFocus);
+    _confirmFocus.removeListener(_onConfirmFocus);
     _termsTapRecognizer.dispose();
     _privacyTapRecognizer.dispose();
     _fullNameController.dispose();
@@ -194,9 +256,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     context.go('/app');
   }
 
-  void _onFieldChanged() {
+  void _onFieldChanged({bool touched = false}) {
     ref.read(authProvider.notifier).clearError();
-    if (_submittedOnce) setState(() {});
+    if (_submittedOnce || touched) setState(() {});
   }
 
   @override
@@ -206,19 +268,21 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     final strings = ref.watch(stringsProvider);
     final authState = ref.watch(authProvider);
 
-    final fullNameErr = _submittedOnce
+    final fullNameErr = (_submittedOnce || _fullNameTouched)
         ? _validateFullName(strings) ?? authState.fieldErrors['full_name']
         : authState.fieldErrors['full_name'];
-    final mobileErr = _submittedOnce
+    final mobileErr = (_submittedOnce || _mobileTouched)
         ? _validateMobile(strings) ?? authState.fieldErrors['mobile_number']
         : authState.fieldErrors['mobile_number'];
-    final emailErr = _submittedOnce
+    final emailErr = (_submittedOnce || _emailTouched)
         ? _validateEmail(strings) ?? authState.fieldErrors['email']
         : authState.fieldErrors['email'];
-    final passwordErr = _submittedOnce
+    final passwordErr = (_submittedOnce || _passwordTouched)
         ? _validatePassword(strings) ?? authState.fieldErrors['password']
         : authState.fieldErrors['password'];
-    final confirmErr = _submittedOnce ? _validateConfirmPassword(strings) : null;
+    final confirmErr = (_submittedOnce || _confirmTouched)
+        ? _validateConfirmPassword(strings)
+        : null;
     final termsErr = _submittedOnce ? _validateTerms(strings) : null;
 
     return HealthOsScreenBackground(
@@ -308,7 +372,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                           textInputAction: TextInputAction.next,
                           autofillHints: const <String>[AutofillHints.name],
                           enabled: !authState.isLoading,
-                          onChanged: (_) => _onFieldChanged(),
+                          onChanged: (_) =>
+                              _onFieldChanged(touched: _fullNameTouched),
                           onSubmitted: (_) => _mobileFocus.requestFocus(),
                         ),
                         const SizedBox(height: AppSpacing.s16),
@@ -331,7 +396,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             LengthLimitingTextInputFormatter(20),
                           ],
                           enabled: !authState.isLoading,
-                          onChanged: (_) => _onFieldChanged(),
+                          onChanged: (_) =>
+                              _onFieldChanged(touched: _mobileTouched),
                           onSubmitted: (_) => _emailFocus.requestFocus(),
                         ),
                         const SizedBox(height: AppSpacing.s16),
@@ -346,7 +412,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                           textInputAction: TextInputAction.next,
                           autofillHints: const <String>[AutofillHints.email],
                           enabled: !authState.isLoading,
-                          onChanged: (_) => _onFieldChanged(),
+                          onChanged: (_) =>
+                              _onFieldChanged(touched: _emailTouched),
                           onSubmitted: (_) => _passwordFocus.requestFocus(),
                         ),
                         const SizedBox(height: AppSpacing.s16),
@@ -364,7 +431,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             AutofillHints.newPassword,
                           ],
                           enabled: !authState.isLoading,
-                          onChanged: (_) => _onFieldChanged(),
+                          onChanged: (_) => _onFieldChanged(
+                            touched: _passwordTouched || _confirmTouched,
+                          ),
                           onSubmitted: (_) => _confirmFocus.requestFocus(),
                           suffix: IconButton(
                             tooltip: _obscurePassword
@@ -402,7 +471,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             AutofillHints.newPassword,
                           ],
                           enabled: !authState.isLoading,
-                          onChanged: (_) => _onFieldChanged(),
+                          onChanged: (_) =>
+                              _onFieldChanged(touched: _confirmTouched),
                           onSubmitted: (_) => _submit(),
                           suffix: IconButton(
                             tooltip: _obscureConfirm
@@ -547,7 +617,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       ),
                       TextButton(
                         style: TextButton.styleFrom(
-                          minimumSize: const Size(0, AppSpacing.minTouchTarget),
+                          minimumSize: const Size(
+                            AppSpacing.minTouchTarget,
+                            AppSpacing.minTouchTarget,
+                          ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: AppSpacing.s8,
                           ),

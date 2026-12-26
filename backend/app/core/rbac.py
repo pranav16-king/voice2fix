@@ -5,15 +5,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+import logging
 
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.mongo import get_mongo_database
+from app.core.mongo_orm import Session
 from app.core.security import decode_token, verify_service_token
 from app.db.models import User
+from app.repositories.mongo_repos import MongoAuthRepository
+
+logger = logging.getLogger(__name__)
 
 
 class Role(str, Enum):
@@ -56,6 +61,35 @@ def _role_to_audit_actor(role: str) -> str:
     return "HUMAN"
 
 
+def get_mongo_auth_repo_or_none() -> MongoAuthRepository:
+    """Return MongoAuthRepository backed by MongoDB Atlas; fail closed with 503 if unavailable."""
+    mongo_db = get_mongo_database()
+    if mongo_db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication datastore (MongoDB Atlas) is unavailable.",
+        )
+    return MongoAuthRepository(mongo_db)
+
+
+def _token_version_matches(payload: dict, user: User) -> bool:
+    current_tv = int(getattr(user, "token_version", 0) or 0)
+    if "tv" not in payload:
+        return current_tv == 0
+    try:
+        return int(payload["tv"]) == current_tv
+    except (TypeError, ValueError):
+        return False
+
+
+def _load_user_by_id(user_id: str, db: Session) -> User | None:
+    repo = get_mongo_auth_repo_or_none()
+    if repo is not None:
+        doc = repo.find_by_user_id(user_id)
+        return MongoAuthRepository.doc_to_user_model(doc) if doc is not None else None
+    return db.query(User).filter(User.user_id == user_id).first()
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_db),
@@ -78,9 +112,14 @@ def get_current_user(
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token subject missing.")
 
-    user = db.query(User).filter(User.user_id == user_id).first()
+    user = _load_user_by_id(str(user_id), db)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account inactive or not found.")
+    if not _token_version_matches(payload, user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been invalidated. Please sign in again.",
+        )
     return user
 
 
@@ -98,10 +137,12 @@ def get_optional_user(
         user_id = payload.get("sub")
         if not user_id:
             return None
-        user = db.query(User).filter(User.user_id == user_id, User.is_active.is_(True)).first()
-        return user
-    except Exception:
+    except jwt.PyJWTError:
         return None
+    user = _load_user_by_id(str(user_id), db)
+    if user is None or not user.is_active or not _token_version_matches(payload, user):
+        return None
+    return user
 
 
 def get_current_actor(

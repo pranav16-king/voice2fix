@@ -37,7 +37,7 @@ export interface AuthUser {
 }
 
 export interface LoginRequest {
-  email: string;
+  email?: string;
   password: string;
   role?: UserRole;
   role_portal?: PortalTab;
@@ -131,6 +131,28 @@ export interface WorkOrder {
   priority_score: number;
   priority_band: PriorityBand;
   priority_rationale?: string | null;
+  issue_duration?: {
+    original_text?: string | null;
+    value?: number | null;
+    unit?: string | null;
+    normalized_days?: number | null;
+    is_approximate?: boolean;
+    display?: string | null;
+    source?: string;
+  } | null;
+  duration_text?: string | null;
+  affected_people?: {
+    count?: number | null;
+    minimum?: number | null;
+    maximum?: number | null;
+    is_approximate?: boolean;
+    qualifier?: string | null;
+    display?: string | null;
+    source?: string;
+  } | null;
+  affected_households?: number | string | null;
+  affected_households_unit?: string | null;
+  affected_scope?: string | null;
   sentiment_label?: string | null;
   sensitive?: boolean;
   identity_hiding?: boolean;
@@ -168,11 +190,24 @@ export interface TranslateResponse {
    Command Centre Phase 2 Types
    ========================================================= */
 
-export type SentimentLabel = 'NEUTRAL' | 'NEGATIVE' | 'DISTRESSED' | 'POSITIVE' | string;
+export type SentimentLabel =
+  | 'POSITIVE'
+  | 'NEUTRAL'
+  | 'NEGATIVE'
+  | 'STRONGLY_NEGATIVE'
+  | 'MIXED'
+  | 'UNKNOWN'
+  | 'DISTRESSED'
+  | string;
 
 export interface SentimentInfo {
   label: SentimentLabel;
   score: number;
+  emotional_context?: string;
+  indicators?: string[];
+  explanation?: string;
+  score_meaning?: string;
+  independent_of_priority?: boolean;
   verified?: false;
 }
 
@@ -180,15 +215,61 @@ export interface ConfidenceBreakdown {
   intake?: number;
   rag?: number;
   category_match?: number;
-  final: number;
+  final: number | null;
 }
 
 export interface PriorityFactors {
   severity?: number;
   urgency?: number;
+  safety_risk?: number;
+  service_impact?: number;
   affected_population?: number;
   excludes_group_count?: boolean;
+  weights?: Record<string, number>;
+  thresholds?: { medium_min?: number; high_min?: number; critical_min?: number };
   rationale?: string;
+}
+
+export interface AnalysisSnapshot {
+  analysis_version?: number;
+  draft_version?: number;
+  policy_version?: string;
+  priority?: PriorityBand;
+  priority_score?: number;
+  severity?: string;
+  safety_risk?: string;
+  urgency?: string;
+  priority_reasons?: string[];
+  unknown_factors?: string[];
+  issue_duration?: {
+    original_text?: string | null;
+    value?: number | null;
+    unit?: string | null;
+    normalized_days?: number | null;
+    is_approximate?: boolean;
+    display?: string | null;
+    source?: string;
+  } | null;
+  duration_text?: string | null;
+  affected_people?: {
+    count?: number | null;
+    minimum?: number | null;
+    maximum?: number | null;
+    is_approximate?: boolean;
+    qualifier?: string | null;
+    display?: string | null;
+    source?: string;
+  } | null;
+  affected_households?: number | string | null;
+  affected_households_unit?: string | null;
+  affected_scope?: string | null;
+  routing_eligibility?: string;
+  routing_reasons?: string[];
+  ai_summary?: string;
+  priority_reassessed?: boolean;
+  previous_analysis?: { priority?: string; priority_score?: number };
+  confidence?: ConfidenceBreakdown & { policy_evaluated?: boolean };
+  sla_policy?: { sla_days?: number; sla_deadline?: string | null; breach_risk?: number | null; risk_band?: string | null };
 }
 
 export type PolicyDecisionType =
@@ -198,13 +279,18 @@ export type PolicyDecisionType =
   | 'HUMAN_REVIEW_RESTRICTED'
   | string;
 
-export interface ReviewQueueItem {
+interface ReviewQueueItemBase {
   locality?: string;
   taluka?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  location_precision?: string | null;
+  location_source?: string | null;
+  data_origin?: string | null;
+  confidence_available?: boolean;
   sla_paused?: boolean;
   resolved_at?: string;
   closed_at?: string;
-  has_policy_decision?: boolean;
   ticket_id: string;
   incident_id?: string | null;
   category_id: string;
@@ -217,13 +303,34 @@ export interface ReviewQueueItem {
   priority_score: number;
   priority_band: PriorityBand;
   priority_factors?: PriorityFactors;
+  issue_duration?: {
+    original_text?: string | null;
+    value?: number | null;
+    unit?: string | null;
+    normalized_days?: number | null;
+    is_approximate?: boolean;
+    display?: string | null;
+    source?: string;
+  } | null;
+  duration_text?: string | null;
+  affected_people?: {
+    count?: number | null;
+    minimum?: number | null;
+    maximum?: number | null;
+    is_approximate?: boolean;
+    qualifier?: string | null;
+    display?: string | null;
+    source?: string;
+  } | null;
+  affected_households?: number | string | null;
+  affected_households_unit?: string | null;
+  affected_scope?: string | null;
   summary_en: string;
   description?: string;
   language: string;
   location: string;
   location_id?: string;
   sentiment: SentimentInfo;
-  confidence: ConfidenceBreakdown;
   decision: PolicyDecisionType;
   rule_applied: string;
   rule_text?: string;
@@ -244,6 +351,16 @@ export interface ReviewQueueItem {
   created_at: string;
   updated_at?: string;
 }
+
+export type ReviewQueueItem =
+  | (ReviewQueueItemBase & {
+      has_policy_decision: true;
+      confidence: ConfidenceBreakdown & { final: number };
+    })
+  | (ReviewQueueItemBase & {
+      has_policy_decision?: false;
+      confidence: ConfidenceBreakdown & { final: number | null };
+    });
 
 export interface CategoryMasterItem {
   category_id: string;
@@ -344,6 +461,16 @@ export interface CaseDetail {
   language: string;
   location: string;
   location_id?: string;
+  taluka?: string | null;
+  locality?: string | null;
+  broad_location_taluka?: string | null;
+  broad_location_locality?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  location_precision?: string | null;
+  location_source?: string | null;
+  data_origin?: string | null;
+  confidence_available?: boolean;
   sentiment: SentimentInfo;
   sensitive: boolean;
   identity_hiding: boolean;

@@ -30,8 +30,10 @@ import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, Tr, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { Button, Input, Select, SkeletonCard } from '../../components/ui/Primitives';
 
+const isMaskedEmail = (value?: string | null) => !value || value.includes('*');
+
 const loginSchema = z.object({
-  email: z.string().trim().email('Enter a valid email address'),
+  email: z.string().trim(),
   password: z.string().min(1, 'Password is required'),
 });
 
@@ -105,7 +107,7 @@ export const LoginPage: React.FC = () => {
   const trEnterPw = useTr('Enter password');
   const trFilterDept = useTr('Filter department directory');
   const trFilterDeptPlaceholder = useTr('Search code or department name');
-  const trChooseDept = useTr('Choose a department to prefill email');
+  const trChooseDept = useTr('Choose a department');
   const trRbacFooter = useTr('Voice2Fix · RBAC Enforced');
 
   const setupStatusQuery = useQuery({
@@ -200,20 +202,33 @@ export const LoginPage: React.FC = () => {
 
   const handleSelectDepartment = (deptId: string) => {
     setSelectedDeptId(deptId);
+    loginForm.clearErrors('email');
     const dept = (departmentsQuery.data ?? []).find((d) => d.department_id === deptId);
-    if (dept?.contact_email) {
+    if (dept?.contact_email && !isMaskedEmail(dept.contact_email)) {
       loginForm.setValue('email', dept.contact_email, { shouldValidate: true });
+    } else if (isMaskedEmail(loginForm.getValues('email'))) {
+      loginForm.setValue('email', '', { shouldValidate: false });
     }
   };
 
   const onSubmitLogin = async (values: LoginFormValues) => {
     setAuthError(null);
+    const cleanedEmail = values.email.trim();
+    const canUseDeptId = portalTab === 'department' && Boolean(selectedDeptId);
+    if (!cleanedEmail && !canUseDeptId) {
+      loginForm.setError('email', { message: 'Enter a valid email address' });
+      return;
+    }
+    if (cleanedEmail && !z.string().email().safeParse(cleanedEmail).success) {
+      loginForm.setError('email', { message: 'Enter a valid email address' });
+      return;
+    }
     try {
       const signedIn = await login({
-        email: values.email,
+        email: cleanedEmail || undefined,
         password: values.password,
         role_portal: portalTab,
-        department_id: portalTab === 'department' && selectedDeptId ? selectedDeptId : undefined,
+        department_id: canUseDeptId ? selectedDeptId : undefined,
       });
       if (signedIn.role === 'citizen') {
         logout();
@@ -530,7 +545,10 @@ export const LoginPage: React.FC = () => {
                         <option value="">{trChooseDept}</option>
                         {filteredDepartments.map((dept) => (
                           <option key={dept.department_id} value={dept.department_id}>
-                            {dept.department_id} — {dept.department_name} ({dept.contact_email})
+                            {dept.department_id} — {dept.department_name}
+                            {dept.contact_email && !isMaskedEmail(dept.contact_email)
+                              ? ` (${dept.contact_email})`
+                              : ''}
                           </option>
                         ))}
                       </Select>
@@ -565,7 +583,11 @@ export const LoginPage: React.FC = () => {
                   type="email"
                   autoComplete="email"
                   placeholder={
-                    portalTab === 'department' ? 'dept.officer@example.org' : 'admin@voice2fix.gov'
+                    portalTab === 'department'
+                      ? selectedDeptId
+                        ? 'Optional when department is selected'
+                        : 'dept.officer@example.org'
+                      : 'admin@voice2fix.gov'
                   }
                   leftIcon={<Mail className="w-4 h-4" strokeWidth={1.75} />}
                   error={loginForm.formState.errors.email?.message}

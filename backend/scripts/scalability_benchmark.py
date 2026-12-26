@@ -1,6 +1,6 @@
 """Offline scalability, concurrency, and race-condition benchmark for Voice2Fix backend.
 
-Runs purely against a temporary SQLite DB with zero paid external API calls.
+Runs purely against an isolated in-memory mongomock DB with zero paid external API calls.
 Measures:
 1. /health read throughput (500 requests, 32 concurrent threads)
 2. Authenticated list/pagination throughput (200 requests, 24 concurrent threads)
@@ -29,8 +29,6 @@ if str(_BACKEND_DIR) not in sys.path:
 
 _TMP = Path(tempfile.mkdtemp(prefix="v2f_load_"))
 os.environ["APP_ENV"] = "test"
-os.environ["SQLITE_PATH"] = str(_TMP / "load.db")
-os.environ["DATABASE_URL"] = ""
 os.environ["MONGODB_URI"] = ""
 os.environ["QDRANT_URL"] = ""
 os.environ["QDRANT_LOCAL_PATH"] = str(_TMP / "qdrant")
@@ -43,10 +41,13 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.core.database import get_session_factory, init_db, reset_engine_for_tests
+from app.core.mongo import set_mongo_database_for_tests
+import mongomock
+
+set_mongo_database_for_tests(mongomock.MongoClient()["voice2fix_load"])
 from app.core.security import hash_password
 from app.db.models import CategoryMaster, Department, Draft, Ticket, User
 from app.services import events as event_bus
-from app.voice import usage as voice_usage
 
 
 def _pct(values: list[float], p: float) -> float:
@@ -235,40 +236,6 @@ def bench_confirm_double_submit_race(user_id: str, workers: int = 12) -> dict:
     }
 
 
-def bench_voice_usage_concurrency(threads: int = 40, ops: int = 50) -> dict:
-    voice_usage._accounts.clear()
-    errors: list[str] = []
-    lock = threading.Lock()
-    barrier = threading.Barrier(threads)
-
-    def _hammer(tid: int) -> None:
-        try:
-            barrier.wait(timeout=5)
-            for i in range(ops):
-                uid = f"usr-conc-{tid % 10}-{i % 3}"
-                u = voice_usage.get_budget(uid)
-                u.reserve(pcm=1280, chars=5)
-        except Exception as exc:
-            import traceback
-            with lock:
-                if not errors:
-                    print("CONFIRM_RACE_FIRST_ERR:", "".join(traceback.format_exception_only(type(exc), exc)).strip())
-                    traceback.print_exc(limit=6)
-                errors.append(type(exc).__name__)
-
-    t0 = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=threads) as ex:
-        list(ex.map(_hammer, range(threads)))
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
-        "name": "voice_usage_40t",
-        "ops": threads * ops,
-        "elapsed_ms": round(elapsed_ms, 2),
-        "errors": len(errors),
-        "error_types": dict((k, errors.count(k)) for k in set(errors)),
-    }
-
-
 def bench_sse_fanout(subs: int = 500, publishes: int = 40) -> dict:
     loop = asyncio.new_event_loop()
     created: list[str] = []
@@ -323,7 +290,6 @@ def main() -> None:
             print("HEALTH:", bench_health(client))
         print("ID_RACE:", bench_draft_id_race())
         print("CONFIRM_RACE:", bench_confirm_double_submit_race(user_id))
-        print("VOICE_USAGE:", bench_voice_usage_concurrency())
         print("SSE_FANOUT:", bench_sse_fanout())
     finally:
         reset_engine_for_tests()

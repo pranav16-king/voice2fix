@@ -193,6 +193,8 @@ class SessionStorage {
   final FlutterSecureStorage _secureStorage;
   SharedPreferences? _prefs;
   String? _cachedToken;
+  UserProfile? _cachedUser;
+  bool _isSessionPersisted = true;
 
   bool get _preferSharedPrefs {
     if (kIsWeb) return true;
@@ -212,6 +214,12 @@ class SessionStorage {
   }
 
   String? get cachedToken => _cachedToken;
+
+  UserProfile? get cachedUser => _cachedUser;
+
+  /// False when the current session was started with `persist: false`
+  /// (Remember me unchecked), keeping credentials in memory only.
+  bool get isSessionPersisted => _isSessionPersisted;
 
   Future<String?> readToken() async {
     if (_cachedToken?.isNotEmpty == true) return _cachedToken;
@@ -233,9 +241,21 @@ class SessionStorage {
     return null;
   }
 
-  Future<void> writeToken(String token) async {
+  Future<void> writeToken(String token, {bool persist = true}) async {
     _cachedToken = token;
+    _isSessionPersisted = persist;
     final prefs = await _getPrefs();
+    if (!persist) {
+      await prefs?.remove(_tokenKey);
+      if (!_preferSharedPrefs) {
+        try {
+          await _secureStorage.delete(key: _tokenKey);
+        } catch (_) {
+          // Ignore if unavailable.
+        }
+      }
+      return;
+    }
     if (_preferSharedPrefs) {
       await prefs?.setString(_tokenKey, token);
       return;
@@ -245,12 +265,15 @@ class SessionStorage {
       await _secureStorage.write(key: _tokenKey, value: token);
     } catch (_) {
       // Memory-only for this run. Never retain an older account's token.
-      try { await _secureStorage.delete(key: _tokenKey); } catch (_) {}
+      try {
+        await _secureStorage.delete(key: _tokenKey);
+      } catch (_) {}
     }
   }
 
   Future<void> deleteToken() async {
     _cachedToken = null;
+    _isSessionPersisted = true;
     if (!_preferSharedPrefs) {
       try {
         await _secureStorage.delete(key: _tokenKey);
@@ -263,15 +286,26 @@ class SessionStorage {
   }
 
   Future<UserProfile?> readUser() async {
+    if (_cachedUser != null) return _cachedUser;
     String? raw;
     if (!_preferSharedPrefs) {
+      final prefs = await _getPrefs();
+      final legacy = prefs?.getString(_userKey);
+      // Migrate and remove any legacy plaintext PII JSON from SharedPreferences.
+      await prefs?.remove(_userKey);
       try {
         raw = await _secureStorage.read(key: _userKey);
+        if ((raw == null || raw.isEmpty) &&
+            legacy != null &&
+            legacy.isNotEmpty) {
+          await _secureStorage.write(key: _userKey, value: legacy);
+          raw = legacy;
+        }
       } catch (_) {
-        raw = null;
+        // Keystore unavailable on native mobile; do not persist plaintext PII.
+        raw = legacy;
       }
-    }
-    if (raw == null || raw.isEmpty) {
+    } else {
       final prefs = await _getPrefs();
       raw = prefs?.getString(_userKey);
     }
@@ -279,7 +313,7 @@ class SessionStorage {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
-        return UserProfile.fromJson(decoded);
+        return _cachedUser = UserProfile.fromJson(decoded);
       }
     } catch (_) {
       return null;
@@ -287,28 +321,48 @@ class SessionStorage {
     return null;
   }
 
-  Future<void> writeUser(UserProfile user) async {
-    final encoded = jsonEncode(user.toJson());
-    if (!_preferSharedPrefs) {
-      try {
-        await _secureStorage.write(key: _userKey, value: encoded);
-      } catch (_) {
-        // Fall through to SharedPreferences fallback.
-      }
-    }
+  Future<void> writeUser(UserProfile user, {bool persist = true}) async {
+    _cachedUser = user;
     final prefs = await _getPrefs();
-    await prefs?.setString(_userKey, encoded);
+    if (!persist) {
+      await prefs?.remove(_userKey);
+      if (!_preferSharedPrefs) {
+        try {
+          await _secureStorage.delete(key: _userKey);
+        } catch (_) {
+          // Ignore if unavailable.
+        }
+      }
+      return;
+    }
+    final encoded = jsonEncode(user.toJson());
+    if (_preferSharedPrefs) {
+      await prefs?.setString(_userKey, encoded);
+      return;
+    }
+    // Never store full plaintext PII user JSON in SharedPreferences on native mobile.
+    await prefs?.remove(_userKey);
+    try {
+      await _secureStorage.write(key: _userKey, value: encoded);
+    } catch (_) {
+      // Keep in memory only for this run; clear any older persisted profile.
+      try {
+        await _secureStorage.delete(key: _userKey);
+      } catch (_) {}
+    }
   }
 
   Future<void> saveSession({
     required String token,
     required UserProfile user,
+    bool persist = true,
   }) async {
-    await writeToken(token);
-    await writeUser(user);
+    await writeToken(token, persist: persist);
+    await writeUser(user, persist: persist);
   }
 
   Future<void> clearSession() async {
+    _cachedUser = null;
     await deleteToken();
     if (!_preferSharedPrefs) {
       try {

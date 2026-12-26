@@ -44,6 +44,7 @@ import {
   Textarea,
   UnverifiedAiBadge,
 } from '../../components/ui/Primitives';
+import { formatIstTimestamp, formatSlaCountdown } from '../../utils/formatters';
 import { AccountSecurityModal } from '../auth/AccountSecurityModal';
 import { DepartmentOverviewSection } from './DepartmentOverviewSection';
 import { DepartmentGeoSection } from './DepartmentGeoSection';
@@ -56,43 +57,38 @@ export interface DepartmentPortalPageProps {
 
 type QueueFilter = 'ALL' | 'PENDING_ACCEPT' | 'IN_PROGRESS' | 'AT_RISK' | 'DISPUTED' | 'RESOLVED';
 
-function formatSlaCountdown(
-  slaDeadline: string | null | undefined,
-  nowMs: number,
-): { text: string; tone: 'danger' | 'warning' | 'info' | 'neutral'; atRisk: boolean } {
-  if (!slaDeadline) {
-    return { text: 'No deadline', tone: 'neutral', atRisk: false };
-  }
-  const target = new Date(slaDeadline).getTime();
-  if (Number.isNaN(target)) {
-    return { text: 'Unknown', tone: 'neutral', atRisk: false };
-  }
-  const diffMs = target - nowMs;
-  const absMins = Math.floor(Math.abs(diffMs) / 60_000);
-  const days = Math.floor(absMins / (60 * 24));
-  const hours = Math.floor((absMins % (60 * 24)) / 60);
-  const mins = absMins % 60;
-
-  const formatted =
-    days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
-
-  if (diffMs < 0) {
-    return { text: `Overdue ${formatted}`, tone: 'danger', atRisk: true };
-  }
-  if (diffMs <= 24 * 60 * 60 * 1000) {
-    return { text: `${formatted} left`, tone: 'warning', atRisk: true };
-  }
-  return { text: `${formatted} left`, tone: 'info', atRisk: false };
-}
-
 function isPendingAccept(wo: WorkOrder): boolean {
   const s = wo.status.toUpperCase();
-  return s === 'OPEN' || s === 'PENDING' || s === 'ASSIGNED';
+  return s === 'OPEN' || s === 'PENDING' || s === 'ASSIGNED' || s === 'IN_REVIEW' || s === 'CREATED' || s === 'RECEIVED';
 }
 
+const DONE_STATUSES = new Set([
+  'RESOLVED',
+  'RESOLVED_PENDING_CITIZEN',
+  'COMPLETED',
+  'CLOSED',
+  'CLOSED_AUTO',
+]);
+
 function isResolvedStatus(wo: WorkOrder): boolean {
-  const s = wo.status.toUpperCase();
-  return s === 'RESOLVED' || s === 'COMPLETED';
+  const s = (wo.status || '').toUpperCase();
+  const ts = (wo.ticket_status || '').toUpperCase();
+  return DONE_STATUSES.has(s) || DONE_STATUSES.has(ts);
+}
+
+function getWorkOrderSla(
+  wo: WorkOrder,
+  nowMs: number,
+): {
+  text: string;
+  tone: 'danger' | 'warning' | 'info' | 'neutral' | 'success';
+  isOverdue: boolean;
+  atRisk: boolean;
+} {
+  if (isResolvedStatus(wo)) {
+    return { text: 'Completed', tone: 'success', isOverdue: false, atRisk: false };
+  }
+  return formatSlaCountdown(wo.sla_deadline, nowMs);
 }
 
 const WorkOrderSummaryText: React.FC<{ wo: WorkOrder }> = ({ wo }) => {
@@ -153,9 +149,9 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
   const trResolvePh = useTr('Describe the field work completed, materials used, or verification status');
   const trDeptEmailLabel = useTr('Department contact email');
 
-  // Tick SLA countdown every 60 seconds
+  // Tick SLA countdown every 1 second for live reverse countdowns without reload
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -304,6 +300,10 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       setResolutionNote('');
       if (updated.ai_photo_check) {
         setInspectOrder(updated);
+      } else {
+        setInspectOrder((prev) =>
+          prev?.workorder_id === updated.workorder_id ? { ...prev, ...updated } : prev,
+        );
       }
     },
     onError: (err) => {
@@ -357,8 +357,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     for (const wo of workOrders) {
       if (isPendingAccept(wo)) pendingAccept += 1;
       if (wo.status.toUpperCase() === 'IN_PROGRESS') inProgress += 1;
-      const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
-      if (!isResolvedStatus(wo) && sla.atRisk) atRisk += 1;
+      const sla = getWorkOrderSla(wo, nowMs);
+      if (sla.atRisk) atRisk += 1;
       if (wo.is_disputed) disputed += 1;
       if (isResolvedStatus(wo)) resolved += 1;
     }
@@ -391,8 +391,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       if (filter === 'DISPUTED' && !wo.is_disputed) return false;
       if (filter === 'RESOLVED' && !isResolvedStatus(wo)) return false;
       if (filter === 'AT_RISK') {
-        const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
-        if (isResolvedStatus(wo) || !sla.atRisk) return false;
+        const sla = getWorkOrderSla(wo, nowMs);
+        if (!sla.atRisk) return false;
       }
       if (categoryFilter !== 'ALL' && wo.subcategory !== categoryFilter) return false;
       if (q) {
@@ -689,7 +689,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                         </thead>
                         <tbody className="divide-y divide-line">
                           {filteredOrders.map((wo) => {
-                            const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
+                            const sla = getWorkOrderSla(wo, nowMs);
                             const pendingAccept = isPendingAccept(wo);
                             const resolved = isResolvedStatus(wo);
                             const canProgress =
@@ -747,7 +747,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                                 <td className="px-3 py-3 align-top whitespace-nowrap">
                                   <StatusChip
                                     label={sla.text}
-                                    tone={resolved ? 'success' : sla.tone}
+                                    tone={sla.tone}
                                     icon={<Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />}
                                   />
                                 </td>
@@ -850,7 +850,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                   {/* Mobile Stacked Cards (< 768px) */}
                   <div className="flex flex-col gap-3 md:hidden">
                     {filteredOrders.map((wo) => {
-                      const sla = formatSlaCountdown(wo.sla_deadline, nowMs);
+                      const sla = getWorkOrderSla(wo, nowMs);
                       const pendingAccept = isPendingAccept(wo);
                       const resolved = isResolvedStatus(wo);
                       const canProgress =
@@ -879,7 +879,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                               <StatusChip label={`${wo.priority_score} ${wo.priority_band}`} />
                               <StatusChip
                                 label={sla.text}
-                                tone={resolved ? 'success' : sla.tone}
+                                tone={sla.tone}
                               />
                               {wo.is_disputed ? <StatusChip label="Disputed" tone="danger" /> : null}
                             </div>
@@ -950,14 +950,12 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                 onOpenFullModal={(wo) => setInspectOrder(wo)}
                 slaLabel={
                   activeSelectedOrder
-                    ? formatSlaCountdown(activeSelectedOrder.sla_deadline, nowMs).text
+                    ? getWorkOrderSla(activeSelectedOrder, nowMs).text
                     : ''
                 }
                 slaTone={
                   activeSelectedOrder
-                    ? isResolvedStatus(activeSelectedOrder)
-                      ? 'success'
-                      : formatSlaCountdown(activeSelectedOrder.sla_deadline, nowMs).tone
+                    ? getWorkOrderSla(activeSelectedOrder, nowMs).tone
                     : 'neutral'
                 }
               />
@@ -1187,8 +1185,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               <StatusChip label={inspectOrder.status} />
               <StatusChip label={`${inspectOrder.priority_score} ${inspectOrder.priority_band}`} />
               <StatusChip
-                label={formatSlaCountdown(inspectOrder.sla_deadline, nowMs).text}
-                tone={formatSlaCountdown(inspectOrder.sla_deadline, nowMs).tone}
+                label={getWorkOrderSla(inspectOrder, nowMs).text}
+                tone={getWorkOrderSla(inspectOrder, nowMs).tone}
               />
               {inspectOrder.is_disputed ? <StatusChip label="Disputed" tone="danger" /> : null}
             </div>
@@ -1297,16 +1295,20 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                 </div>
                 <div>
                   <div className="text-[11px] font-medium text-muted"><Tr text="SLA deadline" /></div>
-                  <div className="text-ink mt-0.5">
-                    {inspectOrder.sla_deadline
-                      ? `${new Date(inspectOrder.sla_deadline).toLocaleString()} (${inspectOrder.sla_days ?? 5}d)`
-                      : `${inspectOrder.sla_days ?? 5}d`}
+                  <div className="text-ink mt-0.5 tabular-nums">
+                    {isResolvedStatus(inspectOrder)
+                      ? (inspectOrder.sla_deadline
+                          ? `Completed (target: ${formatIstTimestamp(inspectOrder.sla_deadline)})`
+                          : 'Completed')
+                      : inspectOrder.sla_deadline
+                        ? `${formatIstTimestamp(inspectOrder.sla_deadline)} (${inspectOrder.sla_days ?? 5}d)`
+                        : `${inspectOrder.sla_days ?? 5}d`}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] font-medium text-muted"><Tr text="Submitted" /></div>
-                  <div className="text-ink mt-0.5">
-                    {new Date(inspectOrder.ticket_created_at || inspectOrder.created_at).toLocaleString()}
+                  <div className="text-ink mt-0.5 tabular-nums">
+                    {formatIstTimestamp(inspectOrder.ticket_created_at || inspectOrder.created_at)}
                   </div>
                 </div>
                 {inspectOrder.incident_id ? (

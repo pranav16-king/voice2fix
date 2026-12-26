@@ -119,11 +119,21 @@ function PolicyPreview({ c, scope }: { c: CaseRecord; scope: Scope }) {
 }
 
 function Priority({ c }: { c: CaseRecord }) {
-  const factors = [
-    ['severity', 'Severity', 40],
-    ['urgency', 'Urgency', 35],
-    ['affected_population', 'Affected population', 25],
-  ] as const;
+  const hasV2 = c.priority_factors?.safety_risk != null || c.priority_factors?.service_impact != null;
+  const factors = hasV2
+    ? ([
+        ['severity', 'Severity', Math.round((c.priority_factors?.weights?.severity ?? 0.4) * 100)],
+        ['urgency', 'Urgency', Math.round((c.priority_factors?.weights?.urgency ?? 0.25) * 100)],
+        ['safety_risk', 'Safety risk', Math.round((c.priority_factors?.weights?.safety_risk ?? 0.2) * 100)],
+        ['service_impact', 'Service impact', Math.round((c.priority_factors?.weights?.service_impact ?? 0.15) * 100)],
+      ] as const)
+    : ([
+        ['severity', 'Severity', 40],
+        ['urgency', 'Urgency', 35],
+        ['affected_population', 'Affected population', 25],
+      ] as const);
+  const reasons = c.priority_reasons ?? c.analysis_snapshot?.priority_reasons ?? [];
+  const unknowns = c.unknown_factors ?? c.analysis_snapshot?.unknown_factors ?? [];
   return (
     <Panel icon={Gauge} title="Holistic priority breakdown">
       <div className="case-score">
@@ -148,8 +158,22 @@ function Priority({ c }: { c: CaseRecord }) {
           </small>
           <strong>{c.priority_score ?? '—'} / 100</strong>
           <b>{humanize(c.priority_band)}</b>
+          {c.policy_version && <small>{c.policy_version}</small>}
         </div>
       </div>
+      {reasons.length > 0 && (
+        <div className="case-rationale">
+          <h3><Tr text="Priority reasons" /></h3>
+          <ul>
+            {reasons.map((r, i) => <li key={i}>{r}</li>)}
+          </ul>
+        </div>
+      )}
+      {unknowns.length > 0 && (
+        <small>
+          <Tr text="Unknown factors (not assumed):" /> {unknowns.join(' · ')}
+        </small>
+      )}
       <small>
         <Tr text="Duplicate report counts do not affect priority." />
       </small>

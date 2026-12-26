@@ -269,7 +269,10 @@ class GrievanceTicket {
 
   static DateTime? _parseDate(dynamic value) {
     if (value is String && value.trim().isNotEmpty) {
-      return DateTime.tryParse(value.trim());
+      final raw = value.trim();
+      final hasZone = RegExp(r'(Z|[+-]\d\d:\d\d)$', caseSensitive: false).hasMatch(raw);
+      final normalized = (raw.contains('T') && !hasZone) ? '${raw}Z' : raw;
+      return DateTime.tryParse(normalized);
     }
     return null;
   }

@@ -51,29 +51,55 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
   bool _expandedDescription = false;
   bool _showVersionHistory = false;
 
-  StatusChipVariant _urgencyVariant(DraftUrgency u) {
-    switch (u) {
+  ({Color bg, Color fg, IconData icon}) _priorityStyle(DraftUrgency? p) {
+    switch (p) {
       case DraftUrgency.low:
-        return StatusChipVariant.neutral;
+        return (
+          bg: const Color(0xFFDBEAFE),
+          fg: const Color(0xFF1E40AF),
+          icon: LucideIcons.info,
+        );
       case DraftUrgency.medium:
-        return StatusChipVariant.pending;
+        return (
+          bg: const Color(0xFFFEF3C7),
+          fg: const Color(0xFF92400E),
+          icon: LucideIcons.clock3,
+        );
       case DraftUrgency.high:
+        return (
+          bg: const Color(0xFFFFEDD5),
+          fg: const Color(0xFFC2410C),
+          icon: LucideIcons.triangleAlert,
+        );
       case DraftUrgency.critical:
-        return StatusChipVariant.severe;
+        return (
+          bg: const Color(0xFFFEE2E2),
+          fg: const Color(0xFFB91C1C),
+          icon: LucideIcons.shieldAlert,
+        );
+      case null:
+        return (
+          bg: HealthOsTokens.chipNeutralBg,
+          fg: HealthOsTokens.ink600,
+          icon: LucideIcons.circleDot,
+        );
     }
   }
 
-  String _urgencyLabel(DraftUrgency u, AppStrings strings) {
-    switch (u) {
-      case DraftUrgency.low:
-        return strings.urgencyLow;
-      case DraftUrgency.medium:
-        return strings.urgencyMedium;
-      case DraftUrgency.high:
-        return strings.urgencyHigh;
-      case DraftUrgency.critical:
-        return strings.urgencyCritical;
-    }
+  String _priorityBadgeLabel(
+    DraftUrgency? p,
+    AppStrings strings,
+    String draftLang,
+  ) {
+    final prefix = strings.draftFieldText('Priority', draftLang);
+    final value = switch (p) {
+      DraftUrgency.low => strings.draftFieldText('Low', draftLang),
+      DraftUrgency.medium => strings.draftFieldText('Medium', draftLang),
+      DraftUrgency.high => strings.draftFieldText('High', draftLang),
+      DraftUrgency.critical => strings.draftFieldText('Critical', draftLang),
+      null => strings.draftFieldText('Pending Assessment', draftLang),
+    };
+    return '$prefix: $value';
   }
 
   String _draftLanguageLabel(String rawCode, AppStrings strings) {
@@ -97,7 +123,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
         : draft.description;
 
     final locationChanged = draft.changedFields.contains('location');
-    final urgencyChanged = draft.changedFields.contains('urgency');
+    final urgencyChanged = draft.changedFields.contains('urgency') ||
+        draft.changedFields.contains('priority');
     final descChanged = draft.changedFields.contains('description');
     final categoryChanged = draft.changedFields.any(
       const {'category', 'department', 'category_id', 'subcategory'}.contains,
@@ -284,18 +311,51 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
             child: DraftRoutingDetails(
               draft: draft,
               strings: strings,
-              urgency: Container(
-                decoration: urgencyChanged
-                    ? BoxDecoration(
+              urgency: () {
+                final effPriority = draft.displayPriorityOrNull;
+                final st = _priorityStyle(effPriority);
+                final label =
+                    _priorityBadgeLabel(effPriority, strings, draft.language);
+                return Container(
+                  decoration: urgencyChanged
+                      ? BoxDecoration(
+                          borderRadius: BorderRadius.circular(AppRadius.full),
+                          border: Border.all(color: colors.warning, width: 1.5),
+                        )
+                      : null,
+                  child: Semantics(
+                    label: label,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: st.bg,
                         borderRadius: BorderRadius.circular(AppRadius.full),
-                        border: Border.all(color: colors.warning, width: 1.5),
-                      )
-                    : null,
-                child: StatusChip(
-                  label: _urgencyLabel(draft.urgency, strings),
-                  variant: _urgencyVariant(draft.urgency),
-                ),
-              ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(st.icon, size: 12, color: st.fg),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              label,
+                              softWrap: true,
+                              style: context.appText.labelMedium?.copyWith(
+                                color: st.fg,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }(),
             ),
           ),
 
@@ -408,52 +468,101 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
             ),
           ),
 
-          if (draft.durationText.isNotEmpty ||
-              draft.affectedHouseholds.isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.s12),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: AppSpacing.s12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.draftFieldText('Issue Duration', draft.language),
+                      style: context.appText.bodySmall,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      draft.durationText.isNotEmpty
+                          ? draft.durationText
+                          : strings.draftFieldText(
+                              'Not specified',
+                              draft.language,
+                            ),
+                      style: context.appText.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        color: draft.durationText.isNotEmpty
+                            ? colors.textPrimary
+                            : colors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.s12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.draftFieldText('People Affected', draft.language),
+                      style: context.appText.bodySmall,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      draft.affectedPeopleDisplay.isNotEmpty
+                          ? draft.affectedPeopleDisplay
+                          : strings.draftFieldText(
+                              'Not specified',
+                              draft.language,
+                            ),
+                      style: context.appText.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        color: draft.affectedPeopleDisplay.isNotEmpty
+                            ? colors.textPrimary
+                            : colors.textSecondary,
+                      ),
+                    ),
+                    if (draft.affectedPeopleDisplay.isEmpty &&
+                        draft.affectedHouseholdsCount != null &&
+                        draft.affectedHouseholdsCount! > 0) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        '${draft.affectedHouseholdsCount} ${draft.affectedHouseholdsUnit.isNotEmpty ? draft.affectedHouseholdsUnit : 'households'} reported',
+                        style: context.appText.labelSmall?.copyWith(
+                          color: colors.textSecondary,
+                        ),
+                      ),
+                    ] else if (draft.affectedPeopleDisplay.isEmpty &&
+                        draft.affectedScope.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        draft.affectedScope,
+                        style: context.appText.labelSmall?.copyWith(
+                          color: colors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          if (draft.district.isNotEmpty || draft.landmark.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s8),
+            Wrap(
+              spacing: AppSpacing.s12,
+              runSpacing: AppSpacing.s4,
               children: [
-                if (draft.durationText.isNotEmpty)
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          strings.durationField,
-                          style: context.appText.bodySmall,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          draft.durationText,
-                          style: context.appText.bodyLarge?.copyWith(
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
+                if (draft.district.isNotEmpty)
+                  Text(
+                    'District: ${draft.district}',
+                    style: context.appText.bodySmall,
                   ),
-                if (draft.durationText.isNotEmpty &&
-                    draft.affectedHouseholds.isNotEmpty)
-                  const SizedBox(width: AppSpacing.s12),
-                if (draft.affectedHouseholds.isNotEmpty)
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          strings.householdsField,
-                          style: context.appText.bodySmall,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          draft.affectedHouseholds,
-                          style: context.appText.bodyLarge?.copyWith(
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
+                if (draft.landmark.isNotEmpty)
+                  Text(
+                    'Landmark: ${draft.landmark}',
+                    style: context.appText.bodySmall,
                   ),
               ],
             ),
@@ -851,7 +960,9 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                   child: SizedBox(
                     height: 40,
                     child: FilledButton.icon(
-                      onPressed: widget.isConfirming ? null : widget.onConfirm,
+                      onPressed: (widget.isConfirming || !draft.canSubmit)
+                          ? null
+                          : widget.onConfirm,
                       style: FilledButton.styleFrom(
                         backgroundColor: HealthOsTokens.ink800,
                         foregroundColor: HealthOsTokens.onDark,
@@ -936,6 +1047,7 @@ class DraftRoutingDetails extends StatelessWidget {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: AppSpacing.s8,
+            runSpacing: AppSpacing.s4,
             children: [
               Text(field.$1, style: context.appText.bodySmall),
               if (index == 0 && urgency != null) urgency!,

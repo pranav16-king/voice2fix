@@ -61,6 +61,9 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
     private val pending = AtomicInteger()
     @Volatile private var epoch = 0
     @Volatile private var session = 0
+    @Volatile private var bargeInSession = 0
+    private var bargeInMic: AudioRecord? = null
+    private val bargeInEffects = mutableListOf<AudioEffect>()
     private var paused = false
 
     init {
@@ -70,6 +73,14 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
                     "start", "startPlayback" -> { start(call.method == "start", call.argument<Boolean>("bargeIn") ?: true,
                             call.argument<Int>("outputRate") ?: 16000)
                         result.success(true) }
+                    "startBargeInMonitor" -> {
+                        val ok = startBargeInMonitor()
+                        result.success(ok)
+                    }
+                    "stopBargeInMonitor" -> {
+                        stopBargeInMonitor()
+                        result.success(null)
+                    }
                     "stop" -> { stop(); result.success(null) }
                     "flush" -> { flush(); result.success(null) }
                     "play", "end" -> {
@@ -90,7 +101,144 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
 
     fun foreground(active: Boolean) {
         paused = !active
-        if (!active) stop(notify = true, event = "lost")
+        if (!active) {
+            stopBargeInMonitor()
+            stop(notify = true, event = "lost")
+        }
+    }
+
+    /**
+     * Lightweight hardware-AEC voice-activity monitor that runs alongside
+     * flutter_tts playback WITHOUT sending speaker audio to SpeechRecognizer.
+     * Emits "barge_in" when sustained citizen speech rises clearly above the
+     * adaptive speaker-bleed floor for >= 180 ms (9 consecutive 20 ms frames).
+     */
+    private fun startBargeInMonitor(): Boolean {
+        stopBargeInMonitor()
+        if (paused || mic != null) return false
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        if (manager.mode == AudioManager.MODE_IN_CALL) return false
+        return try {
+            val rate = 16000
+            val pcm = AudioFormat.ENCODING_PCM_16BIT
+            val input = AudioFormat.CHANNEL_IN_MONO
+            val recBuf = maxOf(6400, AudioRecord.getMinBufferSize(rate, input, pcm) * 2)
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                rate,
+                input,
+                pcm,
+                recBuf,
+            )
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { recorder.release() }
+                return false
+            }
+            val id = recorder.audioSessionId
+            if (AcousticEchoCanceler.isAvailable()) {
+                runCatching { AcousticEchoCanceler.create(id) }.getOrNull()?.let { eff ->
+                    runCatching { eff.enabled = true }
+                    bargeInEffects.add(eff)
+                }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                runCatching { NoiseSuppressor.create(id) }.getOrNull()?.let { eff ->
+                    runCatching { eff.enabled = true }
+                    bargeInEffects.add(eff)
+                }
+            }
+            if (AutomaticGainControl.isAvailable()) {
+                runCatching { AutomaticGainControl.create(id) }.getOrNull()?.let { eff ->
+                    runCatching { eff.enabled = true }
+                    bargeInEffects.add(eff)
+                }
+            }
+            recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                bargeInEffects.forEach { runCatching { it.release() } }
+                bargeInEffects.clear()
+                runCatching { recorder.release() }
+                return false
+            }
+            bargeInMic = recorder
+            val current = ++bargeInSession
+            thread(isDaemon = true) {
+                val samples = ShortArray(320) // 20 ms at 16 kHz
+                var floorRms = 420.0
+                var warmupFrames = 0
+                var consecutiveHits = 0
+                var levelTick = 0
+                var triggered = false
+                try {
+                    while (bargeInSession == current && !triggered) {
+                        val n = recorder.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
+                        if (n <= 0) {
+                            Thread.sleep(5)
+                            continue
+                        }
+                        var sum = 0.0
+                        for (i in 0 until n) {
+                            val v = samples[i].toDouble()
+                            sum += v * v
+                        }
+                        val rms = sqrt(sum / n)
+                        warmupFrames++
+                        if (warmupFrames <= 15) {
+                            // First ~300 ms: learn ambient + TTS speaker bleed baseline.
+                            floorRms = 0.80 * floorRms + 0.20 * rms
+                        } else {
+                            val threshold = maxOf(floorRms * 2.8, 1250.0)
+                            if (rms >= threshold) {
+                                consecutiveHits++
+                                if (consecutiveHits >= 9) {
+                                    triggered = true
+                                    main.post {
+                                        if (bargeInSession == current) {
+                                            stopBargeInMonitor()
+                                            channel.invokeMethod(
+                                                "barge_in",
+                                                mapOf("rms" to rms, "floor" to floorRms),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                consecutiveHits = (consecutiveHits - 1).coerceAtLeast(0)
+                                // Track slow drift in steady speaker/room noise only when idle.
+                                floorRms = 0.96 * floorRms + 0.04 * rms
+                            }
+                        }
+                        if (++levelTick % 5 == 0) {
+                            val norm = ((rms - 100.0) / 3500.0).coerceIn(0.05, 1.0)
+                            main.post {
+                                if (bargeInSession == current) {
+                                    channel.invokeMethod("barge_in_level", norm)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    main.post {
+                        if (bargeInSession == current) stopBargeInMonitor()
+                    }
+                }
+            }
+            true
+        } catch (_: Exception) {
+            stopBargeInMonitor()
+            false
+        }
+    }
+
+    private fun stopBargeInMonitor() {
+        bargeInSession++
+        runCatching { bargeInMic?.stop() }
+        bargeInEffects.forEach { runCatching { it.release() } }
+        bargeInEffects.clear()
+        runCatching { bargeInMic?.release() }
+        bargeInMic = null
     }
 
     private fun start(captureMic: Boolean, allowInterrupt: Boolean, outputRate: Int) {
@@ -154,7 +302,16 @@ class DuplexAudio(private val activity: Activity, messenger: BinaryMessenger) {
             if (bargeIn && AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(id) }.getOrNull()?.let(effects::add)
             if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(id) }.getOrNull()?.let(effects::add)
             if (AutomaticGainControl.isAvailable()) runCatching { AutomaticGainControl.create(id) }.getOrNull()?.let(effects::add)
-            effects.forEach { effect -> runCatching { effect.enabled = effect is AcousticEchoCanceler && bargeIn } }
+            effects.forEach { effect ->
+                runCatching {
+                    effect.enabled = when (effect) {
+                        is AcousticEchoCanceler -> bargeIn
+                        is NoiseSuppressor -> true
+                        is AutomaticGainControl -> true
+                        else -> false
+                    }
+                }
+            }
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             recorder

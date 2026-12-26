@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session
 
 from app.agents.action import (
     PolicyGuardrailError,
@@ -99,6 +99,7 @@ def _serialize_ticket_for_caller(
             "priority_score": ticket.priority_score,
             "priority_band": ticket.priority_band,
             "summary_en": "[RESTRICTED CASE — Sensitive Cell access required]",
+            "ai_summary": "[RESTRICTED CASE — Sensitive Cell access required]",
             "complaint_text": "[REDACTED]",
             "description": "[REDACTED]",
             "language": ticket.language,
@@ -149,10 +150,23 @@ def _serialize_ticket_for_caller(
         "priority_score": ticket.priority_score,
         "priority_band": ticket.priority_band,
         "priority_factors": ticket.priority_factors_json,
+        "issue_duration": (ticket.analysis_snapshot_json or {}).get("issue_duration"),
+        "duration_text": (ticket.analysis_snapshot_json or {}).get("duration_text"),
+        "affected_people": (ticket.analysis_snapshot_json or {}).get("affected_people"),
+        "affected_households": (ticket.analysis_snapshot_json or {}).get("affected_households"),
+        "affected_households_unit": (ticket.analysis_snapshot_json or {}).get("affected_households_unit"),
+        "affected_scope": (ticket.analysis_snapshot_json or {}).get("affected_scope"),
+        "severity": (ticket.analysis_snapshot_json or {}).get("severity"),
+        "safety_risk": (ticket.analysis_snapshot_json or {}).get("safety_risk"),
+        "priority_reasons": list((ticket.analysis_snapshot_json or {}).get("priority_reasons") or []),
+        "unknown_factors": list((ticket.analysis_snapshot_json or {}).get("unknown_factors") or []),
+        "policy_version": (ticket.analysis_snapshot_json or {}).get("policy_version"),
         "complaint_text": desc_val,
         "description": desc_val,
         "description_en": ticket.summary_en,
         "summary_en": ticket.summary_en,
+        "ai_summary": ticket.summary_en,
+        "analysis_snapshot": dict(ticket.analysis_snapshot_json or {}) if ticket.analysis_snapshot_json else None,
         "language": ticket.language,
         "location": ticket.location,
         "broad_location_taluka": ticket.broad_location_taluka or "",
@@ -197,7 +211,7 @@ def citizen_dashboard(
     )
     notifs = (
         db.query(Notification)
-        .filter(Notification.user_id == user.user_id)
+        .filter(Notification.user_id == user.user_id, Notification.channel.in_(("IN_APP", "PUSH")))
         .order_by(Notification.created_at.desc())
         .limit(30)
         .all()
@@ -392,7 +406,7 @@ def get_grievance_timeline(
     events = (
         db.query(TicketTimeline)
         .filter(TicketTimeline.ticket_id == ticket_id)
-        .order_by(TicketTimeline.created_at.asc(), TicketTimeline.id.asc())
+        .order_by(TicketTimeline.created_at.asc(), TicketTimeline.event_id.asc())
         .all()
     )
     return {

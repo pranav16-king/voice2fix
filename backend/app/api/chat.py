@@ -11,9 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from app.core.mongo_orm import Session, func
 
 from app.agents.intake import (
     cancel_draft,
@@ -28,11 +26,11 @@ from app.agents.intake import (
     skip_photo_for_draft,
 )
 from app.agents.intake.agent import prepare_conversational_stream
-from app.voice.streaming import SentenceChunker
+from app.core.streaming import SentenceChunker
 from app.agents.rag import index_attachment
 from app.api.grievances import _serialize_ticket_for_caller
 from app.core.audit import log_ai_audit, log_human_audit
-from app.core.database import get_db, is_sqlite_lock_error, sqlite_write_guard
+from app.core.database import get_db
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.agents.intake.draft_commands import draft_command
@@ -80,6 +78,8 @@ class ManualEditDraftRequest(DraftLocationFields):
     location: str | None = Field(default=None, max_length=255)
     ward: str | None = None
     urgency: str | None = None
+    affected_households: int | str | None = None
+    affected_scope: str | None = Field(default=None, max_length=120)
     description: str | None = None
     missing_details: list[str] | None = None
 
@@ -91,6 +91,8 @@ class ManualCreateDraftRequest(DraftLocationFields):
     location: str = Field(default="", max_length=255)
     ward: str | None = None
     urgency: str = Field(default="MEDIUM")
+    affected_households: int | str | None = None
+    affected_scope: str | None = Field(default=None, max_length=120)
     description: str = Field(min_length=1, max_length=1500)
     session_id: str | None = None
     language: str | None = None
@@ -99,10 +101,12 @@ class ManualCreateDraftRequest(DraftLocationFields):
 class PolishDraftRequest(BaseModel):
     text: str | None = None
     language: str | None = None
+    apply: bool = False
 
 
 class ConfirmDraftRequest(BaseModel):
     submit_anyway: bool = True
+    expected_version: int | None = Field(default=None, ge=1)
 
 
 def _ensure_chat_session(db: Session, user: User, requested_id: str | None) -> ChatSession:
@@ -116,18 +120,7 @@ def _ensure_chat_session(db: Session, user: User, requested_id: str | None) -> C
         return session
     session = ChatSession(session_id=session_id, user_id=user.user_id)
     db.add(session)
-    # Commit immediately so subsequent LLM/translator calls never hold a SQLite write lock.
-    try:
-        db.commit()
-    except OperationalError as exc:
-        db.rollback()
-        existing = db.get(ChatSession, session_id)
-        if existing is not None and existing.user_id == user.user_id:
-            return existing
-        if not is_sqlite_lock_error(exc):
-            raise
-        db.add(session)
-        db.commit()
+    db.commit()
     return session
 
 
@@ -142,34 +135,33 @@ def _persist_chat_turn(
     draft = response.get("draft") if isinstance(response.get("draft"), dict) else None
     reply = str(response.get("bot_message") or response.get("reply") or response.get("speak_text") or "").strip()
     user_text = user_text.strip()
-    with sqlite_write_guard(db, begin_immediate=False):
-        if not session.title and user_text:
-            session.title = user_text[:180]
-        session.updated_at = datetime.now(timezone.utc)
+    if not session.title and user_text:
+        session.title = user_text[:180]
+    session.updated_at = datetime.now(timezone.utc)
+    db.add(ChatSessionMessage(
+        message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+        sender="user", kind="text",
+        content=user_text, metadata_json={"source_mode": source_mode},
+    ))
+    if reply:
         db.add(ChatSessionMessage(
             message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-            sender="user", kind="text",
-            content=user_text, metadata_json={"source_mode": source_mode},
+            sender="assistant", kind="text", content=reply,
+            metadata_json={
+                "intent": response.get("intent"),
+                "speak_text": response.get("speak_text"),
+                "analysis": response.get("analysis"),
+                "agent_steps": response.get("agent_steps"),
+                "source_mode": source_mode,
+            },
         ))
-        if reply:
-            db.add(ChatSessionMessage(
-                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-                sender="assistant", kind="text", content=reply,
-                metadata_json={
-                    "intent": response.get("intent"),
-                    "speak_text": response.get("speak_text"),
-                    "analysis": response.get("analysis"),
-                    "agent_steps": response.get("agent_steps"),
-                    "source_mode": source_mode,
-                },
-            ))
-        if draft and draft.get("draft_id"):
-            db.add(ChatSessionMessage(
-                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-                sender="assistant", kind="draft", content="",
-                metadata_json={"draft_id": draft["draft_id"], "version": draft.get("version")},
-            ))
-        db.commit()
+    if draft and draft.get("draft_id"):
+        db.add(ChatSessionMessage(
+            message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+            sender="assistant", kind="draft", content="",
+            metadata_json={"draft_id": draft["draft_id"], "version": draft.get("version")},
+        ))
+    db.commit()
 
 
 def _serialize_session(session: ChatSession, message_count: int) -> dict[str, Any]:
@@ -223,11 +215,43 @@ def chat_progress(
 
 def _draft_action(db: Session, user: User, session: ChatSession, draft_id: str | None, text: str):
     action = draft_command(text)
-    if not action or not draft_id:
+    if not action:
+        return None
+    if action == "new_grievance":
+        return {"intent": "draft_action", "draft_action": "new_grievance", "action_draft_id": None}
+    if not draft_id:
         return None
     draft = _get_authorized_draft(db, draft_id, user)
     if draft.session_id != session.session_id or draft.status in {"CANCELLED", "SUBMITTED", "CONFIRMED"}:
         raise HTTPException(status_code=409, detail="Please select an open draft in this chat.")
+    if action == "polish":
+        res = polish_text_for_draft(db, user=user, draft=draft, apply_to_draft=True)
+        return {
+            "intent": "grievance",
+            "is_grievance": True,
+            "draft": res["draft"],
+            "bot_message": f"I polished draft {draft.draft_id} (v{res['draft']['version']}). Please review and say 'Submit grievance' to submit.",
+            "speak_text": f"I polished your grievance description. Please review and say Submit grievance if it looks right.",
+            "analysis": {"intent": "grievance", "detected_language": draft.language},
+            "agent_steps": [],
+            "agent_emotion": "happy",
+        }
+    if action == "review":
+        serialized = serialize_draft(db, draft)
+        msg = (
+            f"Draft {draft.draft_id} (v{draft.version}): {draft.category} > {draft.subcategory}, Location: {draft.location or 'Missing'}. "
+            + ("Say 'Submit grievance' to submit, or tell me what to change." if serialized.get("can_submit") else "Please provide the incident location before submitting.")
+        )
+        return {
+            "intent": "grievance",
+            "is_grievance": True,
+            "draft": serialized,
+            "bot_message": msg,
+            "speak_text": msg,
+            "analysis": {"intent": "grievance", "detected_language": draft.language},
+            "agent_steps": [],
+            "agent_emotion": "neutral",
+        }
     return {"intent": "draft_action", "draft_action": action, "action_draft_id": draft_id}
 
 
@@ -240,36 +264,29 @@ def chat_message(
     """Process citizen text query or grievance into Q&A response or structured editable Draft."""
     try:
         src_mode = body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT"
-        for attempt in range(4):
-            try:
-                session = _ensure_chat_session(db, user, body.session_id)
-                response = _draft_action(db, user, session, body.draft_id, body.text) or process_intake_message(
-                    db,
-                    user=user,
-                    text=body.text,
-                    session_id=session.session_id,
-                    draft_id=body.draft_id,
-                    language_hint=body.language,
-                    response_language=body.response_language,
-                    verbatim_transcript=body.verbatim_transcript,
-                    source_mode=src_mode,
-                    intent_hint=body.intent,
-                    intent_ms=body.intent_ms,
-                    intent_reason=body.intent_reason,
-                    progress_id=body.progress_id,
-                )
-                _persist_chat_turn(
-                    db, session=session, user_text=body.text,
-                    source_mode=src_mode,
-                    response=response,
-                )
-                response["session_id"] = session.session_id
-                return response
-            except OperationalError as exc:
-                db.rollback()
-                if not is_sqlite_lock_error(exc) or attempt >= 3:
-                    raise
-                time.sleep(0.08 * (attempt + 1) + random.uniform(0.0, 0.08))
+        session = _ensure_chat_session(db, user, body.session_id)
+        response = _draft_action(db, user, session, body.draft_id, body.text) or process_intake_message(
+            db,
+            user=user,
+            text=body.text,
+            session_id=session.session_id,
+            draft_id=body.draft_id,
+            language_hint=body.language,
+            response_language=body.response_language,
+            verbatim_transcript=body.verbatim_transcript,
+            source_mode=src_mode,
+            intent_hint=body.intent,
+            intent_ms=body.intent_ms,
+            intent_reason=body.intent_reason,
+            progress_id=body.progress_id,
+        )
+        _persist_chat_turn(
+            db, session=session, user_text=body.text,
+            source_mode=src_mode,
+            response=response,
+        )
+        response["session_id"] = session.session_id
+        return response
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
@@ -440,6 +457,8 @@ def chat_stream(
             "analysis": {
                 "intent": "query",
                 "detected_language": det_lang,
+                "detected_speech_language": det_lang,
+                "confirmed_speech_language": det_lang,
                 "response_language": reply_lang,
                 "model": used_model,
             },
@@ -496,14 +515,15 @@ def list_chat_sessions(
         .limit(50)
         .all()
     )
-    counts = {
-        session_id: count
-        for session_id, count in db.query(ChatSession.session_id, func.count(ChatSessionMessage.message_id))
-        .outerjoin(ChatSessionMessage, ChatSessionMessage.session_id == ChatSession.session_id)
-        .filter(ChatSession.user_id == user.user_id)
-        .group_by(ChatSession.session_id)
-        .all()
-    }
+    session_ids = [row.session_id for row in rows]
+    counts: dict[str, int] = {sid: 0 for sid in session_ids}
+    if session_ids:
+        for (sid,) in (
+            db.query(ChatSessionMessage.session_id)
+            .filter(ChatSessionMessage.session_id.in_(session_ids))
+            .all()
+        ):
+            counts[sid] = counts.get(sid, 0) + 1
     return {"sessions": [_serialize_session(row, counts.get(row.session_id, 0)) for row in rows]}
 
 
@@ -587,6 +607,8 @@ def create_draft_manual(
             longitude=body.longitude,
             ward=body.ward,
             urgency=body.urgency,
+            affected_households=body.affected_households,
+            affected_scope=body.affected_scope,
             description=body.description,
             session_id=session.session_id,
             language_hint=body.language,
@@ -682,7 +704,14 @@ def polish_draft_endpoint(
     """On-demand Polish Agent: improve grammar/clarity while preserving citizen's language and facts."""
     draft = _get_authorized_draft(db, draft_id, user)
     req = body or PolishDraftRequest()
-    return polish_text_for_draft(db, user=user, draft=draft, text=req.text, language=req.language)
+    return polish_text_for_draft(
+        db,
+        user=user,
+        draft=draft,
+        text=req.text,
+        language=req.language,
+        apply_to_draft=req.apply,
+    )
 
 
 @router.post("/drafts/{draft_id}/confirm")
@@ -696,48 +725,37 @@ def confirm_draft_endpoint(
     draft = _get_authorized_draft(db, draft_id, user)
     req = body or ConfirmDraftRequest()
     try:
-        response = None
-        for attempt in range(6):
-            try:
-                response = confirm_draft_and_run_pipeline(
-                    db,
-                    user=user,
-                    draft=draft,
-                    submit_anyway=req.submit_anyway,
-                )
-                break
-            except OperationalError as exc:
-                db.rollback()
-                if not is_sqlite_lock_error(exc) or attempt >= 5:
-                    raise
-                time.sleep(0.08 * (attempt + 1) + random.uniform(0.0, 0.08))
-                draft = _get_authorized_draft(db, draft_id, user)
-        assert response is not None
+        response = confirm_draft_and_run_pipeline(
+            db,
+            user=user,
+            draft=draft,
+            submit_anyway=req.submit_anyway,
+            expected_version=req.expected_version,
+        )
         session_id = draft.session_id
-        with sqlite_write_guard(db, begin_immediate=True):
-            session = _ensure_chat_session(db, user, session_id)
-            ticket_id = str(response.get("ticket_id") or "").strip()
-            existing_ticket_msg = (
-                db.query(ChatSessionMessage)
-                .filter(
-                    ChatSessionMessage.session_id == session.session_id,
-                    ChatSessionMessage.kind == "ticket",
-                    ChatSessionMessage.content == ticket_id,
-                )
-                .first()
+        session = _ensure_chat_session(db, user, session_id)
+        ticket_id = str(response.get("ticket_id") or "").strip()
+        existing_ticket_msg = (
+            db.query(ChatSessionMessage)
+            .filter(
+                ChatSessionMessage.session_id == session.session_id,
+                ChatSessionMessage.kind == "ticket",
+                ChatSessionMessage.content == ticket_id,
             )
-            if existing_ticket_msg is None and ticket_id:
-                db.add(ChatSessionMessage(
-                    message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
-                    sender="assistant", kind="ticket", content=ticket_id,
-                    metadata_json={
-                        "ticket_id": ticket_id,
-                        "status": response.get("status"),
-                        "department": response.get("department"),
-                    },
-                ))
-                session.updated_at = datetime.now(timezone.utc)
-                db.commit()
+            .first()
+        )
+        if existing_ticket_msg is None and ticket_id:
+            db.add(ChatSessionMessage(
+                message_id=f"MSG-{uuid.uuid4().hex}", session_id=session.session_id,
+                sender="assistant", kind="ticket", content=ticket_id,
+                metadata_json={
+                    "ticket_id": ticket_id,
+                    "status": response.get("status"),
+                    "department": response.get("department"),
+                },
+            ))
+            session.updated_at = datetime.now(timezone.utc)
+            db.commit()
         return response
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

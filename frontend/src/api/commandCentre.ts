@@ -61,6 +61,15 @@ function asNum(val: unknown, fallback = 0): number {
   return fallback;
 }
 
+function asOptNum(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 function asBool(val: unknown, fallback = false): boolean {
   if (typeof val === 'boolean') return val;
   if (typeof val === 'string') {
@@ -101,39 +110,56 @@ function extractList<T>(data: unknown, keys: string[]): T[] {
   return [];
 }
 
-function normConfidence(raw: unknown, fallbackFinal = 0.0): ConfidenceBreakdown {
-  if (typeof raw === 'number') {
+function normConfidence(
+  raw: unknown,
+  fallbackFinal: number | null = null,
+): ConfidenceBreakdown {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
     return { final: raw };
   }
+  if (raw === null || raw === undefined) {
+    return { final: fallbackFinal };
+  }
   const obj = asObj(raw);
-  const finalVal = asNum(obj.final ?? obj.confidence_final ?? obj.score, fallbackFinal);
+  const finalVal = asOptNum(obj.final ?? obj.confidence_final ?? obj.score) ?? fallbackFinal;
   return {
-    intake: obj.intake !== undefined ? asNum(obj.intake) : undefined,
-    rag: obj.rag !== undefined ? asNum(obj.rag) : undefined,
-    category_match: obj.category_match !== undefined ? asNum(obj.category_match) : undefined,
+    intake: asOptNum(obj.intake) ?? undefined,
+    rag: asOptNum(obj.rag) ?? undefined,
+    category_match: asOptNum(obj.category_match) ?? undefined,
     final: finalVal,
   };
 }
 
-function normReviewItem(raw: unknown): ReviewQueueItem {
+export function normReviewItem(raw: unknown): ReviewQueueItem {
   const r = asObj(raw);
   const policyObj = asObj(r.policy_decision);
   const priorityRaw = r.priority_score ?? asObj(r.priority).score;
   const priorityScore = asNum(priorityRaw, 0);
   const sentimentRaw = asObj(r.sentiment ?? r.sentiment_json);
   const confRaw = r.confidence ?? policyObj.confidence ?? r.confidence_json ?? r.confidence_final;
+  const confidence = normConfidence(confRaw, asOptNum(r.confidence_final));
+  const confidenceAvailable =
+    r.confidence_available !== undefined
+      ? asBool(r.confidence_available) && confidence.final !== null
+      : confidence.final !== null;
+  const rawHasPolicy = r.has_policy_decision == null ? undefined : asBool(r.has_policy_decision);
   const sensitive = asBool(r.sensitive);
   const identityHiding = asBool(r.identity_hiding);
   const restricted = asBool(r.restricted, sensitive || identityHiding);
 
-  return {
+  const base = {
     ticket_id: asStr(r.ticket_id ?? r.id),
     locality: asStr(r.locality ?? r.broad_location_locality),
     taluka: asStr(r.taluka ?? r.broad_location_taluka),
+    latitude: asOptNum(r.latitude),
+    longitude: asOptNum(r.longitude),
+    location_precision: r.location_precision ? asStr(r.location_precision) : null,
+    location_source: r.location_source ? asStr(r.location_source) : null,
+    data_origin: r.data_origin ? asStr(r.data_origin) : null,
+    confidence_available: confidenceAvailable,
     sla_paused: asBool(r.sla_paused),
     resolved_at: asStr(r.resolved_at),
     closed_at: asStr(r.closed_at),
-    has_policy_decision: r.has_policy_decision == null ? undefined : asBool(r.has_policy_decision) && confRaw != null,
     incident_id: r.incident_id ? asStr(r.incident_id) : null,
     category_id: asStr(r.category_id),
     category: asStr(r.category, 'Unclassified'),
@@ -147,8 +173,23 @@ function normReviewItem(raw: unknown): ReviewQueueItem {
       ? normPriorityBand(r.priority_band ?? asObj(r.priority).band, priorityScore)
       : typeof priorityRaw === 'number'
         ? normPriorityBand(undefined, priorityScore)
-        : 'UNKNOWN',
+        : 'UNKNOWN' as PriorityBand,
     priority_factors: asObj(r.priority_factors ?? r.priority_factors_json) as ReviewQueueItem['priority_factors'],
+    issue_duration:
+      r.issue_duration && typeof r.issue_duration === 'object'
+        ? (r.issue_duration as ReviewQueueItem['issue_duration'])
+        : null,
+    duration_text: r.duration_text ? asStr(r.duration_text) : null,
+    affected_people:
+      r.affected_people && typeof r.affected_people === 'object'
+        ? (r.affected_people as ReviewQueueItem['affected_people'])
+        : null,
+    affected_households:
+      typeof r.affected_households === 'number' || typeof r.affected_households === 'string'
+        ? r.affected_households
+        : null,
+    affected_households_unit: r.affected_households_unit ? asStr(r.affected_households_unit) : null,
+    affected_scope: r.affected_scope ? asStr(r.affected_scope) : null,
     summary_en: asStr(r.summary_en ?? r.description_en ?? r.description, 'No summary available'),
     description: r.description ? asStr(r.description) : undefined,
     language: asStr(r.language, 'en'),
@@ -157,9 +198,13 @@ function normReviewItem(raw: unknown): ReviewQueueItem {
     sentiment: {
       label: asStr(sentimentRaw.label, 'UNKNOWN').toUpperCase(),
       score: asNum(sentimentRaw.score, 0),
-      verified: false,
+      emotional_context: sentimentRaw.emotional_context ? asStr(sentimentRaw.emotional_context) : undefined,
+      indicators: Array.isArray(sentimentRaw.indicators) ? sentimentRaw.indicators.map(String) : undefined,
+      explanation: sentimentRaw.explanation ? asStr(sentimentRaw.explanation) : undefined,
+      score_meaning: sentimentRaw.score_meaning ? asStr(sentimentRaw.score_meaning) : undefined,
+      independent_of_priority: sentimentRaw.independent_of_priority !== undefined ? asBool(sentimentRaw.independent_of_priority) : undefined,
+      verified: false as const,
     },
-    confidence: normConfidence(confRaw, asNum(r.confidence_final, 0)),
     decision: asStr(r.decision ?? policyObj.decision, 'UNAVAILABLE'),
     rule_applied: asStr(r.rule_applied ?? policyObj.rule_applied),
     rule_text: asStr(r.rule_text ?? policyObj.rule_text),
@@ -179,6 +224,19 @@ function normReviewItem(raw: unknown): ReviewQueueItem {
     trace_id: r.trace_id ? asStr(r.trace_id) : null,
     created_at: asStr(r.created_at),
     updated_at: r.updated_at ? asStr(r.updated_at) : undefined,
+  };
+
+  if (rawHasPolicy === true && confidence.final !== null) {
+    return {
+      ...base,
+      has_policy_decision: true,
+      confidence: { ...confidence, final: confidence.final },
+    };
+  }
+  return {
+    ...base,
+    has_policy_decision: rawHasPolicy === undefined ? undefined : false,
+    confidence,
   };
 }
 
@@ -368,9 +426,29 @@ export async function fetchCaseDetail(ticketId: string): Promise<CaseDetail> {
     language: asStr(ticketObj.language, 'en'),
     location: asStr(ticketObj.location, 'Nanded'),
     location_id: ticketObj.location_id ? asStr(ticketObj.location_id) : undefined,
+    taluka: ticketObj.taluka ? asStr(ticketObj.taluka) : null,
+    locality: ticketObj.locality ? asStr(ticketObj.locality) : null,
+    broad_location_taluka: ticketObj.broad_location_taluka ? asStr(ticketObj.broad_location_taluka) : null,
+    broad_location_locality: ticketObj.broad_location_locality ? asStr(ticketObj.broad_location_locality) : null,
+    latitude: asOptNum(ticketObj.latitude),
+    longitude: asOptNum(ticketObj.longitude),
+    location_precision: ticketObj.location_precision ? asStr(ticketObj.location_precision) : null,
+    location_source: ticketObj.location_source ? asStr(ticketObj.location_source) : null,
+    data_origin: ticketObj.data_origin ? asStr(ticketObj.data_origin) : null,
+    confidence_available:
+      ticketObj.confidence_available !== undefined
+        ? asBool(ticketObj.confidence_available)
+        : Object.keys(policyObj).length > 0
+          ? normConfidence(policyObj.confidence ?? policyObj.confidence_json ?? policyObj.confidence_final).final !== null
+          : false,
     sentiment: {
-      label: asStr(sentimentRaw.label, 'NEUTRAL').toUpperCase(),
-      score: asNum(sentimentRaw.score, 0.5),
+      label: asStr(sentimentRaw.label, 'UNKNOWN').toUpperCase(),
+      score: asNum(sentimentRaw.score, 0),
+      emotional_context: sentimentRaw.emotional_context ? asStr(sentimentRaw.emotional_context) : undefined,
+      indicators: Array.isArray(sentimentRaw.indicators) ? sentimentRaw.indicators.map(String) : undefined,
+      explanation: sentimentRaw.explanation ? asStr(sentimentRaw.explanation) : undefined,
+      score_meaning: sentimentRaw.score_meaning ? asStr(sentimentRaw.score_meaning) : undefined,
+      independent_of_priority: sentimentRaw.independent_of_priority !== undefined ? asBool(sentimentRaw.independent_of_priority) : undefined,
       verified: false,
     },
     sensitive,
@@ -981,7 +1059,7 @@ export async function searchGrievanceHistory(params?: {
   const resultsRaw = extractList<unknown>(data, ['results', 'items']);
   return {
     total: asNum(data?.total, resultsRaw.length),
-    mode: asStr(data?.mode, 'sqlite'),
+    mode: asStr(data?.mode, 'mongodb_atlas'),
     results: resultsRaw.map((r) => {
       const item = asObj(r);
       return {

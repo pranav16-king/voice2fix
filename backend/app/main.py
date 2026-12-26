@@ -1,13 +1,16 @@
-"""FastAPI Application Entrypoint mounting all Voice2Fix routers, CORS, health, and live startup seed."""
+"""FastAPI Application Entrypoint mounting all Voice2Fix routers, CORS, SLA worker, and health."""
 
 from __future__ import annotations
 
 import logging
 import os
+import socket
 import sys
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,29 +21,189 @@ if str(_BACKEND_DIR) not in sys.path:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import classification, assets, assets_3d, auth, chat, department_portal, grievances, intelligence, media, operations, translate
+from app.agents.predictive.agent import run_predictive_scan
+from app.api import (
+    assets,
+    assets_3d,
+    auth,
+    chat,
+    classification,
+    department_portal,
+    grievances,
+    intelligence,
+    media,
+    operations,
+    translate,
+)
 from app.core.config import get_settings
-from app.core.database import get_session_factory, init_db, mongo_status
+from app.core.database import get_session_factory, init_db, mongo_status, session_scope
 from app.core.llm import get_llm_client
+from app.core.mongo import get_mongo_database
 from app.core.tracing import langfuse_health
 from app.db.models import CategoryMaster, Incident, Ticket
-from app.services.vector import get_vector_store
+from app.repositories.mongo_repos import MongoOperationalRepository
 from app.services.grievance_index import IndexWorker
-from app.voice.router import gemini_voice_configured, sarvam_status, router as voice_router
-from app.voice.config import CONFIG as voice_config, VOICES as VOICE_MAP
+from app.services.vector import get_vector_store
 
 logger = logging.getLogger("voice2fix.main")
+
+_DEV_LOCAL_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+]
+_DEV_ORIGIN_REGEX = (
+    r"https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+    r"192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?"
+)
+
+
+class _SlaScanWorker:
+    """Background periodic SLA risk scanner using a Mongo lease or local process lock."""
+
+    def __init__(self, interval_minutes: int) -> None:
+        self.interval_minutes = max(1, int(interval_minutes))
+        self.interval_seconds = self.interval_minutes * 60
+        self.owner_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        self._stop_event = threading.Event()
+        self._run_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._status_lock = threading.Lock()
+        self._state: dict[str, Any] = {
+            "enabled": True,
+            "running": False,
+            "interval_min": self.interval_minutes,
+            "last_run_at": None,
+            "last_status": "IDLE",
+            "last_scanned_count": 0,
+            "last_alerts_created": 0,
+            "last_error": None,
+        }
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        with self._status_lock:
+            self._state["running"] = True
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="sla-scan-worker")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+        with self._status_lock:
+            self._state["running"] = False
+
+    def status(self) -> dict[str, Any]:
+        with self._status_lock:
+            return dict(self._state)
+
+    def _run_once(self) -> None:
+        mongo_repo: MongoOperationalRepository | None = None
+        local_locked = False
+
+        mongo_db = get_mongo_database()
+        if mongo_db is not None:
+            mongo_repo = MongoOperationalRepository(mongo_db)
+            if not mongo_repo.acquire_job_lease(
+                "sla_scan",
+                self.owner_id,
+                ttl_seconds=max(60, self.interval_seconds),
+            ):
+                with self._status_lock:
+                    self._state["last_status"] = "LEASE_HELD_ELSEWHERE"
+                return
+        else:
+            if not self._run_lock.acquire(blocking=False):
+                return
+            local_locked = True
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        error_msg: str | None = None
+        try:
+            with session_scope() as db:
+                result = run_predictive_scan(db, create_alerts=True)
+            with self._status_lock:
+                self._state["last_run_at"] = now_iso
+                self._state["last_status"] = "OK"
+                self._state["last_scanned_count"] = int(result.get("scanned_count", 0))
+                self._state["last_alerts_created"] = int(result.get("alerts_created", 0))
+                self._state["last_error"] = None
+        except Exception as exc:
+            error_msg = f"{type(exc).__name__}: {exc}"
+            logger.warning("Periodic SLA scan tick failed: %s", error_msg)
+            with self._status_lock:
+                self._state["last_run_at"] = now_iso
+                self._state["last_status"] = "ERROR"
+                self._state["last_error"] = type(exc).__name__
+        finally:
+            if mongo_repo is not None:
+                try:
+                    mongo_repo.release_job_lease(
+                        "sla_scan",
+                        self.owner_id,
+                        status="ERROR" if error_msg else "IDLE",
+                        last_error=error_msg,
+                    )
+                except Exception:
+                    pass
+            if local_locked:
+                self._run_lock.release()
+
+    def _loop(self) -> None:
+        while not self._stop_event.wait(self.interval_seconds):
+            self._run_once()
+
+
+_sla_worker_ref: _SlaScanWorker | None = None
+
+
+def _sla_worker_status(settings: Any) -> dict[str, Any]:
+    if _sla_worker_ref is not None:
+        return _sla_worker_ref.status()
+    return {
+        "enabled": settings.app_env != "test",
+        "running": False,
+        "interval_min": int(settings.sla_scan_interval_min),
+        "last_run_at": None,
+        "last_status": "DISABLED_IN_TEST" if settings.app_env == "test" else "STOPPED",
+        "last_scanned_count": 0,
+        "last_alerts_created": 0,
+        "last_error": None,
+    }
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize database schema cleanly on startup."""
+    """Initialize database schema and background workers cleanly on startup."""
+    global _sla_worker_ref
     init_db()
-    if get_settings().app_env == "test":
+    settings = get_settings()
+    if settings.app_env == "test":
         yield
         return
+
+    if os.getenv("AUTO_SEED_DATASETS", "").strip().lower() in ("1", "true", "yes"):
+        try:
+            from app.services.dataset_rag import ensure_reference_sql_seeded
+
+            with session_scope() as db:
+                seeded = ensure_reference_sql_seeded(db)
+                if any(seeded.values()):
+                    logger.info("Startup dataset bootstrap complete: %s", seeded)
+        except Exception as exc:
+            logger.warning("Startup dataset bootstrap deferred (%s)", type(exc).__name__)
+
     worker = IndexWorker()
     worker.start()
+    sla_worker = _SlaScanWorker(interval_minutes=settings.sla_scan_interval_min)
+    _sla_worker_ref = sla_worker
+    sla_worker.start()
 
     def _warm_telemetry() -> None:
         try:
@@ -52,12 +215,12 @@ async def lifespan(_app: FastAPI):
         except Exception:
             pass
 
-    import threading
-
     threading.Thread(target=_warm_telemetry, daemon=True, name="ai-warmup").start()
     try:
         yield
     finally:
+        sla_worker.stop()
+        _sla_worker_ref = None
         worker.close()
 
 
@@ -74,24 +237,24 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://127.0.0.1:8000",
-            "http://localhost:8000",
-        ],
-        allow_origin_regex=(
-            r"https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
-            r"192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?"
-        ),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    is_prod = settings.app_env.strip().lower() == "production"
+    configured_origins = settings.cors_origins_list
+    if is_prod:
+        cors_kwargs: dict[str, Any] = {
+            "allow_origins": configured_origins,
+            "allow_credentials": True,
+            "allow_methods": ["*"],
+            "allow_headers": ["*"],
+        }
+    else:
+        cors_kwargs = {
+            "allow_origins": configured_origins or _DEV_LOCAL_ORIGINS,
+            "allow_origin_regex": _DEV_ORIGIN_REGEX,
+            "allow_credentials": True,
+            "allow_methods": ["*"],
+            "allow_headers": ["*"],
+        }
+    application.add_middleware(CORSMiddleware, **cors_kwargs)
 
     for r in (
         auth.router,
@@ -100,7 +263,6 @@ def create_app() -> FastAPI:
         translate.router,
         media.router,
         chat.router,
-        voice_router,
         classification.router,
         grievances.router,
         intelligence.router,
@@ -113,6 +275,21 @@ def create_app() -> FastAPI:
     _health_lock = threading.Lock()
     _health_cache: dict[str, Any] = {"ts": 0.0, "payload": None}
     _HEALTH_TTL_SECONDS = 10.0
+
+    def _vector_collection_counts() -> dict[str, int]:
+        vs = get_vector_store()
+        client = vs.get_client()
+        out: dict[str, int] = {}
+        for col_name in ("departments_v1", "category_master_v1", vs.collection_name):
+            try:
+                out[col_name] = (
+                    int(client.count(collection_name=col_name, exact=True).count)
+                    if client.collection_exists(col_name)
+                    else 0
+                )
+            except Exception:
+                out[col_name] = -1
+        return out
 
     @application.get("/health", tags=["health"])
     @application.get("/api/health", tags=["health"])
@@ -146,28 +323,27 @@ def create_app() -> FastAPI:
                 "status": "ok",
                 "app": settings.app_name,
                 "env": settings.app_env,
-                "database": "sqlite_wal" if settings.is_sqlite else "postgres",
+                "database": "mongodb_atlas",
+                "auth_store": "mongodb",
+                "operational_store": "mongodb",
+                "sla_scan_worker": _sla_worker_status(settings),
                 "mongodb": mongo_status(),
-                "vector_store": get_vector_store().status(),
+                "vector_store": {
+                    **get_vector_store().status(),
+                    "collections": _vector_collection_counts(),
+                },
                 "langfuse": langfuse_health(verify_live=False),
                 "llm": get_llm_client().health(),
-                "tts": sarvam_status() or (
-                    {
-                        "provider": voice_config.provider,
-                        "framework": voice_config.framework,
-                        "mode": settings.gemini_tts_model,
-                        "live_model": settings.gemini_live_model,
-                        "stt_model": settings.gemini_stt_model,
-                        "voice": settings.gemini_voice_name,
-                        "voices": VOICE_MAP,
-                        "vad": "silero",
-                        "webrtc": True,
-                        "ready": True,
-                        "fallback": "client_tts",
-                    }
-                    if gemini_voice_configured()
-                    else {"provider": "client_tts", "mode": "normal_voice", "ready": True}
-                ),
+                "tts": {
+                    "provider": "local_female_tts",
+                    "mode": "on_device_female",
+                    "voices": {
+                        "mr-IN": "female_local",
+                        "hi-IN": "female_local",
+                        "en-IN": "female_local",
+                    },
+                    "ready": True,
+                },
                 "counts": counts,
                 "data_provenance": {
                     "status": "synthetic_evaluation_data" if is_synthetic_dataset else "operator_source_unverified",

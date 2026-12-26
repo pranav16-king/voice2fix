@@ -24,7 +24,7 @@ import {
   searchGrievanceHistory,
   updateDirectoryDepartmentEmail,
 } from '../../api/commandCentre';
-import { apiClient, getApiErrorMessage, resolveApiUrl } from '../../api/client';
+import { apiClient, getApiErrorMessage } from '../../api/client';
 import type { CreateDepartmentPayload, Department } from '../../api/types';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
@@ -74,6 +74,33 @@ export const DepartmentsAssetsPage: React.FC = () => {
 
   // Category filter
   const [onlySensitiveCats, setOnlySensitiveCats] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  const handleExportCategoriesCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const { data } = await apiClient.get<Blob>('/master/categories?format=csv', {
+        responseType: 'blob',
+      });
+      const blob =
+        data instanceof Blob
+          ? data
+          : new Blob([data as BlobPart], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'category_master.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success('Exported category_master.csv');
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to export category master CSV'));
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   const trTitle = useTr('Departments & Assets');
   const trSub = useTr('Department directory provisioning, Category Master source of truth, and historical archive');
@@ -312,6 +339,16 @@ export const DepartmentsAssetsPage: React.FC = () => {
             <div className="w-full sm:w-72"><Input aria-label="Search departments" placeholder="Search departments or talukas" value={directorySearch} onChange={e=>setDirectorySearch(e.target.value)}/></div>
           </div>
 
+          <div
+            role="status"
+            className="px-4 py-2.5 border-b border-line bg-ask-bg/60 flex flex-wrap items-center gap-2 text-[12px] text-ink"
+          >
+            <StatusChip label="Synthetic Archive · Non-real contacts" tone="warning" />
+            <span className="text-muted">
+              <Tr text="Seeded directory contacts and mock webhooks are non-production placeholders unless updated by an administrator." />
+            </span>
+          </div>
+
           {deptsQuery.isLoading ? (
             <div className="p-4">
               <SkeletonCard lines={5} />
@@ -411,11 +448,15 @@ export const DepartmentsAssetsPage: React.FC = () => {
                 />
                 <span>Sensitive / Identity-Hiding only</span>
               </label>
-              <a href={resolveApiUrl('/master/categories?format=csv')} download="category_master.csv">
-                <Button variant="secondary" size="sm" icon={<Download className="w-3.5 h-3.5" strokeWidth={1.75} />}>
-                  Export CSV
-                </Button>
-              </a>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={exportingCsv}
+                onClick={() => void handleExportCategoriesCsv()}
+                icon={<Download className="w-3.5 h-3.5" strokeWidth={1.75} />}
+              >
+                Export CSV
+              </Button>
             </div>
           </div>
 
@@ -541,11 +582,21 @@ export const DepartmentsAssetsPage: React.FC = () => {
           </Card>
 
           <Card padding="none" className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2 text-[12px] text-muted">
+            <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
               <span className="font-semibold text-ink">
                 Historical Archive Records ({historyRes?.total ?? 0})
               </span>
-              <span className="font-mono-code">Engine: {historyRes?.mode ?? 'sqlite'}</span>
+              <span className="font-mono-code">Engine: {historyRes?.mode ?? 'mongodb_atlas'}</span>
+            </div>
+
+            <div
+              role="status"
+              className="px-4 py-2.5 border-b border-line bg-ask-bg/60 flex flex-wrap items-center gap-2 text-[12px] text-ink"
+            >
+              <StatusChip label="Synthetic Archive · Non-real contacts" tone="warning" />
+              <span className="text-muted">
+                <Tr text="Historical grievance archive records are synthetic/seeded reference data with non-real contacts." />
+              </span>
             </div>
 
             {historyQuery.isLoading ? (

@@ -67,7 +67,7 @@ function Workspace({ id, section }: { id: string; section: string }) {
     if (window.scrollY > 0) window.scrollTo(0, 0);
   }, [section]);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
   const scope = ['cmd', 'case-detail', id, user?.id, user?.role] as const;

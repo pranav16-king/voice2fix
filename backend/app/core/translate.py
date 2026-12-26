@@ -1,4 +1,4 @@
-"""Multilingual dynamic translation service via GoogleTranslator chunking + SQLite cache (zero hardcoded glossaries)."""
+"""Multilingual dynamic translation service via GoogleTranslator chunking + MongoDB Atlas cache (zero hardcoded glossaries)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from typing import Any
 
 from deep_translator import GoogleTranslator
 from deep_translator.exceptions import TooManyRequests
-from sqlalchemy.orm import Session
 
+from app.core.mongo_orm import Session
 from app.db.models import TranslationCache
 
 logger = logging.getLogger("voice2fix.translate")
@@ -266,7 +266,7 @@ def translate_texts(
     target: str = "en",
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """Translate strings dynamically using memory cache -> SQLite cache -> MAX_CHARS chunked GoogleTranslator."""
+    """Translate strings dynamically using memory cache -> MongoDB Atlas cache -> MAX_CHARS chunked GoogleTranslator."""
     src = (source or "auto").strip().lower()
     tgt = (target or "en").strip().lower()
     if src != "auto" and not _LANG_CODE_RE.match(src):
@@ -326,7 +326,7 @@ def translate_texts(
                 _mem_set(row.cache_key, row.translated_text, f"cache:{row.provider}")
                 for idx, _ in db_keys_needed.pop(row.cache_key, []):
                     results[idx] = row.translated_text
-                    providers_used.add("sqlite_cache")
+                    providers_used.add("mongodb_cache")
                     cache_hits += 1
         except Exception as exc:
             logger.debug("TranslationCache DB lookup skipped: %s", exc)
