@@ -1,6 +1,6 @@
 import axios, { AxiosError } from 'axios';
 
-const RAW_BASE = import.meta.env.VITE_API_BASE_URL;
+const RAW_BASE = import.meta.env.API_BASE_URL || import.meta.env.VITE_API_BASE_URL;
 
 export const BACKEND_ORIGIN = 'https://voice2fix-backend-production-f6647ba9.up.railway.app';
 
