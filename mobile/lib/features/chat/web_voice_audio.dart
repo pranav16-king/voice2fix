@@ -18,6 +18,7 @@ class WebVoiceAudio {
     required void Function() onSpeechStart,
     required void Function(Uint8List wavBytes) onUtterance,
     required void Function(String code) onError,
+    void Function(Uint8List pcm16Bytes)? onRawPcm,
   }) =>
       impl.startWebVoiceMic(
         pauseMs: pauseMs,
@@ -25,6 +26,7 @@ class WebVoiceAudio {
         onSpeechStart: onSpeechStart,
         onUtterance: onUtterance,
         onError: onError,
+        onRawPcm: onRawPcm,
       );
 
   void setPauseMs(int pauseMs) => impl.setWebVoicePauseMs(pauseMs);

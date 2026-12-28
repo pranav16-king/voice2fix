@@ -308,6 +308,7 @@ def test_confirm_pipeline_order_sensitivity_isolation_and_trace_private_by_defau
     call_order: list[str] = []
     trace_calls: list[dict[str, Any]] = []
 
+    retrieved: list[Any] = []
     orig_policy = policy.evaluate_policy
     orig_rag = rag.retrieve_evidence
     orig_dup = duplicate.evaluate_duplicates
@@ -322,11 +323,14 @@ def test_confirm_pipeline_order_sensitivity_isolation_and_trace_private_by_defau
 
     def _spy_policy(*args: Any, **kwargs: Any) -> Any:
         call_order.append("policy")
+        assert args[2] is retrieved[-1], "Policy must receive this ticket’s RAG evidence"
         return orig_policy(*args, **kwargs)
 
     def _spy_rag(*args: Any, **kwargs: Any) -> Any:
         call_order.append("rag")
-        return orig_rag(*args, **kwargs)
+        evidence = orig_rag(*args, **kwargs)
+        retrieved.append(evidence)
+        return evidence
 
     def _spy_dup(*args: Any, **kwargs: Any) -> Any:
         call_order.append("duplicate")
@@ -378,7 +382,7 @@ def test_confirm_pipeline_order_sensitivity_isolation_and_trace_private_by_defau
         r1 = intake_agent.confirm_draft_and_run_pipeline(
             db, user=priya, draft=routine_draft, skip_external_email=True
         )
-        assert call_order == ["policy", "rag", "duplicate", "action", "predictive"]
+        assert call_order == ["rag", "policy", "duplicate", "action", "predictive"]
         assert trace_calls[-1]["make_public"] is False
 
         routine_notifs_before = (
@@ -413,7 +417,7 @@ def test_confirm_pipeline_order_sensitivity_isolation_and_trace_private_by_defau
         r2 = intake_agent.confirm_draft_and_run_pipeline(
             db, user=priya, draft=sens_draft, skip_external_email=True
         )
-        assert call_order == ["policy", "rag", "duplicate", "action", "predictive"]
+        assert call_order == ["rag", "policy", "duplicate", "action", "predictive"]
         assert trace_calls[-1]["make_public"] is False
         assert r2["restricted"] is True
         assert r2["policy"]["decision"] == "HUMAN_REVIEW"

@@ -9,6 +9,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 
+import 'web_tts_helper.dart';
+
 /// Picked and compressed evidence image ready for `/api/media/upload`.
 @immutable
 class PickedEvidenceImage {
@@ -269,6 +271,14 @@ class VoiceHardwareService {
     if (_cachedVoices != null && _cachedVoices!.isNotEmpty) {
       return _cachedVoices!;
     }
+    if (kIsWeb && WebTtsBridge.isSupported) {
+      final webVoices = await WebTtsBridge.getVoices();
+      if (webVoices.isNotEmpty) {
+        _cachedVoices = webVoices;
+        return webVoices;
+      }
+      return const <Map<String, String>>[];
+    }
     try {
       final raw = await _tts!.getVoices;
       if (raw is List) {
@@ -370,6 +380,63 @@ class VoiceHardwareService {
 
   Future<bool> speakText(String text, {required String languageCode}) async {
     lastVoiceFallbackNotice = null;
+    if (kIsWeb && WebTtsBridge.isSupported) {
+      final shortLang =
+          languageCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+      final langKey = (shortLang == 'mr' || shortLang == 'hi') ? shortLang : 'en';
+      final isIndic = langKey == 'mr' || langKey == 'hi';
+      var chosen = _selectedVoiceByLang[langKey];
+      if (chosen == null) {
+        final voices = await _loadAvailableVoices();
+        chosen = selectBestFemaleVoice(voices, languageCode: langKey);
+        if (chosen != null) _selectedVoiceByLang[langKey] = chosen;
+      }
+      if (chosen != null) {
+        final chosenBase = _normLocale(chosen['locale'] ?? '').split('-').first;
+        if (langKey == 'mr' && chosenBase != 'mr' && chosenBase != 'hi') {
+          lastVoiceFallbackNotice =
+              'Marathi local voice is unavailable on this browser. Install the Marathi voice pack for spoken Marathi replies.';
+          return false;
+        }
+        if (langKey == 'hi' && chosenBase != 'hi') {
+          lastVoiceFallbackNotice =
+              'Hindi local voice is unavailable on this browser. Install the Hindi voice pack for spoken Hindi replies.';
+          return false;
+        }
+        if (langKey == 'mr' && chosenBase == 'hi') {
+          lastVoiceFallbackNotice =
+              'Marathi local voice is unavailable on this browser; using Hindi fallback voice.';
+        }
+      } else if (isIndic) {
+        final name = _languageDisplayName(langKey);
+        lastVoiceFallbackNotice =
+            '$name local voice is unavailable on this browser. Install the $name voice pack for spoken $name replies.';
+        return false;
+      }
+      final fallbackLocale = switch (langKey) {
+        'mr' => 'mr-IN',
+        'hi' => 'hi-IN',
+        _ => 'en-IN',
+      };
+      final res = await WebTtsBridge.speak(
+        text: text,
+        localeTag: chosen?['locale'] ?? fallbackLocale,
+        voiceName: chosen?['name'],
+        rate: 0.96,
+        pitch: 1.05,
+        volume: 1.0,
+      );
+      if (!res.ok && res.errorCode != null && !res.canceled) {
+        if (res.errorCode == 'not-allowed') {
+          lastVoiceFallbackNotice =
+              'Browser blocked voice playback until you interact with the page.';
+        } else {
+          lastVoiceFallbackNotice =
+              'Voice playback unavailable (${res.errorCode}). Showing text reply.';
+        }
+      }
+      return res.ok;
+    }
     try {
       if (_tts == null) {
         _tts = FlutterTts();
@@ -464,6 +531,10 @@ class VoiceHardwareService {
       _ttsDoneCompleter!.complete();
     }
     _ttsDoneCompleter = null;
+    if (kIsWeb && WebTtsBridge.isSupported) {
+      await WebTtsBridge.stop();
+      return;
+    }
     try {
       await _tts?.stop();
     } catch (_) {}

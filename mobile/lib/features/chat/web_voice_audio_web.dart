@@ -9,7 +9,7 @@ import 'package:web/web.dart' as web;
 const int _targetSampleRate = 16000;
 const int _maxPreRollSamples = 5760; // 360 ms at 16 kHz
 const int _minSpeechSamples = 5600; // 350 ms at 16 kHz
-const int _maxUtteranceSamples = _targetSampleRate * 28; // < 30s cloud STT REST limit
+const int _maxUtteranceSamples = _targetSampleRate * 24; // leave room below the 25s REST limit
 const double _targetSpeechRms = 0.08; // ~-22 dBFS comfortable STT level
 const double _peakCeiling = 0.946; // ±31000 in Int16 — zero clipping
 
@@ -213,6 +213,7 @@ Future<bool> startWebVoiceMic({
   required void Function() onSpeechStart,
   required void Function(Uint8List wavBytes) onUtterance,
   required void Function(String code) onError,
+  void Function(Uint8List pcm16Bytes)? onRawPcm,
 }) async {
   await stopWebVoiceMic();
   if (!isWebVoiceMicSupported()) return false;
@@ -342,6 +343,15 @@ Future<bool> startWebVoiceMic({
 
       final pcm16 = _downsampleTo16k(floatSamples, inputRate, frameGain);
       if (pcm16.isEmpty) return;
+      if (onRawPcm != null) {
+        final rawBytes = Uint8List(pcm16.length * 2);
+        final bd = ByteData.view(rawBytes.buffer);
+        for (var i = 0; i < pcm16.length; i++) {
+          bd.setInt16(i * 2, pcm16[i], Endian.little);
+        }
+        onRawPcm(rawBytes);
+        return;
+      }
 
       if (!_inSpeech) {
         if (!isVoice) {
@@ -375,9 +385,12 @@ Future<bool> startWebVoiceMic({
         }
         final requiredSilenceSamples =
             (_pauseMs * _targetSampleRate / 1000).round();
-        if (_silenceSamples >= requiredSilenceSamples ||
-            _utterance.length >= _maxUtteranceSamples) {
+        if (_silenceSamples >= requiredSilenceSamples) {
           _flushUtterance(onUtterance);
+        } else if (_utterance.length >= _maxUtteranceSamples) {
+          _utterance.clear();
+          _inSpeech = false;
+          onError('turn_too_long');
         }
       }
     }).toJS;

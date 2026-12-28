@@ -261,6 +261,15 @@ _MockApiClient _createConfiguredMockApi({
   bool loggedInInitially = false,
 }) {
   final mockApi = _MockApiClient();
+  when(() => mockApi.baseUrl).thenReturn('https://voice.test.invalid');
+  when(() => mockApi.get<dynamic>(
+    '/api/voice/capabilities',
+    options: any(named: 'options'),
+  )).thenAnswer((_) async => Response<dynamic>(
+    requestOptions: RequestOptions(path: '/api/voice/capabilities'),
+    statusCode: 200,
+    data: {'transport': 'utterance', 'server_stt_available': false},
+  ));
 
   var currentUser = _citizenUserJson();
   var activeDraft = _draftJson();

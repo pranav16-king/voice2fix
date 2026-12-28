@@ -10,8 +10,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, model_validator
-from app.core.mongo_orm import Session, func
+from pydantic import BaseModel, Field, StrictBool, model_validator
+from app.core.mongo_orm import DuplicateRecordError, Session, func
 
 from app.agents.intake import (
     cancel_draft,
@@ -27,6 +27,8 @@ from app.agents.intake import (
 )
 from app.agents.intake.agent import prepare_conversational_stream
 from app.core.streaming import SentenceChunker
+from app.voice.operations import OperationConflictError, mark_committed, mark_failed, reserve_operation
+from app.voice.turn.semantic_intent import classify_draft_turn
 from app.agents.rag import index_attachment
 from app.api.grievances import _serialize_ticket_for_caller
 from app.core.audit import log_ai_audit, log_human_audit
@@ -52,6 +54,20 @@ class ChatMessageRequest(BaseModel):
     intent: str | None = None
     intent_ms: int | None = None
     intent_reason: str | None = None
+    voice_session_id: str | None = Field(default=None, max_length=64)
+    utterance_id: str | None = Field(default=None, max_length=64)
+    generation_id: int | None = Field(default=None, ge=0)
+    operation_id: str | None = Field(default=None, max_length=128)
+    expected_version: int | None = Field(default=None, ge=1)
+    is_final: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def reject_partial_speech(self):
+        if self.source_mode.upper() == "VOICE":
+            self.source_mode = "VOICE"
+            if self.is_final is False:
+                raise ValueError("Only final speech can enter the intake pipeline.")
+        return self
 
 
 class PatchDraftRequest(BaseModel):
@@ -105,6 +121,8 @@ class PolishDraftRequest(BaseModel):
 
 
 class ConfirmDraftRequest(BaseModel):
+    operation_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
+    confirmed_by_citizen: StrictBool | None = None
     submit_anyway: bool = True
     expected_version: int | None = Field(default=None, ge=1)
 
@@ -120,7 +138,16 @@ def _ensure_chat_session(db: Session, user: User, requested_id: str | None) -> C
         return session
     session = ChatSession(session_id=session_id, user_id=user.user_id)
     db.add(session)
-    db.commit()
+    try:
+        db.commit()
+    except DuplicateRecordError:
+        db.rollback()
+        existing = db.get(ChatSession, session_id)
+        if existing is None:
+            raise
+        if existing.user_id != user.user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this chat.")
+        return existing
     return session
 
 
@@ -213,17 +240,36 @@ def chat_progress(
     return snapshot(user.user_id, progress_id)
 
 
-def _draft_action(db: Session, user: User, session: ChatSession, draft_id: str | None, text: str):
-    action = draft_command(text)
-    if not action:
-        return None
+def _draft_action(db: Session, user: User, session: ChatSession, body: ChatMessageRequest):
+    draft_id = body.draft_id
+    voice = body.source_mode == "VOICE"
+    action = None if voice else draft_command(body.text)
     if action == "new_grievance":
-        return {"intent": "draft_action", "draft_action": "new_grievance", "action_draft_id": None}
-    if not draft_id:
+        return {"intent": "draft_action", "draft_action": action, "action_draft_id": None}
+    if not draft_id or (not voice and not action):
         return None
     draft = _get_authorized_draft(db, draft_id, user)
     if draft.session_id != session.session_id or draft.status in {"CANCELLED", "SUBMITTED", "CONFIRMED"}:
         raise HTTPException(status_code=409, detail="Please select an open draft in this chat.")
+    if body.expected_version is not None and body.expected_version != draft.version:
+        raise HTTPException(status_code=409, detail="Please review the current draft version.")
+    if voice:
+        decision = classify_draft_turn(body.text, body.language)
+        if decision is None:
+            # A legacy command must never enter the edit path on provider failure.
+            if not draft_command(body.text):
+                return None
+        elif decision.action in {"none", "create_draft", "patch_draft"} and decision.intent in {"query", "grievance"}:
+            return None
+        # Without a verified echo-free playback route, even a confident model
+        # cannot authorize a mutation. Keep the existing citizen controls.
+        msg = "Please review the current draft and use its buttons to confirm any changes."
+        return {
+            "intent": "grievance", "is_grievance": True, "draft": serialize_draft(db, draft),
+            "bot_message": msg, "speak_text": msg, "requires_confirmation": True,
+            "analysis": {"intent": "grievance", "detected_language": draft.language},
+            "agent_steps": [], "agent_emotion": "neutral",
+        }
     if action == "polish":
         res = polish_text_for_draft(db, user=user, draft=draft, apply_to_draft=True)
         return {
@@ -252,7 +298,7 @@ def _draft_action(db: Session, user: User, session: ChatSession, draft_id: str |
             "agent_steps": [],
             "agent_emotion": "neutral",
         }
-    return {"intent": "draft_action", "draft_action": action, "action_draft_id": draft_id}
+    return {"intent": "draft_action", "draft_action": action, "action_draft_id": draft_id, "action_draft_version": draft.version}
 
 
 @router.post("/chat/message")
@@ -265,7 +311,7 @@ def chat_message(
     try:
         src_mode = body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT"
         session = _ensure_chat_session(db, user, body.session_id)
-        response = _draft_action(db, user, session, body.draft_id, body.text) or process_intake_message(
+        response = _draft_action(db, user, session, body) or process_intake_message(
             db,
             user=user,
             text=body.text,
@@ -313,7 +359,7 @@ def chat_stream(
     src_mode = body.source_mode if body.source_mode in {"TEXT", "VOICE"} else "TEXT"
 
     # Draft actions, open drafts, and explicit grievance turns stay strictly on the 6-agent path.
-    draft_action = _draft_action(db, user, session, body.draft_id, body.text)
+    draft_action = _draft_action(db, user, session, body)
     # Check BOTH explicit draft_id AND any open draft in this session so follow-up
     # voice details are NEVER misrouted to prose Q&A streaming.
     has_open_draft = False
@@ -405,27 +451,96 @@ def chat_stream(
             "detected_language": det_lang,
         })
         llm = get_llm_client("intake")
-        for delta, model_name in llm.stream_text(
-            ctx["system_prompt"],
-            ctx["cleaned_text"],
-            temperature=0.25,
-            max_tokens=320,
-            fallback_text_fn=ctx["fallback_text_fn"],
-        ):
-            if not delta:
-                continue
-            used_model = model_name
-            parts.append(delta)
+        stream_error: str | None = None
+        if hasattr(llm, "stream_text_events"):
+            event_iter = llm.stream_text_events(
+                ctx["system_prompt"],
+                ctx["cleaned_text"],
+                temperature=0.25,
+                max_tokens=320,
+                fallback_text_fn=ctx["fallback_text_fn"],
+            )
+            completed = False
+            try:
+                for kind, payload, model_name in event_iter:
+                    if kind == "delta":
+                        if not payload:
+                            continue
+                        used_model = model_name
+                        payload, sentences = chunker.push_visible(payload)
+                        if not payload:
+                            continue
+                        parts.append(payload)
+                        delta_seq += 1
+                        yield _ndjson({"type": "delta", "seq": delta_seq, "text": payload})
+                        for seg in sentences:
+                            sent_seq += 1
+                            yield _ndjson({
+                                "type": "sentence",
+                                "seq": sent_seq,
+                                "text": seg,
+                                "language": reply_lang,
+                            })
+                    elif kind == "error":
+                        used_model = model_name or used_model
+                        stream_error = "provider_stream_error"
+                        break
+                    elif kind == "done":
+                        completed = True
+                        break
+            except Exception:
+                stream_error = "provider_stream_error"
+            finally:
+                close = getattr(event_iter, "close", None)
+                if callable(close):
+                    close()
+            if not completed and stream_error is None:
+                stream_error = "incomplete_stream"
+        else:
+            for delta, model_name in llm.stream_text(
+                ctx["system_prompt"],
+                ctx["cleaned_text"],
+                temperature=0.25,
+                max_tokens=320,
+                fallback_text_fn=ctx["fallback_text_fn"],
+            ):
+                if not delta:
+                    continue
+                used_model = model_name
+                delta, sentences = chunker.push_visible(delta)
+                if not delta:
+                    continue
+                parts.append(delta)
+                delta_seq += 1
+                yield _ndjson({"type": "delta", "seq": delta_seq, "text": delta})
+                for seg in sentences:
+                    sent_seq += 1
+                    yield _ndjson({
+                        "type": "sentence",
+                        "seq": sent_seq,
+                        "text": seg,
+                        "language": reply_lang,
+                    })
+
+        if stream_error is not None:
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            yield _ndjson({
+                "type": "error",
+                "session_id": sess_id,
+                "error": stream_error,
+                "partial": bool(parts),
+                "incomplete": True,
+                "sentence_count": sent_seq,
+                "elapsed_ms": elapsed_ms,
+                "model": used_model,
+            })
+            return
+
+        trailing = chunker.finish_visible()
+        if trailing:
+            parts.append(trailing)
             delta_seq += 1
-            yield _ndjson({"type": "delta", "seq": delta_seq, "text": delta})
-            for seg in chunker.push(delta):
-                sent_seq += 1
-                yield _ndjson({
-                    "type": "sentence",
-                    "seq": sent_seq,
-                    "text": seg,
-                    "language": reply_lang,
-                })
+            yield _ndjson({"type": "delta", "seq": delta_seq, "text": trailing})
         for tail in chunker.flush():
             sent_seq += 1
             yield _ndjson({
@@ -451,6 +566,7 @@ def chat_stream(
             "speak_text": full_text,
             "agent_emotion": "happy" if ctx["ticket_count"] else "neutral",
             "streamed": True,
+            "incomplete": False,
             "sentence_count": sent_seq,
             "elapsed_ms": elapsed_ms,
             "model": used_model,
@@ -724,6 +840,30 @@ def confirm_draft_endpoint(
     """Citizen Confirm Gate: converts DRF-... into GRV-... and executes all 6 cooperative agents."""
     draft = _get_authorized_draft(db, draft_id, user)
     req = body or ConfirmDraftRequest()
+    oid = req.operation_id
+    if req.confirmed_by_citizen is False or (oid and (not req.confirmed_by_citizen or not req.expected_version)):
+        raise HTTPException(422, "Confirm the reviewed draft version before submitting.")
+    if oid:
+        try:
+            reservation = reserve_operation(
+                user.user_id, oid, operation_type="confirm_draft", draft_version=req.expected_version,
+                payload={"draft_id": draft_id, "submit_anyway": req.submit_anyway},
+            )
+        except OperationConflictError as exc:
+            raise HTTPException(409, "This confirmation belongs to another draft or version.") from exc
+        except RuntimeError as exc:
+            raise HTTPException(503, "Confirmation storage unavailable.") from exc
+        if reservation["is_duplicate"]:
+            # Reconcile a lost response even if the worker stopped after the ticket commit.
+            ticket = db.query(Ticket).filter(Ticket.draft_id == draft_id, Ticket.user_id == user.user_id).first()
+            if ticket is None:
+                raise HTTPException(409, "Confirmation pending or failed. Refresh the draft before retrying.")
+            mark_committed(user.user_id, oid, result={"ticket_id": ticket.ticket_id})
+            return {
+                "already_submitted": True, "ticket_id": ticket.ticket_id, "department": ticket.department,
+                "status": ticket.status, "trace_id": ticket.trace_id,
+                "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id, db=db),
+            }
     try:
         response = confirm_draft_and_run_pipeline(
             db,
@@ -735,6 +875,8 @@ def confirm_draft_endpoint(
         session_id = draft.session_id
         session = _ensure_chat_session(db, user, session_id)
         ticket_id = str(response.get("ticket_id") or "").strip()
+        if oid and ticket_id:
+            mark_committed(user.user_id, oid, result={"ticket_id": ticket_id})
         existing_ticket_msg = (
             db.query(ChatSessionMessage)
             .filter(
@@ -758,8 +900,12 @@ def confirm_draft_endpoint(
             db.commit()
         return response
     except PermissionError as exc:
+        if oid:
+            mark_failed(user.user_id, oid, error_code="confirmation_rejected")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
+        if oid:
+            mark_failed(user.user_id, oid, error_code="confirmation_rejected")
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 

@@ -20,6 +20,7 @@ from PIL import Image, ImageStat
 
 from app.core.config import Settings, get_settings
 from app.core.redact import redact_text
+from app.core.redis_cache import is_key_in_cooldown, mark_key_cooldown
 from app.core.tracing import get_langfuse_client, observe_agent
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,10 @@ class LLMClient:
                 seen_keys.add(val)
         with _pool_lock:
             disabled = set(_disabled_keys)
-        return [(slot, key) for slot, key in chain if key not in disabled]
+        active = [(slot, key) for slot, key in chain if key not in disabled]
+        healthy = [(slot, key) for slot, key in active if not is_key_in_cooldown("groq", key)]
+        cooled = [(slot, key) for slot, key in active if is_key_in_cooldown("groq", key)]
+        return healthy + cooled
 
     def openrouter_key_chain(self) -> list[tuple[str, str]]:
         """Ordered deduplicated [(env_slot_name, api_key)] for OpenRouter backups."""
@@ -197,7 +201,10 @@ class LLMClient:
                 seen.add(val)
         with _pool_lock:
             disabled = set(_disabled_keys)
-        return [(slot, key) for slot, key in chain if key not in disabled]
+        active = [(slot, key) for slot, key in chain if key not in disabled]
+        healthy = [(slot, key) for slot, key in active if not is_key_in_cooldown("openrouter", key)]
+        cooled = [(slot, key) for slot, key in active if is_key_in_cooldown("openrouter", key)]
+        return healthy + cooled
 
     def _get_gemini(self) -> Any | None:
         global _gemini_client
@@ -399,8 +406,10 @@ class LLMClient:
                             ):
                                 with _pool_lock:
                                     _disabled_keys.add(api_key)
+                                mark_key_cooldown("groq", api_key, ttl_s=300)
                                 break
                             if "429" in err_l or "rate" in err_l or "timeout" in err_l or "timed out" in err_l or "connect" in err_l:
+                                mark_key_cooldown("groq", api_key, ttl_s=30)
                                 break
 
             elif provider == "openrouter":
@@ -433,6 +442,9 @@ class LLMClient:
                         if "401" in err_l or "403" in err_l or "invalid" in err_l or "access denied" in err_l:
                             with _pool_lock:
                                 _disabled_keys.add(api_key)
+                            mark_key_cooldown("openrouter", api_key, ttl_s=300)
+                        elif "429" in err_l or "rate" in err_l or "timeout" in err_l:
+                            mark_key_cooldown("openrouter", api_key, ttl_s=30)
                         logger.warning(
                             "OpenRouter backup %s failed for agent=%s (%s); continuing.",
                             slot_name,
@@ -479,7 +491,7 @@ class LLMClient:
             return fallback_fn(), fallback_model_name
         return {}, fallback_model_name
 
-    def stream_text(
+    def stream_text_events(
         self,
         system_prompt: str,
         user_prompt: str,
@@ -489,10 +501,10 @@ class LLMClient:
         max_tokens: int = 320,
         fallback_text_fn: Callable[[], str] | None = None,
     ):
-        """Yield plain-text conversational deltas from Groq/OpenRouter (stream=True).
+        """Yield structured stream events: ('delta', text, model), ('error', err_type, model), or ('done', '', model).
 
-        Never retries after the first visible token has been yielded so clients never
-        receive duplicated words.
+        Always closes provider stream objects in a finally block and never retries after the first
+        visible token has been emitted (preventing duplicate text).
         """
         eff_agent = (agent or self.agent_name or "default").strip().lower()
         safe_user, _ = redact_text(user_prompt)
@@ -500,6 +512,7 @@ class LLMClient:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": safe_user},
         ]
+        last_err_type: str | None = None
 
         for provider in self.provider_order():
             if provider == "groq":
@@ -518,6 +531,7 @@ class LLMClient:
                 for key_idx, (slot_name, api_key) in enumerate(key_chain):
                     for model_idx, model_name in enumerate(models):
                         emitted = False
+                        stream: Any = None
                         try:
                             client = _get_groq_sdk(api_key)
                             kwargs: dict[str, Any] = {
@@ -538,7 +552,7 @@ class LLMClient:
                                 text = getattr(delta, "content", None) if delta is not None else None
                                 if text:
                                     emitted = True
-                                    yield str(text), model_name
+                                    yield "delta", str(text), model_name
                             if emitted:
                                 _record_usage(
                                     eff_agent,
@@ -547,32 +561,47 @@ class LLMClient:
                                     model=model_name,
                                     backup_used=(key_idx > 0 or model_idx > 0),
                                 )
+                                yield "done", "", model_name
                                 return
                         except Exception as exc:
+                            err_type = type(exc).__name__
+                            last_err_type = err_type
                             err_l = str(exc).lower()
                             logger.warning(
-                                "Groq stream failed for agent=%s slot=%s model=%s emitted=%s (%s)",
+                                "Groq stream failed for agent=%s slot=%s model=%s emitted=%s err_type=%s",
                                 eff_agent,
                                 slot_name,
                                 model_name,
                                 emitted,
-                                exc,
+                                err_type,
                             )
                             if "model_not_found" in err_l or "does not exist" in err_l:
                                 with _pool_lock:
                                     _unavailable_models.add(f"groq:{model_name}")
                             if emitted:
+                                yield "error", err_type, model_name
                                 return
                             if any(tok in err_l for tok in ("401", "403", "invalid_api_key", "expired")):
                                 with _pool_lock:
                                     _disabled_keys.add(api_key)
+                                mark_key_cooldown("groq", api_key, ttl_s=300)
                                 break
                             if any(tok in err_l for tok in ("429", "rate", "timeout", "timed out", "connect")):
+                                mark_key_cooldown("groq", api_key, ttl_s=30)
                                 break
+                        finally:
+                            close_fn = getattr(stream, "close", None)
+                            if callable(close_fn):
+                                try:
+                                    close_fn()
+                                except Exception:
+                                    pass
 
             elif provider == "openrouter":
                 for slot_name, api_key in self.openrouter_key_chain():
                     emitted = False
+                    stream = None
+                    used_model = self.settings.openrouter_model
                     try:
                         client = _get_openrouter_sdk(api_key)
                         stream = client.chat.completions.create(
@@ -582,7 +611,6 @@ class LLMClient:
                             messages=messages,
                             stream=True,
                         )
-                        used_model = self.settings.openrouter_model
                         for chunk in stream:
                             used_model = getattr(chunk, "model", None) or used_model
                             choices = getattr(chunk, "choices", None) or []
@@ -592,7 +620,7 @@ class LLMClient:
                             text = getattr(delta, "content", None) if delta is not None else None
                             if text:
                                 emitted = True
-                                yield str(text), used_model
+                                yield "delta", str(text), used_model
                         if emitted:
                             _record_usage(
                                 eff_agent,
@@ -601,11 +629,27 @@ class LLMClient:
                                 model=used_model,
                                 backup_used=True,
                             )
+                            yield "done", "", used_model
                             return
                     except Exception as exc:
-                        logger.warning("OpenRouter stream %s failed (%s)", slot_name, exc)
+                        err_type = type(exc).__name__
+                        last_err_type = err_type
+                        logger.warning(
+                            "OpenRouter stream %s failed (emitted=%s err_type=%s)",
+                            slot_name,
+                            emitted,
+                            err_type,
+                        )
                         if emitted:
+                            yield "error", err_type, used_model
                             return
+                    finally:
+                        close_fn = getattr(stream, "close", None)
+                        if callable(close_fn):
+                            try:
+                                close_fn()
+                            except Exception:
+                                pass
 
         if fallback_text_fn is not None:
             fb_text = (fallback_text_fn() or "").strip()
@@ -617,7 +661,34 @@ class LLMClient:
                     model="streaming-offline-fallback",
                     backup_used=True,
                 )
-                yield fb_text, "streaming-offline-fallback"
+                yield "delta", fb_text, "streaming-offline-fallback"
+                yield "done", "", "streaming-offline-fallback"
+                return
+
+        if last_err_type:
+            yield "error", last_err_type, "none"
+
+    def stream_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        agent: str | None = None,
+        temperature: float = 0.25,
+        max_tokens: int = 320,
+        fallback_text_fn: Callable[[], str] | None = None,
+    ):
+        """Yield plain-text conversational deltas from Groq/OpenRouter (backward compatible)."""
+        for kind, payload, model_name in self.stream_text_events(
+            system_prompt,
+            user_prompt,
+            agent=agent,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            fallback_text_fn=fallback_text_fn,
+        ):
+            if kind == "delta":
+                yield payload, model_name
 
     @observe_agent(name="llm_analyze_image", as_type="generation")
     def analyze_image(

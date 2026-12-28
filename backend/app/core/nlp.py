@@ -1307,7 +1307,7 @@ _CRITICAL_URGENCY_RE = re.compile(
     r"assault|harassment|threat(?:en(?:ed|ing)?)?|child\s+(?:abuse|safety|harassment|exploitation|labour|labor)|"
     r"minor\s+(?:abuse|harassment|safety|exploitation))\b"
     r"|\bwire\b.{0,24}\b(?:fallen|broken|down|hanging)\b"
-    r"|तार\s*तुटून|उघडी\s*तार|वीज\s*धोका|शॉर्ट\s*सर्किट|करंट|अत्यंत\s*गंभीर|धोका|आग)",
+    r"|(?:तार|\bwire\b)\s*तुटून|उघडी\s*तार|वीज\s*धोका|शॉर्ट\s*सर्किट|करंट|अत्यंत\s*गंभीर|धोका|आग)",
     re.IGNORECASE,
 )
 _HIGH_URGENCY_RE = re.compile(

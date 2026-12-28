@@ -2,12 +2,12 @@ import axios, { AxiosError } from 'axios';
 
 const RAW_BASE = import.meta.env.VITE_API_BASE_URL;
 
-// Default to same-origin '/api' in both dev (Vite proxy) and production so builds
-// never embed localhost URLs or trigger mixed-content errors on remote hosts.
+export const BACKEND_ORIGIN = 'https://voice2fix-backend-production-f6647ba9.up.railway.app';
+
 export const API_BASE_URL: string =
   typeof RAW_BASE === 'string' && RAW_BASE.trim().length > 0
     ? RAW_BASE.replace(/\/+$/, '')
-    : '/api';
+    : `${BACKEND_ORIGIN}/api`;
 
 const TOKEN_KEY = 'v2f_token';
 

@@ -213,6 +213,14 @@ def get_master_categories(
     db: Session = Depends(get_db),
 ) -> Any:
     """Return Category Master rows (source of truth) as JSON or CSV."""
+    from app.core.redis_cache import cache_get_json, cache_set_json
+
+    cat_cache_key = f"{department_id or 'all'}:{sensitive if sensitive is not None else 'all'}"
+    if format.lower() != "csv":
+        cached_cats = cache_get_json("master_categories", cat_cache_key)
+        if isinstance(cached_cats, dict) and "categories" in cached_cats:
+            return cached_cats
+
     query = db.query(CategoryMaster)
     if department_id:
         query = query.filter(CategoryMaster.responsible_department_id == department_id)
@@ -258,7 +266,9 @@ def get_master_categories(
             )
         return Response(content=buf.getvalue(), media_type="text/csv")
 
-    return {"categories": [_serialize_category(r) for r in rows], "total": len(rows)}
+    payload = {"categories": [_serialize_category(r) for r in rows], "total": len(rows)}
+    cache_set_json("master_categories", cat_cache_key, payload, ttl_s=600)
+    return payload
 
 
 @router.get("/directory/departments")

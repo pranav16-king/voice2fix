@@ -82,13 +82,13 @@ describe('Workstream 5 — Portal upgrades', () => {
     vi.restoreAllMocks();
   });
 
-  it('getApiErrorMessage omits hardcoded 127.0.0.1:8000 and defaults API_BASE_URL to /api', () => {
+  it('getApiErrorMessage omits hardcoded 127.0.0.1:8000 and defaults API_BASE_URL to Railway /api', () => {
     const netErr = new AxiosError('Network Error', 'ERR_NETWORK');
     const msg = getApiErrorMessage(netErr);
     expect(msg).not.toContain('127.0.0.1');
     expect(msg).not.toContain('8000');
     expect(msg.toLowerCase()).toContain('unreachable');
-    expect(API_BASE_URL).toBe('/api');
+    expect(API_BASE_URL).toBe('https://voice2fix-backend-production-f6647ba9.up.railway.app/api');
   });
 
   it('normReviewItem preserves missing confidence as null and maps additive provenance/geo fields', () => {

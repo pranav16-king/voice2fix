@@ -73,11 +73,12 @@ def test_health_and_voice_status_report_local_female_tts_and_no_sarvam(fresh_env
     assert health.status_code == 200
     hbody = health.json()
     assert "sarvam" not in str(hbody).lower()
-    assert hbody["tts"]["provider"] == "local_female_tts"
-    assert set(hbody["tts"]["voices"].keys()) == {"mr-IN", "hi-IN", "en-IN"}
-    assert all(v == "female_local" for v in hbody["tts"]["voices"].values())
+    assert hbody["tts"]["provider"] == "local_device"
+    assert hbody["tts"]["server_tts_ready"] is False
+    assert hbody["tts"]["realtime_duplex_ready"] is False
+    assert hbody["tts"]["note"] == "device_tts_readiness_is_client_reported"
 
-    # Backend voice/Sarvam folder is completely removed.
+    # Legacy Sarvam /api/voice/status endpoint remains removed.
     status = fresh_env.get("/api/voice/status")
     assert status.status_code == 404
 

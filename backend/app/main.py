@@ -33,7 +33,10 @@ from app.api import (
     intelligence,
     media,
     operations,
+    stt,
     translate,
+    voice,
+    voice_ws,
 )
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, mongo_status, session_scope
@@ -207,9 +210,27 @@ async def lifespan(_app: FastAPI):
 
     def _warm_telemetry() -> None:
         try:
+            from app.core import redis_cache
             from app.core.llm import _ensure_openinference
             from app.core.tracing import get_langfuse_client
 
+            r_stat = redis_cache.health(ping=True)
+            if r_stat.get("reachable"):
+                logger.info("Redis Cloud connected (ping_ms=%s, mode=%s).", r_stat.get("ping_ms"), r_stat.get("mode"))
+                # Pre-warm Category Master into L1+L2 Redis so the first voice/chat turn is instant.
+                try:
+                    with session_scope() as warm_db:
+                        from app.api.assets import _serialize_category
+                        rows = warm_db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
+                        redis_cache.cache_set_json(
+                            "master_categories",
+                            "all:all",
+                            {"categories": [_serialize_category(r) for r in rows], "total": len(rows)},
+                            ttl_s=600,
+                            async_l2=False,
+                        )
+                except Exception:
+                    pass
             get_langfuse_client()
             _ensure_openinference()
         except Exception:
@@ -262,6 +283,9 @@ def create_app() -> FastAPI:
         translate.public_router,
         translate.router,
         media.router,
+        stt.router,
+        voice.router,
+        voice_ws.router,
         chat.router,
         classification.router,
         grievances.router,
@@ -333,16 +357,13 @@ def create_app() -> FastAPI:
                     "collections": _vector_collection_counts(),
                 },
                 "langfuse": langfuse_health(verify_live=False),
+                "redis": __import__("app.core.redis_cache", fromlist=["health"]).health(ping=False),
                 "llm": get_llm_client().health(),
                 "tts": {
-                    "provider": "local_female_tts",
-                    "mode": "on_device_female",
-                    "voices": {
-                        "mr-IN": "female_local",
-                        "hi-IN": "female_local",
-                        "en-IN": "female_local",
-                    },
-                    "ready": True,
+                    "provider": settings.voice_tts_engine,
+                    "server_tts_ready": False,
+                    "note": "device_tts_readiness_is_client_reported",
+                    "realtime_duplex_ready": voice._livekit_status()["ready"],
                 },
                 "counts": counts,
                 "data_provenance": {

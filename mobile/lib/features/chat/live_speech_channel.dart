@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'voice/audio/utterance_capture.dart';
 import 'web_speech_helper.dart';
 
 /// Live speech recognition event streamed from Android SpeechRecognizer.
@@ -65,11 +66,98 @@ class LiveSpeechChannel {
   bool _duplexHandlerAttached = false;
   bool _bargeInActive = false;
 
+  UtteranceCapture? _capture;
+  void Function(Uint8List pcm)? _rawPcmSink;
+  bool _captureSuppressed = false;
+  Future<void>? _releasing;
+
+  Future<bool> startUtteranceCapture({
+    required int pauseMs,
+    required void Function(double) onLevel,
+    required void Function() onSpeechStart,
+    required void Function(Uint8List) onUtterance,
+    required void Function(String) onError,
+    void Function(Uint8List pcm16Bytes)? onRawPcm,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    await _releasing;
+    if (_capture != null || _rawPcmSink != null || _bargeInActive) return false;
+    _captureSuppressed = false;
+    if (onRawPcm != null) {
+      _rawPcmSink = onRawPcm;
+      _capture = UtteranceCapture(
+        pauseMs: pauseMs,
+        onLevel: onLevel,
+        onSpeechStart: () {},
+        onUtterance: (_) {},
+        onError: onError,
+      );
+    } else {
+      _capture = UtteranceCapture(
+        pauseMs: pauseMs, onLevel: onLevel, onSpeechStart: onSpeechStart,
+        onUtterance: onUtterance, onError: onError,
+      );
+    }
+    final activeCapture = _capture;
+    _ensureDuplexHandler();
+    try {
+      await _duplexChannel.invokeMethod<void>('start', {
+        'bargeIn': false, 'outputRate': 24000,
+      });
+      return identical(_capture, activeCapture);
+    } on Exception {
+      await stopUtteranceCapture();
+      return false;
+    }
+  }
+
+  Future<void> stopUtteranceCapture() async {
+    if (_capture == null && _rawPcmSink == null) {
+      await _releasing;
+      return;
+    }
+    _capture?.reset();
+    _capture = null;
+    _rawPcmSink = null;
+    _captureSuppressed = false;
+    final release = _duplexChannel.invokeMethod<void>('stop').catchError((_) {});
+    _releasing = release;
+    await release;
+    if (identical(_releasing, release)) _releasing = null;
+  }
+
+  void suppressCapture(bool value) {
+    _captureSuppressed = value;
+    _capture?.suppressed = value;
+  }
+  void setCapturePause(int pauseMs) => _capture?.pauseMs = pauseMs;
+
   void _ensureDuplexHandler() {
     if (_duplexHandlerAttached || kIsWeb) return;
     _duplexHandlerAttached = true;
     _duplexChannel.setMethodCallHandler((call) async {
       switch (call.method) {
+        case 'frame':
+          final sink = _rawPcmSink;
+          if (sink != null) {
+            if (_captureSuppressed) break;
+            final frame = call.arguments;
+            final pcm = frame is Map ? frame['pcm'] : null;
+            final rms = frame is Map ? frame['rms'] : null;
+            if (pcm is Uint8List && pcm.length == 640) {
+              if (rms is num && rms.isFinite && rms >= 0) {
+                _capture?.onLevel((rms.toDouble() / 4000).clamp(.05, 1.0));
+              }
+              sink(pcm);
+            }
+          } else {
+            _capture?.accept(call.arguments);
+          }
+          break;
+        case 'route':
+        case 'lost':
+          _capture?.onError(call.method);
+          break;
         case 'barge_in':
           _bargeInActive = false;
           _onBargeIn?.call();
@@ -92,7 +180,7 @@ class LiveSpeechChannel {
     required void Function() onBargeIn,
     void Function(double level)? onLevel,
   }) async {
-    if (kIsWeb) return false;
+    if (kIsWeb || _capture != null || _releasing != null) return false;
     _onBargeIn = onBargeIn;
     _onBargeInLevel = onLevel;
     _ensureDuplexHandler();

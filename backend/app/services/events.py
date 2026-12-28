@@ -96,6 +96,12 @@ def publish_event(
         }
     )
     _recent_events.append(event)
+    try:
+        from app.core.redis_cache import publish_json
+
+        publish_json("events", event)
+    except Exception:
+        pass
     restricted_copy = _make_restricted_copy(event) if restricted else None
 
     with _sub_lock:

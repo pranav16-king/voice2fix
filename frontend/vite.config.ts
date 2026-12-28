@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
-  const proxyTarget = env.VITE_PROXY_TARGET || 'http://127.0.0.1:8000';
+  const proxyTarget = env.VITE_PROXY_TARGET || 'https://voice2fix-backend-production-f6647ba9.up.railway.app';
   const devHost = env.VITE_DEV_HOST || '127.0.0.1';
   const devPort = Number(env.VITE_DEV_PORT) || 5173;
 

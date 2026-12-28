@@ -20,7 +20,7 @@ class ApiConfig {
   /// - Android emulator: http://10.0.2.2:8000
   static String defaultBaseUrl() {
     if (!kDebugMode && !kIsWeb) {
-      const hosted = 'https://voice2fix-backend-production.up.railway.app';
+      const hosted = 'https://voice2fix-backend-production-f6647ba9.up.railway.app';
       final url = Uri.tryParse(envBaseUrl.trim());
       if (url != null && url.scheme == 'https' && url.host.isNotEmpty &&
           url.userInfo.isEmpty && !url.hasQuery && !url.hasFragment) {

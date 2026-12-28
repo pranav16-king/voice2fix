@@ -169,12 +169,13 @@ def test_multiturn_water_pipeline_memory_and_mandatory_location_gate(officer_env
     r4 = officer_env.post(
         "/api/chat/message",
         headers=hdrs,
-        json={"session_id": sess, "draft_id": draft_id, "text": "Three days. A lot of water is being wasted.", "source_mode": "TEXT", "intent": "grievance"},
+        json={"session_id": sess, "draft_id": draft_id, "text": "Three days. A lot of water is being wasted. 18 people are affected.", "source_mode": "TEXT", "intent": "grievance"},
     )
     d4 = r4.json()["draft"]
     assert d4["draft_id"] == draft_id
     assert d4["category_id"] == "C003"
     assert d4["duration_text"] == "3 days"
+    assert d4["affected_people"]["count"] == 18
     assert d4["ready_for_review"] is True
     assert d4["conversation_state"] == "AWAITING_CITIZEN_CONFIRMATION"
     assert d4["presented_for_review_version"] == d4["version"]

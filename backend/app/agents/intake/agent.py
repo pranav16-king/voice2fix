@@ -494,6 +494,22 @@ def classify_intent_via_ai(
     cat_summary = list(dict.fromkeys(c.category for c in categories))[:25]
     recent_turns = _recent_session_context(db, user=user, session_id=session_id, limit=4)
 
+    # L1+L2 Redis cache for repeated/common conversational queries (zero cross-user/draft bleed).
+    from app.core.redis_cache import cache_get_json, cache_set_json, hash_value
+
+    intent_cache_key: str | None = None
+    if existing_draft is None and len(cleaned_text) <= 220:
+        norm_q = " ".join(cleaned_text.lower().split())
+        last_turn_sig = recent_turns[-1][:64] if recent_turns else ""
+        intent_cache_key = hash_value(f"{lang}|{norm_q}|{last_turn_sig}")[:32]
+        cached_intent = cache_get_json("intent", intent_cache_key)
+        if isinstance(cached_intent, dict) and cached_intent.get("intent") in {"query", "grievance"}:
+            return {
+                **cached_intent,
+                "cache_hit": True,
+                "elapsed_ms": max(1, int((time.perf_counter() - t0) * 1000)),
+            }
+
     def _offline_intent_fallback() -> dict[str, Any]:
         low = cleaned_text.lower().strip()
         is_status_or_help_q = bool(
@@ -564,7 +580,7 @@ def classify_intent_via_ai(
 
     elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
 
-    return {
+    result_payload = {
         "intent": intent_val,
         "is_grievance": intent_val == "grievance",
         "language": lang,
@@ -573,6 +589,14 @@ def classify_intent_via_ai(
         "model": model_used,
         "elapsed_ms": elapsed_ms,
     }
+    if intent_cache_key is not None and conf_val >= 0.75:
+        cache_set_json(
+            "intent",
+            intent_cache_key,
+            {k: v for k, v in result_payload.items() if k != "elapsed_ms"},
+            ttl_s=300,
+        )
+    return result_payload
 
 
 def _classify_and_maybe_answer_via_ai(

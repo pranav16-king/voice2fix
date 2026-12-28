@@ -23,6 +23,8 @@ import 'live_duplex.dart';
 import 'voice_hardware_service.dart';
 import 'voice_guidance.dart';
 import '../../core/voice_metrics.dart';
+import 'voice/core/voice_capabilities.dart';
+import 'voice/stt/ws_stt_client.dart';
 import 'web_voice_audio.dart';
 
 /// Adaptive silence window sensitivity for aggregating multi-segment voice turns.
@@ -348,6 +350,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
 
   LiveDuplex? _duplex;
   LiveDuplex? _reader;
+  WsSttClient? _wsStt;
   final WebVoiceAudio _webVoice = WebVoiceAudio();
   static const Set<String> _hardCloudVoiceFailureCodes = <String>{
     'provider_rejected',
@@ -362,14 +365,96 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     'protocol',
     'expired',
   };
-  bool _webMicActive = false;
+  bool _utteranceMicActive = false;
+
+  // Canary only. Keep OS recognition on existing builds until phone testing
+  // unless server explicitly advertises ws_stt_available.
+  static const _androidUpload = bool.fromEnvironment('VOICE_ANDROID_UTTERANCE');
+
+  bool get _canCaptureUtterance {
+    if (!kIsWeb && (!_androidUpload || defaultTargetPlatform != TargetPlatform.android)) {
+      return false;
+    }
+    return isTrustedVoiceOrigin(_api.baseUrl) && (!kIsWeb || _webVoice.isMicSupported);
+  }
+
+  bool get _canUseWsStt {
+    if (_serverVoiceCaps?.wsSttAvailable != true) return false;
+    if (!kIsWeb && defaultTargetPlatform != TargetPlatform.android) return false;
+    return isTrustedVoiceOrigin(_api.baseUrl) && (!kIsWeb || _webVoice.isMicSupported);
+  }
+
+  Future<void> _stopUtteranceMic() async {
+    final ws = _wsStt;
+    _wsStt = null;
+    if (ws != null) {
+      unawaited(ws.close());
+    }
+    await (kIsWeb ? _webVoice.stopMic() : _liveSpeech.stopUtteranceCapture());
+  }
+
+  void _suppressUtteranceMic(bool suppressed) {
+    if (kIsWeb) {
+      _webVoice.setSuppressed(suppressed);
+    } else {
+      _liveSpeech.suppressCapture(suppressed);
+    }
+  }
+
   Stopwatch? _replyTimer;
   int _webTranscribeSeq = 0;
+  CancelToken? _transcription;
+  String? _capabilitiesHost;
+  DateTime? _retryCloudAfter;
+
+  void _cancelTranscription() {
+    _webTranscribeSeq++;
+    _transcription?.cancel('superseded');
+    _transcription = null;
+  }
+
+  Future<void> _refreshVoiceCapabilities(int epoch) async {
+    final now = DateTime.now();
+    if ((_retryCloudAfter?.isAfter(now) ?? false) ||
+        (ref.read(sessionStorageProvider).cachedToken ?? '').isEmpty) {
+      return;
+    }
+    final api = _api;
+    final fetched = _serverVoiceCaps?.fetchedAt;
+    if (_capabilitiesHost == api.baseUrl && fetched != null &&
+        now.difference(fetched) < const Duration(minutes: 1)) {
+      return;
+    }
+    try {
+      final response = await api.get<dynamic>('/api/voice/capabilities',
+        options: Options(receiveTimeout: const Duration(seconds: 2)),
+      ).timeout(const Duration(seconds: 2));
+      if (!ref.mounted || epoch != _listenEpoch || api.baseUrl != _api.baseUrl) return;
+      final json = response.data;
+      if (json is! Map<String, dynamic>) throw const FormatException();
+      _capabilitiesHost = api.baseUrl;
+      applyVoiceCapabilities(VoiceCapabilities.fromJson(json, fetchedAt: now));
+    } catch (_) {
+      if (!ref.mounted || epoch != _listenEpoch) return;
+      _serverVoiceCaps = null;
+      _retryCloudAfter = now.add(const Duration(minutes: 1));
+    }
+  }
+
   CancelToken? _activeTurnCancel;
 
-  bool get _isCloudVoiceSttAvailable => false;
+  VoiceCapabilities? _serverVoiceCaps;
+
+  bool get _isCloudVoiceSttAvailable =>
+      _serverVoiceCaps?.serverSttAvailable == true &&
+      !(_retryCloudAfter?.isAfter(DateTime.now()) ?? false);
+
+  void applyVoiceCapabilities(VoiceCapabilities? capabilities) {
+    _serverVoiceCaps = capabilities;
+  }
 
   void _markCloudVoiceSttFailed(String code) {
+    _retryCloudAfter = DateTime.now().add(const Duration(minutes: 1));
     VoiceMetrics.record('recognition_failure', failure: code);
   }
 
@@ -876,6 +961,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   Future<({bool started, bool denied})> _startDuplex(int epoch) async {
     if (kIsWeb ||
         defaultTargetPlatform != TargetPlatform.android ||
+        !_canTryHttpsDuplex() ||
         !_isCloudVoiceSttAvailable ||
         !state.is3dAgentVisible ||
         !state.liveTalkEnabled) {
@@ -1239,11 +1325,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     ref.onDispose(() {
       WidgetsBinding.instance.removeObserver(this);
       _listenEpoch++;
+      _cancelTranscription();
       _activeTurnCancel?.cancel('disposed');
       _clearUtteranceBuffer();
       unawaited(_duplex?.close());
       unawaited(_reader?.close());
-      unawaited(_webVoice.stopMic());
+      unawaited(_stopUtteranceMic());
       unawaited(_webVoice.stopWav());
       _speakRequestToken++;
       _completePendingSpeech();
@@ -1382,7 +1469,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     state = state.copyWith(speechLangCode: code);
     _persistPref((prefs) => prefs.setString(speechLangPrefKey, code));
     if (!changed) return;
-    if (_duplex?.active == true) {
+    if (_wsStt?.isConnected == true) {
+      _wsStt!.updateConfig(language: code);
+    } else if (_duplex?.active == true) {
       // Preserve 'auto' for cloud voice WS duplex; never substitute UI language.
       _duplex!.setLanguage(code);
       // Reconnect duplex cleanly when the user switches explicit STT locale so
@@ -1397,7 +1486,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           }
         }));
       }
-    } else if (state.isListening && !_webMicActive) {
+    } else if (state.isListening && !_utteranceMicActive) {
       // Restart non-duplex SpeechRecognizer immediately so the new language
       // applies on the very next spoken phrase instead of staying on old locale.
       unawaited(cancelListening(preserveUserIntent: true).then((_) {
@@ -1435,8 +1524,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     state = state.copyWith(allowInterruptions: next);
     _persistPref((prefs) => prefs.setBool(allowInterruptionsPrefKey, next));
     _duplex?.updateSettings(allowInterruptions: next);
-    if (_webMicActive) {
-      _webVoice.setSuppressed(state.isSpeaking && !next);
+    if (_utteranceMicActive) {
+      _suppressUtteranceMic(state.isSpeaking && (!kIsWeb || !next));
     }
     if (!next) {
       _bargeInTimer?.cancel();
@@ -1451,6 +1540,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _persistPref(
         (prefs) => prefs.setString(pauseSensitivityPrefKey, value.prefValue));
     _webVoice.setPauseMs(value.silenceMs);
+    _liveSpeech.setCapturePause(value.serverSilenceMs);
+    _wsStt?.updateConfig(pauseMs: value.serverSilenceMs);
     _duplex?.updateSettings(pauseMs: value.serverSilenceMs);
   }
 
@@ -1465,7 +1556,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   Future<void> stopSpeaking({bool interrupted = false}) async {
     final hardware = ref.mounted ? _hardware : null;
     if (interrupted) {
-      _responseGenId++;
+      _cancelInFlightVoiceTurn('interrupted', false);
     }
     if (_activeSpokenReply.isNotEmpty) {
       _lastSpokenReply = _activeSpokenReply;
@@ -1480,8 +1571,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     await _liveSpeech.stopBargeInMonitor();
     await _stopReader();
     await _webVoice.stopWav();
-    if (_webMicActive) {
-      _webVoice.setSuppressed(false);
+    if (_utteranceMicActive) {
+      _suppressUtteranceMic(false);
     }
     _completePendingSpeech();
     if (hardware != null) {
@@ -1523,7 +1614,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _silentRetryCount = 0;
     final keepOpen =
         _userWantsListening && state.is3dAgentVisible && !_permissionDenied;
-    if (state.isListening || _duplex != null || _listenStartInFlight) {
+    if (state.isListening || _utteranceMicActive || _duplex != null || _listenStartInFlight) {
       unawaited(cancelListening(preserveUserIntent: keepOpen));
     }
     unawaited(stopSpeaking());
@@ -1738,7 +1829,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
     final keepAgentListening =
         _userWantsListening && state.is3dAgentVisible && state.liveTalkEnabled;
-    if (state.isListening || _duplex != null || _listenStartInFlight) {
+    if (state.isListening || _utteranceMicActive || _duplex != null || _listenStartInFlight) {
       await cancelListening(preserveUserIntent: keepAgentListening);
       if (!ref.mounted) return;
     }
@@ -1840,7 +1931,15 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
               : m)
           .toList(),
     );
+    if (action == 'new_grievance' && !voice && finalSpeech &&
+        !state.isConfirming && !state.isModifying) {
+      state = state.copyWith(isSending: false);
+      startNewSession();
+      return true;
+    }
     if (!finalSpeech ||
+        (voice && (action == 'submit' || action == 'cancel' || action == 'new_grievance')) ||
+        (data['action_draft_version'] != null && data['action_draft_version'] != draft?.version) ||
         (messageId.startsWith('MSG-RT-') && !_currentTurn) ||
         draft == null ||
         draft.draftId != data['action_draft_id'] ||
@@ -1851,11 +1950,6 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           errorBanner: !finalSpeech
               ? 'Speech was incomplete. Repeat the command or use the draft buttons.'
               : 'Please check the current draft before continuing.');
-      return true;
-    }
-    if (action == 'new_grievance') {
-      state = state.copyWith(isSending: false);
-      startNewSession();
       return true;
     }
     if (action == 'location') {
@@ -2021,6 +2115,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           data: <String, dynamic>{
             'session_id': state.sessionId,
             'progress_id': userMsg.id,
+            if (sourceMode == 'VOICE') ...{
+              'utterance_id': userMsg.id,
+              'is_final': finalSpeech,
+              'generation_id': turnGenId,
+              if (_openDraft != null) 'expected_version': _openDraft!.version,
+            },
             'message': userMsg.text,
             'text': userMsg.text,
             if (effectiveLangHint != null) 'language': effectiveLangHint,
@@ -2115,6 +2215,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         data: <String, dynamic>{
           'session_id': state.sessionId,
           'progress_id': userMsg.id,
+          if (sourceMode == 'VOICE') ...{
+            'utterance_id': userMsg.id,
+            'is_final': finalSpeech,
+            'generation_id': turnGenId,
+            if (_openDraft != null) 'expected_version': _openDraft!.version,
+          },
           'message': userMsg.text,
           'text': userMsg.text,
           if (effectiveLangHint != null) 'language': effectiveLangHint,
@@ -2144,14 +2250,18 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       _markMessageFailed(userMsg.id, e.message,
           isOffline: e.isNetworkError || e.isTimeout);
       return true;
-    } catch (_) {
+    } on TypeError {
+      // Older transports without a stream adapter.
       return false;
+    } catch (_) {
+      if (pending()) _markMessageFailed(userMsg.id, 'Unable to start the reply. Please retry.');
+      return true;
     }
 
     final body = resp.data;
     if (body is! ResponseBody) {
-      // Unstubbed mock in isolated widget tests returns null/non-stream -> fall back.
-      return false;
+      if (pending()) _markMessageFailed(userMsg.id, 'Invalid reply. Please retry.');
+      return true;
     }
 
     final botMsgId = 'MSG-STR-${DateTime.now().microsecondsSinceEpoch}';
@@ -2167,9 +2277,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         state.is3dAgentVisible;
     // Use local on-device female TTS for progressive sentence playback.
 
-    // Ordered prefetching queue (max 2 concurrent cloud TTS WAV fetches on Web
-    // for minimal inter-sentence gap and adaptive slow-network buffering).
-    final pendingAudio = <int, Future<Uint8List?>>{};
+    // Bound unplayed speech separately from the text transcript.
+    var nextSentence = 1;
+    var nextDelta = 1;
+    var speechOverflow = false;
+    bool currentStream() => ref.mounted && !turnCancel.isCancelled &&
+        identical(_activeTurnCancel, turnCancel) && turnGenId == _responseGenId;
     final pendingTexts = <int, ({String text, String lang})>{};
     var nextPlayIdx = 1;
     var streamClosed = false;
@@ -2197,20 +2310,20 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           !_permissionDenied;
       if (canSpeakNow()) {
         _ttsEchoCooldownUntil = DateTime.now().add(const Duration(seconds: 60));
-        if (_webMicActive) {
-          _webVoice.setSuppressed(!state.allowInterruptions);
+        if (_utteranceMicActive) {
+          _suppressUtteranceMic(!kIsWeb || !state.allowInterruptions);
         }
         // Stop non-duplex Android SpeechRecognizer during streaming TTS so
         // speaker output cannot feed back into the citizen's microphone buffer.
-        if (state.isListening && !kIsWeb && _duplex == null) {
+        if (state.isListening && !_utteranceMicActive && !kIsWeb && _duplex == null) {
           await cancelListening(preserveUserIntent: resumeAfter);
         }
         if (!canSpeakNow()) {
           draining = false;
-          if (_webMicActive) _webVoice.setSuppressed(false);
+          if (_utteranceMicActive) _suppressUtteranceMic(false);
           return;
         }
-        if (state.allowInterruptions && !kIsWeb && _duplex == null && resumeAfter) {
+        if (state.allowInterruptions && !_utteranceMicActive && !kIsWeb && _duplex == null && resumeAfter) {
           unawaited(_liveSpeech.startBargeInMonitor(
             onBargeIn: () {
               if (ref.mounted && state.isSpeaking && state.allowInterruptions) {
@@ -2242,20 +2355,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
             );
             continue;
           }
-          final idx = nextPlayIdx++;
+          nextPlayIdx++;
           _activeSpokenReply = entry.text;
           _lastSpokenReply = entry.text;
           _ttsEchoCooldownUntil = DateTime.now().add(const Duration(seconds: 60));
-          final wavFuture = pendingAudio.remove(idx);
-          var played = false;
-          if (kIsWeb && wavFuture != null) {
-            final bytes = await wavFuture;
-            if (!canSpeakNow()) break;
-            if (bytes != null && bytes.isNotEmpty) {
-              played = await _webVoice.playWav(bytes);
-            }
-          }
-          if (!played && canSpeakNow()) {
+          if (canSpeakNow()) {
             final spoken = await _hardware.speakText(
               entry.text,
               languageCode: entry.lang,
@@ -2265,15 +2369,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
               state = state.copyWith(errorBanner: notice);
             }
           }
-          // Local female TTS speaks progressively without network prefetch.
         }
       } finally {
         draining = false;
-        unawaited(_liveSpeech.stopBargeInMonitor());
-        if (_webMicActive) {
-          _webVoice.setSuppressed(false);
-        }
         if (canSpeakNow()) {
+          unawaited(_liveSpeech.stopBargeInMonitor());
+          if (_utteranceMicActive) _suppressUtteranceMic(false);
           _activeSpokenReply = '';
           _ttsEchoCooldownUntil =
               DateTime.now().add(const Duration(milliseconds: 2200));
@@ -2291,7 +2392,13 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
 
     void enqueueSentence(int seq, String text, String lang) {
-      if (!wantsSpeech || text.trim().isEmpty || !canSpeakNow()) return;
+      if (!wantsSpeech || speechOverflow || !canSpeakNow()) return;
+      if (pendingTexts.length >= 16) {
+        speechOverflow = true;
+        VoiceMetrics.record('playback_failure', failure: 'queue_full');
+        state = state.copyWith(errorBanner: 'Speech paused. The full reply is available in chat.');
+        return;
+      }
       if (spokenCount == 0 && userMsg.isVoiceTurn) {
         final warning = emergencyGuidance(userMsg.text, lang);
         if (warning.isNotEmpty) text = '$warning $text';
@@ -2303,7 +2410,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
 
     void updateProgressiveBubble(String full, {bool done = false, Map<String, dynamic>? analysis}) {
-      if (!ref.mounted || turnCancel.isCancelled) return;
+      if (!currentStream() || (!done && handledFinal)) return;
       if (!done) {
         final now = DateTime.now();
         final elapsedMs = now.difference(_lastStreamBubbleAt).inMilliseconds;
@@ -2371,21 +2478,22 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
 
     Future<void> handleEventLine(String line) async {
       final trimmed = line.trim();
-      if (trimmed.isEmpty || turnCancel.isCancelled || !ref.mounted) return;
-      Map<String, dynamic>? ev;
-      try {
-        final decoded = jsonDecode(trimmed);
-        if (decoded is Map<String, dynamic>) ev = decoded;
-      } catch (_) {
-        return;
+      if (trimmed.isEmpty || !currentStream() || handledFinal) return;
+      final ev = jsonDecode(trimmed);
+      if (ev is! Map<String, dynamic> || ev['incomplete'] == true) {
+        throw const FormatException('Incomplete stream');
       }
-      if (ev == null) return;
       final type = (ev['type'] ?? '').toString();
       switch (type) {
+        case 'error':
+          throw const FormatException('Assistant stream failed');
         case 'final':
-          // Grievance draft generation or open-draft update: delegate unchanged.
-          handledFinal = true;
           final data = ev['data'];
+          if (!pending() || botAdded || data is! Map<String, dynamic> ||
+              data.isEmpty || data['incomplete'] == true) {
+            throw const FormatException('Invalid final response');
+          }
+          handledFinal = true;
           if (await _handleDraftAction(userMsg.id, data, finalSpeech: finalSpeech)) {
             return;
           }
@@ -2411,25 +2519,36 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           }
           break;
         case 'delta':
-          final d = (ev['text'] ?? '').toString();
+          final seq = ev['seq'] ?? nextDelta;
+          if (seq is! int || seq <= 0 || seq > nextDelta || ev['text'] is! String) {
+            throw const FormatException('Invalid delta');
+          }
+          if (seq < nextDelta) return;
+          nextDelta++;
+          final d = ev['text'] as String;
+          if (buf.length + d.length > 65536) throw const FormatException('Oversized reply');
           if (d.isNotEmpty) {
             buf.write(d);
             updateProgressiveBubble(buf.toString(), done: false);
           }
           break;
         case 'sentence':
-          final seq = (ev['seq'] is num) ? (ev['seq'] as num).toInt() : (spokenCount + 1);
-          final seg = (ev['text'] ?? '').toString().trim();
-          final lang = (ev['language'] ?? streamLang).toString();
-          if (seg.isNotEmpty) {
-            enqueueSentence(seq, seg, lang);
+          final seq = ev['seq'];
+          final seg = ev['text'];
+          if (seq is! int || seq <= 0 || seq > nextSentence ||
+              seg is! String || seg.trim().isEmpty || seg.length > 4096) {
+            throw const FormatException('Invalid speech sequence');
           }
+          if (seq < nextSentence) return;
+          nextSentence++;
+          enqueueSentence(seq, seg.trim(), (ev['language'] ?? streamLang).toString());
           break;
         case 'done':
-          handledFinal = true;
-          final data = ev['data'] is Map<String, dynamic>
-              ? ev['data'] as Map<String, dynamic>
-              : const <String, dynamic>{};
+          final data = ev['data'];
+          if (data is! Map<String, dynamic> || data['incomplete'] == true ||
+              (data['sentence_count'] != null && data['sentence_count'] != nextSentence - 1)) {
+            throw const FormatException('Incomplete response');
+          }
           final finalReply =
               (data['reply'] ?? data['bot_message'] ?? buf.toString())
                   .toString()
@@ -2448,6 +2567,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           if (_validConcreteLangs.contains(detDone)) {
             _liveLanguage = detDone;
           }
+          if (finalReply.isEmpty) throw const FormatException('Empty response');
+          handledFinal = true;
           updateProgressiveBubble(finalReply, done: true, analysis: analysis);
           final mood = (data['agent_emotion'] ?? 'neutral').toString().trim().toLowerCase();
           state = state.copyWith(agentMood: mood);
@@ -2460,7 +2581,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
 
     try {
       await for (final chunk in body.stream.cast<List<int>>().transform(utf8.decoder)) {
-        if (turnCancel.isCancelled || !ref.mounted) break;
+        if (!currentStream() || handledFinal) break;
+        if (lineBuf.length + chunk.length > 1048576) throw const FormatException('Oversized frame');
         lineBuf.write(chunk);
         final raw = lineBuf.toString();
         final lines = raw.split('\n');
@@ -2469,36 +2591,30 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           ..write(lines.removeLast());
         for (final line in lines) {
           await handleEventLine(line);
+          if (handledFinal || !currentStream()) break;
         }
+        if (handledFinal || !currentStream()) break;
       }
       if (!turnCancel.isCancelled && lineBuf.isNotEmpty) {
         await handleEventLine(lineBuf.toString());
       }
-    } on ApiException catch (e) {
-      if (!e.isCancelled && !turnCancel.isCancelled && !handledFinal && pending()) {
-        _markMessageFailed(userMsg.id, e.message,
-            isOffline: e.isNetworkError || e.isTimeout);
-      }
     } catch (_) {
-      if (!turnCancel.isCancelled && !handledFinal && pending()) {
-        _markMessageFailed(
-          userMsg.id,
-          'Unable to reach assistant. Check your connection and retry.',
-          isOffline: true,
-        );
-      }
+      // Protocol, transport and decoding failures share the same retry path as EOF.
     } finally {
       streamClosed = true;
       notifyQueue();
-      if (identical(_activeTurnCancel, turnCancel)) {
-        _activeTurnCancel = null;
-      }
-      if (ref.mounted && botAdded && buf.isNotEmpty && !handledFinal && !turnCancel.isCancelled) {
-        updateProgressiveBubble(buf.toString().trim(), done: true);
-        if (!draining && !state.isSpeaking && !state.isListening) {
-          _scheduleResumeListeningIfAgentOpen(delayMs: 120);
+      if (currentStream() && !handledFinal) {
+        _streamBubbleThrottleTimer?.cancel();
+        pendingTexts.clear();
+        if (botAdded) {
+          state = state.copyWith(messages: state.messages.map((m) =>
+              m.id == botMsgId ? m.copyWith(isPending: false, isFailed: true) : m
+          ).toList(growable: false));
         }
+        if (draining && canSpeakNow()) unawaited(stopSpeaking());
+        _markMessageFailed(userMsg.id, 'The reply was interrupted. Please retry.');
       }
+      if (identical(_activeTurnCancel, turnCancel)) _activeTurnCancel = null;
     }
     return true;
   }
@@ -2526,12 +2642,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _scheduleResumeListeningIfAgentOpen(delayMs: 350);
   }
 
-  /// Starts continuous live speech-to-text streaming and sends recognized text
-  /// directly to `/api/chat/message` (zero audio file saving or uploading).
+  /// Select one capture route. Utterance STT uploads an in-memory WAV over HTTPS.
   Future<bool> startListening({
     bool resetSilenceRetries = true,
     bool allowWhileSpeaking = false,
   }) async {
+    if (_utteranceMicActive) return true;
     if (_duplex != null) return _duplex!.active;
     if (state.isListening ||
         _listenStartInFlight ||
@@ -2555,13 +2671,26 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       if (!allowWhileSpeaking) {
         await stopSpeaking();
         if (!ref.mounted || epoch != _listenEpoch) return false;
-        if (kIsWeb &&
-            _isCloudVoiceSttAvailable &&
-            _webVoice.isMicSupported &&
+        if (state.is3dAgentVisible && state.liveTalkEnabled) {
+          await _refreshVoiceCapabilities(epoch);
+          if (!ref.mounted || epoch != _listenEpoch) return false;
+        }
+        if (_isCloudVoiceSttAvailable &&
+            _canUseWsStt &&
             state.is3dAgentVisible &&
             state.liveTalkEnabled) {
-          final webOk = await _startWebVoiceMic(epoch);
-          if (webOk) return true;
+          final started = await _startWsSttMic(epoch);
+          if (started) return true;
+          if (_permissionDenied) return false;
+          if (!ref.mounted || epoch != _listenEpoch) return false;
+        }
+        if (_isCloudVoiceSttAvailable &&
+            _canCaptureUtterance &&
+            state.is3dAgentVisible &&
+            state.liveTalkEnabled) {
+          final started = await _startUtteranceMic(epoch);
+          if (started) return true;
+          if (_permissionDenied) return false;
           if (!ref.mounted || epoch != _listenEpoch) return false;
         }
         var duplex = await _startDuplex(epoch);
@@ -2623,46 +2752,152 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _startWebVoiceMic(int epoch) async {
+  Future<bool> _startWsSttMic(int epoch) async {
     final storage = ref.read(sessionStorageProvider);
     final token = storage.cachedToken ?? await storage.readToken();
     if (!ref.mounted || epoch != _listenEpoch || token == null || token.isEmpty) {
       return false;
     }
-    final ok = await _webVoice.startMic(
+    if (!kIsWeb && !await LiveDuplex.permitted()) {
+      if (ref.mounted && epoch == _listenEpoch) {
+        _permissionDenied = true;
+        _userWantsListening = false;
+        state = state.copyWith(
+          isListening: false,
+          voicePhase: VoiceConversationPhase.error,
+          errorBanner: 'Microphone permission is required for live voice input.',
+        );
+      }
+      return false;
+    }
+    if (!ref.mounted || epoch != _listenEpoch) return false;
+
+    final wsClient = WsSttClient();
+    final endpoint = _serverVoiceCaps?.wsSttEndpoint ?? '/api/voice/stt/ws';
+    final connected = await wsClient.connect(
+      baseUrl: _api.baseUrl,
+      token: token,
+      language: state.speechLangCode,
+      pauseMs: state.pauseSensitivity.serverSilenceMs,
+      endpoint: endpoint,
+      chatSessionId: state.sessionId,
+      onEvent: (ev) {
+        if (!ref.mounted || epoch != _listenEpoch || !identical(_wsStt, wsClient)) {
+          return;
+        }
+        switch (ev.type) {
+          case 'vad.state':
+            if (ev.state == 'speech_start') {
+              if (state.isSpeaking && !state.allowInterruptions) {
+                wsClient.cancel();
+                return;
+              }
+              if (_activeTurnCancel != null) {
+                _cancelInFlightVoiceTurn('interrupted', false);
+              }
+              if (state.isSpeaking) {
+                unawaited(stopSpeaking(interrupted: true));
+              }
+              state = state.copyWith(
+                voicePhase: VoiceConversationPhase.userSpeaking,
+                livePartialTranscript: '',
+              );
+            } else if (ev.state == 'speech_end') {
+              state = state.copyWith(
+                voicePhase: VoiceConversationPhase.finalizingTranscript,
+              );
+            } else if (ev.state == 'idle' && _utteranceMicActive && !state.isSpeaking) {
+              state = state.copyWith(
+                isListening: true,
+                voicePhase: VoiceConversationPhase.listening,
+              );
+            }
+            break;
+          case 'stt.partial':
+            if (ev.text.trim().isNotEmpty && (!state.isSpeaking || state.allowInterruptions)) {
+              state = state.copyWith(
+                livePartialTranscript: ev.text.trim(),
+                voicePhase: VoiceConversationPhase.userSpeaking,
+              );
+            }
+            break;
+          case 'stt.final':
+            if (state.isConfirming || state.isModifying) return;
+            if (state.isSpeaking && !state.allowInterruptions) return;
+            final seq = _webTranscribeSeq;
+            unawaited(_handleTranscribedPayload(
+              rawText: ev.text,
+              verbatimText: ev.verbatimTranscript,
+              detectedLang: ev.language,
+              confidence: ev.confidence,
+              needsClarification: ev.needsClarification,
+              noSpeech: ev.noSpeech,
+              hasError: ev.errorCode != null,
+              epoch: epoch,
+              seq: seq,
+            ));
+            break;
+          case 'error':
+            if (ev.errorCode == 'timeout' || ev.errorCode == 'unavailable') {
+              _markCloudVoiceSttFailed(ev.errorCode!);
+              _utteranceMicActive = false;
+              unawaited(_stopUtteranceMic());
+              state = state.copyWith(
+                isListening: false,
+                voicePhase: VoiceConversationPhase.reconnecting,
+                errorBanner: _voiceFallbackMessage(ev.errorCode!),
+              );
+              if (_userWantsListening && state.is3dAgentVisible) {
+                _scheduleResumeListeningIfAgentOpen(delayMs: 120);
+              }
+            }
+            break;
+          default:
+            break;
+        }
+      },
+      onClosed: (code) {
+        if (!ref.mounted || epoch != _listenEpoch || !identical(_wsStt, wsClient)) {
+          return;
+        }
+        _utteranceMicActive = false;
+        _wsStt = null;
+        unawaited(kIsWeb ? _webVoice.stopMic() : _liveSpeech.stopUtteranceCapture());
+        if (_userWantsListening && state.is3dAgentVisible) {
+          state = state.copyWith(
+            isListening: false,
+            voicePhase: VoiceConversationPhase.reconnecting,
+          );
+          _scheduleResumeListeningIfAgentOpen(delayMs: 250);
+        }
+      },
+    );
+    if (!connected || !ref.mounted || epoch != _listenEpoch) {
+      await wsClient.close();
+      return false;
+    }
+
+    _wsStt = wsClient;
+    final start = kIsWeb ? _webVoice.startMic : _liveSpeech.startUtteranceCapture;
+    final ok = await start(
       pauseMs: state.pauseSensitivity.serverSilenceMs,
       onLevel: (level) {
-        if (!ref.mounted || epoch != _listenEpoch || !_webMicActive) return;
+        if (!ref.mounted || epoch != _listenEpoch || !_utteranceMicActive) return;
         if (state.isListening) {
           micLevelNotifier.value = level.clamp(0.05, 1.0);
         }
       },
-      onSpeechStart: () {
-        if (!ref.mounted || epoch != _listenEpoch || !_webMicActive) return;
-        if (state.isSpeaking) {
-          if (!state.allowInterruptions) return;
-          unawaited(stopSpeaking());
-        }
-        state = state.copyWith(
-          voicePhase: VoiceConversationPhase.userSpeaking,
-          livePartialTranscript: '',
-        );
-      },
-      onUtterance: (wavBytes) {
-        if (!ref.mounted || epoch != _listenEpoch || !_webMicActive) return;
-        if (state.isConfirming || state.isModifying) return;
+      onSpeechStart: () {},
+      onUtterance: (_) {},
+      onRawPcm: (pcmBytes) {
+        if (!ref.mounted || epoch != _listenEpoch || !identical(_wsStt, wsClient)) return;
         if (state.isSpeaking && !state.allowInterruptions) return;
-        if (!_isCloudVoiceSttAvailable) {
-          unawaited(_webVoice.stopMic());
-          _webMicActive = false;
-          _scheduleResumeListeningIfAgentOpen(delayMs: 120);
-          return;
-        }
-        unawaited(_transcribeWebVoiceWav(wavBytes, epoch));
+        wsClient.sendPcm16(pcmBytes);
       },
       onError: (code) {
         if (!ref.mounted || epoch != _listenEpoch) return;
-        _webMicActive = false;
+        _utteranceMicActive = false;
+        unawaited(_stopUtteranceMic());
         if (code == 'not-allowed') {
           _permissionDenied = true;
           _userWantsListening = false;
@@ -2677,7 +2912,6 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           return;
         }
         _markCloudVoiceSttFailed('unavailable');
-        unawaited(_webVoice.stopMic());
         state = state.copyWith(
           isListening: false,
           errorBanner: _voiceFallbackMessage('unavailable'),
@@ -2687,13 +2921,12 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         }
       },
     );
-    if (!ref.mounted || epoch != _listenEpoch) {
-      await _webVoice.stopMic();
+    if (!ref.mounted || epoch != _listenEpoch || !ok) {
+      await _stopUtteranceMic();
       return false;
     }
-    if (!ok) return false;
-    _webMicActive = true;
-    _webVoice.setSuppressed(state.isSpeaking && !state.allowInterruptions);
+    _utteranceMicActive = true;
+    _suppressUtteranceMic(state.isSpeaking && !state.allowInterruptions);
     state = state.copyWith(
       isListening: true,
       livePartialTranscript: '',
@@ -2706,8 +2939,233 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     return true;
   }
 
-  Future<void> _transcribeWebVoiceWav(Uint8List wavBytes, int epoch) async {
-    final seq = ++_webTranscribeSeq;
+  Future<void> _handleTranscribedPayload({
+    required String rawText,
+    required String verbatimText,
+    required String detectedLang,
+    required double? confidence,
+    required bool needsClarification,
+    required bool noSpeech,
+    required bool hasError,
+    required int epoch,
+    required int seq,
+  }) async {
+    if (!ref.mounted || epoch != _listenEpoch || seq != _webTranscribeSeq || hasError) {
+      return;
+    }
+    final reqLang = state.speechLangCode;
+    final explicitLang = reqLang == 'auto' ? null : reqLang;
+    var transcript = rawText.trim();
+    final verbatim = verbatimText.trim();
+    final lowConf = needsClarification || (confidence != null && confidence < 0.5);
+    final detected = detectedLang.trim().toLowerCase();
+    if (_validConcreteLangs.contains(detected)) {
+      _liveLanguage = detected;
+    }
+    if (noSpeech || transcript.isEmpty) {
+      if (ref.mounted && _utteranceMicActive) {
+        state = state.copyWith(
+          isListening: true,
+          livePartialTranscript: '',
+          voicePhase: VoiceConversationPhase.listening,
+        );
+      }
+      return;
+    }
+    if (lowConf || _unclearMarkerRe.hasMatch(transcript)) {
+      final question = _lowConfidencePrompt(
+        explicitLang ?? (_validConcreteLangs.contains(detected) ? detected : null),
+      );
+      state = state.copyWith(
+        isListening: true,
+        livePartialTranscript: '',
+        errorBanner: question,
+        voicePhase: VoiceConversationPhase.listening,
+      );
+      if (_currentTurn) {
+        _speakTurn(question);
+      } else if (state.autoSpeakReplies && state.is3dAgentVisible) {
+        unawaited(
+          readAloud(question, languageCode: explicitLang ?? _liveLanguage),
+        );
+      }
+      return;
+    }
+    final echoRef = _currentEchoReference;
+    final filtered = filterEchoTranscript(
+      transcript,
+      echoRef,
+      isSpeaking: state.isSpeaking,
+      allowInterruptions: state.allowInterruptions,
+    );
+    if (filtered.isEmpty) {
+      if (ref.mounted && _utteranceMicActive && !state.isSpeaking) {
+        state = state.copyWith(
+          isListening: true,
+          livePartialTranscript: '',
+          voicePhase: VoiceConversationPhase.listening,
+        );
+      }
+      return;
+    }
+    transcript = filtered;
+    if (state.isSpeaking) {
+      await stopSpeaking(interrupted: true);
+      if (!ref.mounted || epoch != _listenEpoch || seq != _webTranscribeSeq) return;
+    }
+    final targetLang = explicitLang ??
+        (_validConcreteLangs.contains(detected) ? detected : null);
+    if (looksSemanticallyIncompleteClause(transcript) &&
+        _utteranceBuffer.length < 320) {
+      if (_utteranceBuffer.isNotEmpty) _utteranceBuffer.write(' ');
+      _utteranceBuffer.write(transcript);
+      final combined = _utteranceBuffer.toString();
+      state = state.copyWith(
+        isListening: true,
+        bufferedUtterance: combined,
+        livePartialTranscript: combined,
+        voicePhase: VoiceConversationPhase.waitingForContinuation,
+      );
+      _utteranceFlushTimer?.cancel();
+      final waitMs = state.pauseSensitivity.silenceMs.clamp(1200, 2200);
+      _utteranceFlushTimer = Timer(Duration(milliseconds: waitMs), () {
+        unawaited(_flushBufferedUtterance());
+      });
+      return;
+    }
+    var dispatchText = transcript;
+    var dispatchVerbatim = verbatim;
+    if (_utteranceBuffer.isNotEmpty) {
+      _utteranceFlushTimer?.cancel();
+      _utteranceFlushTimer = null;
+      final prefix = _utteranceBuffer.toString().trim();
+      _utteranceBuffer.clear();
+      dispatchText = '$prefix $transcript'.trim();
+      dispatchVerbatim = '$prefix $verbatim'.trim();
+    }
+    await _finalizeLiveTranscriptSubmission(
+      dispatchText,
+      targetLang,
+      finalSpeech: true,
+      realtime: true,
+      verbatimTranscript: dispatchVerbatim,
+    );
+    if (ref.mounted &&
+        epoch == _listenEpoch &&
+        seq == _webTranscribeSeq &&
+        _utteranceMicActive &&
+        _userWantsListening &&
+        state.is3dAgentVisible &&
+        !state.isSending) {
+      state = state.copyWith(
+        isListening: true,
+        livePartialTranscript: '',
+        voicePhase: state.isSpeaking
+            ? VoiceConversationPhase.aiSpeaking
+            : VoiceConversationPhase.listening,
+      );
+    }
+  }
+
+  Future<bool> _startUtteranceMic(int epoch) async {
+    final storage = ref.read(sessionStorageProvider);
+    final token = storage.cachedToken ?? await storage.readToken();
+    if (!ref.mounted || epoch != _listenEpoch || token == null || token.isEmpty) {
+      return false;
+    }
+    if (!kIsWeb && !await LiveDuplex.permitted()) {
+      if (ref.mounted && epoch == _listenEpoch) {
+        _permissionDenied = true;
+        _userWantsListening = false;
+        state = state.copyWith(isListening: false, voicePhase: VoiceConversationPhase.error,
+          errorBanner: 'Microphone permission is required for live voice input.');
+      }
+      return false;
+    }
+    if (!ref.mounted || epoch != _listenEpoch) return false;
+    final start = kIsWeb ? _webVoice.startMic : _liveSpeech.startUtteranceCapture;
+    final ok = await start(
+      pauseMs: state.pauseSensitivity.serverSilenceMs,
+      onLevel: (level) {
+        if (!ref.mounted || epoch != _listenEpoch || !_utteranceMicActive) return;
+        if (state.isListening) {
+          micLevelNotifier.value = level.clamp(0.05, 1.0);
+        }
+      },
+      onSpeechStart: () {
+        if (!ref.mounted || epoch != _listenEpoch || !_utteranceMicActive) return;
+        if (state.isSpeaking && !state.allowInterruptions) return;
+        _cancelTranscription();
+        if (_activeTurnCancel != null) _cancelInFlightVoiceTurn('interrupted', false);
+        if (state.isSpeaking) unawaited(stopSpeaking(interrupted: true));
+        state = state.copyWith(
+          voicePhase: VoiceConversationPhase.userSpeaking,
+          livePartialTranscript: '',
+        );
+      },
+      onUtterance: (wavBytes) {
+        if (!ref.mounted || epoch != _listenEpoch || !_utteranceMicActive) return;
+        if (state.isConfirming || state.isModifying) return;
+        if (state.isSpeaking && !state.allowInterruptions) return;
+        if (!_isCloudVoiceSttAvailable) {
+          unawaited(_stopUtteranceMic());
+          _utteranceMicActive = false;
+          _scheduleResumeListeningIfAgentOpen(delayMs: 120);
+          return;
+        }
+        unawaited(_transcribeUtterance(wavBytes, epoch));
+      },
+      onError: (code) {
+        if (!ref.mounted || epoch != _listenEpoch) return;
+        _cancelTranscription();
+        _utteranceMicActive = false;
+        if (code == 'not-allowed') {
+          _permissionDenied = true;
+          _userWantsListening = false;
+          state = state.copyWith(
+            isListening: false,
+            livePartialTranscript: '',
+            voicePhase: VoiceConversationPhase.error,
+            agentMood: 'sad',
+            errorBanner:
+                'Microphone permission is required for live voice input. Please allow it or type your message.',
+          );
+          return;
+        }
+        _markCloudVoiceSttFailed('unavailable');
+        unawaited(_stopUtteranceMic());
+        state = state.copyWith(
+          isListening: false,
+          errorBanner: _voiceFallbackMessage('unavailable'),
+        );
+        if (_userWantsListening && state.is3dAgentVisible) {
+          _scheduleResumeListeningIfAgentOpen(delayMs: 120);
+        }
+      },
+    );
+    if (!ref.mounted || epoch != _listenEpoch) {
+      await _stopUtteranceMic();
+      return false;
+    }
+    if (!ok) return false;
+    _utteranceMicActive = true;
+    _suppressUtteranceMic(state.isSpeaking && !state.allowInterruptions);
+    state = state.copyWith(
+      isListening: true,
+      livePartialTranscript: '',
+      voicePhase: state.isSpeaking
+          ? VoiceConversationPhase.aiSpeaking
+          : VoiceConversationPhase.listening,
+      agentMood: 'neutral',
+      clearErrorBanner: true,
+    );
+    return true;
+  }
+
+  Future<void> _transcribeUtterance(Uint8List wavBytes, int epoch) async {
+    _cancelTranscription();
+    final seq = _webTranscribeSeq;
+    final token = _transcription = CancelToken();
     final reqLang = state.speechLangCode;
     final explicitLang = reqLang == 'auto' ? null : reqLang;
     state = state.copyWith(
@@ -2720,11 +3178,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           filename: 'utterance.wav',
           contentType: DioMediaType('audio', 'wav'),
         ),
-        'language_code': reqLang,
-        'mode': 'transcribe',
+        'language': reqLang,
       });
       final resp = await _api.post<dynamic>(
-        '/api/voice/transcribe',
+        '/api/stt/transcribe',
+        cancelToken: token,
         data: form,
         options: Options(contentType: 'multipart/form-data'),
       );
@@ -2732,26 +3190,24 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         return;
       }
       final data = resp.data;
-      var transcript = data is Map<String, dynamic>
-          ? (data['transcript'] ?? '').toString().trim()
-          : '';
-      final verbatim = data is Map<String, dynamic>
-          ? (data['verbatim_transcript'] ?? transcript).toString().trim()
-          : transcript;
-      final needsClarification = data is Map<String, dynamic> &&
-          data['needs_clarification'] == true;
-      final hallucinationFiltered = data is Map<String, dynamic> &&
-          data['hallucination_filtered'] == true;
-      final detected = data is Map<String, dynamic>
-          ? (data['language'] ?? '').toString().trim().toLowerCase()
-          : '';
+      if (data is! Map<String, dynamic> || data['error'] != null) {
+        throw const FormatException('Invalid transcription');
+      }
+      final raw = data['text'] ?? data['transcript'];
+      if (raw is! String) throw const FormatException('Missing transcript');
+      var transcript = raw.trim();
+      final verbatim = (data['verbatim_transcript'] ?? raw).toString().trim();
+      final confidence = data['confidence'];
+      final needsClarification = data['needs_clarification'] == true ||
+          (confidence is num && confidence < 0.5);
+      final hallucinationFiltered = data['hallucination_filtered'] == true ||
+          data['no_speech'] == true || data['is_final'] != true;
+      final detected = (data['language'] ?? '').toString().trim().toLowerCase();
       if (_validConcreteLangs.contains(detected)) {
         _liveLanguage = detected;
       }
-      if (hallucinationFiltered ||
-          transcript.isEmpty ||
-          looksLikeSilenceHallucination(transcript)) {
-        if (ref.mounted && _webMicActive) {
+      if (hallucinationFiltered || transcript.isEmpty) {
+        if (ref.mounted && _utteranceMicActive) {
           state = state.copyWith(
             isListening: true,
             voicePhase: VoiceConversationPhase.listening,
@@ -2785,7 +3241,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         allowInterruptions: state.allowInterruptions,
       );
       if (filteredWeb.isEmpty) {
-        if (ref.mounted && _webMicActive && !state.isSpeaking) {
+        if (ref.mounted && _utteranceMicActive && !state.isSpeaking) {
           state = state.copyWith(
             isListening: true,
             voicePhase: VoiceConversationPhase.listening,
@@ -2796,7 +3252,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       transcript = filteredWeb;
       if (state.isSpeaking) {
         await stopSpeaking(interrupted: true);
-        if (!ref.mounted) return;
+        if (!ref.mounted || epoch != _listenEpoch || seq != _webTranscribeSeq) return;
       }
       final targetLang = explicitLang ??
           (_validConcreteLangs.contains(detected) ? detected : null);
@@ -2835,9 +3291,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         realtime: true,
         verbatimTranscript: dispatchVerbatim,
       );
-      // Keep Web cloud voice mic active after finishing submission in continuous mode.
-      if (ref.mounted &&
-          _webMicActive &&
+      // A completed turn may have been superseded while its response was streaming.
+      if (ref.mounted && epoch == _listenEpoch && seq == _webTranscribeSeq &&
+          _utteranceMicActive &&
           _userWantsListening &&
           state.is3dAgentVisible &&
           !state.isSending) {
@@ -2849,7 +3305,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         );
       }
     } on ApiException catch (e) {
-      if (!ref.mounted || epoch != _listenEpoch) return;
+      if (!ref.mounted || epoch != _listenEpoch || seq != _webTranscribeSeq) return;
       final code = switch (e.statusCode) {
         402 => 'quota',
         429 => 'rate_limit',
@@ -2863,7 +3319,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       // voice, quota, auth, rate-limit, timeout, network, or server error
       // switches to local browser SpeechRecognition automatically.
       if (e.statusCode == 400) {
-        if (ref.mounted && _webMicActive) {
+        if (ref.mounted && _utteranceMicActive) {
           state = state.copyWith(
             isListening: true,
             voicePhase: VoiceConversationPhase.listening,
@@ -2872,9 +3328,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         return;
       }
       _markCloudVoiceSttFailed(code);
-      _webMicActive = false;
-      await _webVoice.stopMic();
-      if (!ref.mounted) return;
+      _utteranceMicActive = false;
+      await _stopUtteranceMic();
+      if (!ref.mounted || epoch != _listenEpoch) return;
       state = state.copyWith(
         isListening: false,
         voicePhase: VoiceConversationPhase.reconnecting,
@@ -2884,11 +3340,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         _scheduleResumeListeningIfAgentOpen(delayMs: 120);
       }
     } catch (_) {
-      if (!ref.mounted || epoch != _listenEpoch) return;
+      if (!ref.mounted || epoch != _listenEpoch || seq != _webTranscribeSeq) return;
       _markCloudVoiceSttFailed('unavailable');
-      _webMicActive = false;
-      await _webVoice.stopMic();
-      if (!ref.mounted) return;
+      _utteranceMicActive = false;
+      await _stopUtteranceMic();
+      if (!ref.mounted || epoch != _listenEpoch) return;
       state = state.copyWith(
         isListening: false,
         voicePhase: VoiceConversationPhase.reconnecting,
@@ -3230,7 +3686,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       await interruptForBargeIn();
       return;
     }
-    if (isShortAcknowledgement(clean)) {
+    if (isShortAcknowledgement(clean) && _openDraft == null) {
       state = state.copyWith(
         livePartialTranscript: '',
         bufferedUtterance: '',
@@ -3279,7 +3735,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         language: _liveLanguage, interruptions: state.allowInterruptions);
     final warning = emergencyGuidance(clean, _liveLanguage);
     final userMsg = ChatMessage(
-      id: realtime
+      id: realtime && _currentTurn
           ? 'MSG-RT-$_liveSession-$_liveTurn'
           : 'MSG-LV-${DateTime.now().microsecondsSinceEpoch}',
       sender: ChatSender.user,
@@ -3317,6 +3773,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       _clearUtteranceBuffer();
     }
     _resumeAllowed = preserveUserIntent;
+    _cancelTranscription();
     _listenEpoch++;
     final duplex = _duplex;
     _duplex = null;
@@ -3325,10 +3782,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _duplexRetryTimer?.cancel();
     if (duplex != null) await duplex.close();
     _retryListenTimer?.cancel();
-    if (_webMicActive) {
-      _webMicActive = false;
-      await _webVoice.stopMic();
-    }
+    _utteranceMicActive = false;
+    await _stopUtteranceMic();
     await _speechSub?.cancel();
     _speechSub = null;
     await _liveSpeech.cancelListening();
@@ -4042,19 +4497,41 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       );
       return null;
     }
+    final startedSession = state.sessionId;
     state = state.copyWith(isConfirming: true, clearErrorBanner: true);
     try {
-      final response = await _api.post<dynamic>(
-        '/api/drafts/$draftId/confirm',
-        data: <String, dynamic>{
-          'submit_anyway': false,
-          'expected_version': openDraft.version,
-          'confirmed_by_citizen': true,
-        },
-      );
-      if (!ref.mounted) return null;
+      final operationId = 'confirm:$draftId:${openDraft.version}';
+      final api = _api;
+      dynamic data;
+      try {
+        final response = await api.post<dynamic>(
+          '/api/drafts/$draftId/confirm',
+          data: <String, dynamic>{
+            'submit_anyway': false,
+            'expected_version': openDraft.version,
+            'confirmed_by_citizen': true,
+            'operation_id': operationId,
+          },
+        );
+        data = response.data;
+      } on ApiException catch (e) {
+        if (!ref.mounted || state.sessionId != startedSession) return null;
+        if (!e.isTimeout && !e.isNetworkError && e.statusCode != 409) rethrow;
+        // A timeout can occur after commit. Only check the owner's receipt.
+        final receipt = await api.get<dynamic>('/api/voice/operations/$operationId');
+        final result = receipt.data;
+        if (result is! Map<String, dynamic> || result['operation_id'] != operationId ||
+            result['status'] != 'COMMITTED' || result['ticket_id'] is! String) {
+          rethrow;
+        }
+        data = <String, dynamic>{'ticket_id': result['ticket_id']};
+      }
+      if (!ref.mounted || state.sessionId != startedSession) return null;
+      if (_openDraft?.draftId != draftId || _openDraft?.version != openDraft.version) {
+        state = state.copyWith(isConfirming: false);
+        return null;
+      }
 
-      final data = response.data;
       String ticketId = '';
       String department = 'Assigned Department';
       GrievanceTicket? createdTicket;
@@ -4178,7 +4655,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       unawaited(ref.read(dashboardProvider.notifier).refresh());
       return state.confirmedTicketId;
     } on ApiException catch (e) {
-      if (!ref.mounted) return null;
+      if (!ref.mounted || state.sessionId != startedSession) return null;
       state = state.copyWith(
         isConfirming: false,
         agentMood: 'sad',
@@ -4186,7 +4663,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       );
       return null;
     } catch (_) {
-      if (!ref.mounted) return null;
+      if (!ref.mounted || state.sessionId != startedSession) return null;
       state = state.copyWith(
         isConfirming: false,
         agentMood: 'sad',
@@ -4413,8 +4890,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     _activeSpokenReply = clean;
     _lastSpokenReply = clean;
     _ttsEchoCooldownUntil = DateTime.now().add(const Duration(seconds: 60));
-    if (_webMicActive) {
-      _webVoice.setSuppressed(!state.allowInterruptions);
+    if (_utteranceMicActive) {
+      _suppressUtteranceMic(!kIsWeb || !state.allowInterruptions);
     }
     state = state.copyWith(
       isSpeaking: true,
@@ -4424,10 +4901,10 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     // Android speaker audio feeding back into the citizen's microphone buffer.
     _bargeInTimer?.cancel();
     _bargeInTimer = null;
-    if (state.isListening && !kIsWeb && _duplex == null) {
+    if (state.isListening && !_utteranceMicActive && !kIsWeb && _duplex == null) {
       await cancelListening(preserveUserIntent: resumeAfter);
     }
-    if (state.allowInterruptions && !kIsWeb && _duplex == null && resumeAfter) {
+    if (state.allowInterruptions && !_utteranceMicActive && !kIsWeb && _duplex == null && resumeAfter) {
       unawaited(_liveSpeech.startBargeInMonitor(
         onBargeIn: () {
           if (ref.mounted &&
@@ -4464,8 +4941,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       _bargeInTimer?.cancel();
       _bargeInTimer = null;
       unawaited(_liveSpeech.stopBargeInMonitor());
-      if (_webMicActive) {
-        _webVoice.setSuppressed(false);
+      if (_utteranceMicActive) {
+        _suppressUtteranceMic(false);
       }
       if (ref.mounted && requestToken == _speakRequestToken) {
         _activeSpokenReply = '';
@@ -4486,7 +4963,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
   }
 
-  bool _canTryHttpsDuplex() => false;
+  bool _canTryHttpsDuplex() =>
+      _serverVoiceCaps?.transport == 'legacy_websocket' &&
+      _serverVoiceCaps?.realtimeDuplexReady == true &&
+      _serverVoiceCaps?.serverTtsAvailable == true &&
+      _serverVoiceCaps?.aecSupported == true;
 
   void _syncDraftIntoMessages(GrievanceDraft updatedDraft, {String? botNote}) {
     final cleaned =

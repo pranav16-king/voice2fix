@@ -14,6 +14,7 @@ from deep_translator import GoogleTranslator
 from deep_translator.exceptions import TooManyRequests
 
 from app.core.mongo_orm import Session
+from app.core.redis_cache import cache_get_json, cache_set_json
 from app.db.models import TranslationCache
 
 logger = logging.getLogger("voice2fix.translate")
@@ -313,7 +314,15 @@ def translate_texts(
             providers_used.add(mem[1])
             cache_hits += 1
         else:
-            db_keys_needed.setdefault(key, []).append((idx, clean))
+            r_hit = cache_get_json("translate", key)
+            if isinstance(r_hit, dict) and isinstance(r_hit.get("t"), str):
+                prov = str(r_hit.get("p") or "redis_cache")
+                _mem_set(key, r_hit["t"], prov)
+                results[idx] = r_hit["t"]
+                providers_used.add(prov)
+                cache_hits += 1
+            else:
+                db_keys_needed.setdefault(key, []).append((idx, clean))
 
     if db_keys_needed and db is not None:
         try:
@@ -324,6 +333,7 @@ def translate_texts(
             )
             for row in rows:
                 _mem_set(row.cache_key, row.translated_text, f"cache:{row.provider}")
+                cache_set_json("translate", row.cache_key, {"t": row.translated_text, "p": f"redis:{row.provider}"}, ttl_s=86400)
                 for idx, _ in db_keys_needed.pop(row.cache_key, []):
                     results[idx] = row.translated_text
                     providers_used.add("mongodb_cache")
@@ -370,6 +380,7 @@ def translate_texts(
                     for orig, trans in zip(chunk, translated_chunk):
                         key = make_cache_key(src, tgt, orig)
                         _mem_set(key, trans, prov_label)
+                        cache_set_json("translate", key, {"t": trans, "p": f"redis:{prov_label}"}, ttl_s=86400)
                         if key in owned:
                             owned[key].result = (trans, prov_label)
                         to_persist.append((key, src, tgt, orig, trans, prov_label))

@@ -365,26 +365,24 @@ def test_language_detection_confidence_and_guards() -> None:
 
 
 def test_duration_and_households_extractor_no_invented_numbers() -> None:
-    assert extract_duration_and_households("गेल्या चार दिवसांपासून जवळपास पन्नास घरांना त्रास") == {
-        "duration_text": "4 days",
-        "affected_households": 50,
-    }
-    assert extract_duration_and_households("No water supply for 4 days affecting 50 households") == {
-        "duration_text": "4 days",
-        "affected_households": 50,
-    }
-    assert extract_duration_and_households("चार दिन से पानी नहीं है, 20 घरों में समस्या") == {
-        "duration_text": "4 days",
-        "affected_households": 20,
-    }
-    assert extract_duration_and_households("२ दिवसांपासून २५ घरे प्रभावित") == {
-        "duration_text": "2 days",
-        "affected_households": 25,
-    }
-    assert extract_duration_and_households("Streetlight not working near Vazirabad") == {
-        "duration_text": None,
-        "affected_households": None,
-    }
+    cases = [
+        ("गेल्या चार दिवसांपासून जवळपास पन्नास घरांना त्रास", "4 days", 50),
+        ("No water supply for 4 days affecting 50 households", "4 days", 50),
+        ("चार दिन से पानी नहीं है, 20 घरों में समस्या", "4 days", 20),
+        ("२ दिवसांपासून २५ घरे प्रभावित", "2 days", 25),
+        ("Streetlight not working near Vazirabad", None, None),
+    ]
+    for raw, duration, count in cases:
+        facts = extract_duration_and_households(raw)
+        assert facts["duration_text"] == duration
+        assert (facts["issue_duration"] or {}).get("display") == duration
+        assert facts["affected_households"] == count
+        assert facts["affected_people"] is None
+        if count is None:
+            assert not any(facts.values())
+        else:
+            assert facts["affected_households_unit"] in {"households", "houses", "homes"}
+            assert facts["affected_scope"] == f"{count} {facts['affected_households_unit']}"
 
 
 def test_roman_marathi_hindi_english_detection_and_switching() -> None:
