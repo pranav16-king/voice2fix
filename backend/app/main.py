@@ -50,6 +50,9 @@ from app.services.vector import get_vector_store
 
 logger = logging.getLogger("voice2fix.main")
 
+_HOSTED_FRONTEND_ORIGINS = [
+    "https://voice2fix.vercel.app",
+]
 _DEV_LOCAL_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -57,6 +60,7 @@ _DEV_LOCAL_ORIGINS = [
     "http://127.0.0.1:3000",
     "http://127.0.0.1:8000",
     "http://localhost:8000",
+    *_HOSTED_FRONTEND_ORIGINS,
 ]
 _DEV_ORIGIN_REGEX = (
     r"https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
@@ -262,14 +266,15 @@ def create_app() -> FastAPI:
     configured_origins = settings.cors_origins_list
     if is_prod:
         cors_kwargs: dict[str, Any] = {
-            "allow_origins": configured_origins,
+            "allow_origins": configured_origins or list(_HOSTED_FRONTEND_ORIGINS),
             "allow_credentials": True,
             "allow_methods": ["*"],
             "allow_headers": ["*"],
         }
     else:
+        dev_origins = list(dict.fromkeys([*(configured_origins or _DEV_LOCAL_ORIGINS), *_HOSTED_FRONTEND_ORIGINS]))
         cors_kwargs = {
-            "allow_origins": configured_origins or _DEV_LOCAL_ORIGINS,
+            "allow_origins": dev_origins,
             "allow_origin_regex": _DEV_ORIGIN_REGEX,
             "allow_credentials": True,
             "allow_methods": ["*"],
