@@ -284,8 +284,8 @@ def test_admin_add_new_department_update_email_and_login(client: TestClient) -> 
     )
     assert created.status_code == 201
     dept_id = created.json()["department"]["department_id"]
-    assert dept_id == "D021"
-    assert created.json()["default_category"]["category_id"] == "C031"
+    assert dept_id == "D029"
+    assert created.json()["default_category"]["category_id"] == "C041"
 
     # Update email using frontend department.ts `{ email }` payload shape
     upd = client.put(

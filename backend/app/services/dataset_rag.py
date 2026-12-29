@@ -1,9 +1,9 @@
 """Idempotent dataset bootstrap (SQL + Qdrant collections) and vector-RAG taxonomy matcher.
 
 Ensures ALL datasets under docs/datasets/ are represented in Qdrant:
-  - departments_v1     (20 rows from department_directory.csv / Department)
-  - category_master_v1 (30 rows from grievance_category_master.csv / CategoryMaster)
-  - grievances_v1      (800 rows from mock_grievance_history.csv / GrievanceHistory + live tickets)
+  - departments_v1     (rows from department_directory.csv / Department)
+  - category_master_v1 (rows from grievance_category_master.csv / CategoryMaster)
+  - grievances_v1      (rows from mock_grievance_history.csv / GrievanceHistory + live tickets)
 
 Provides deterministic multi-collection RAG category/subcategory retrieval so new
 grievances match canonical CategoryMaster leaves accurately even when an LLM returns
@@ -92,8 +92,32 @@ def _department_vector_record(dept: Department) -> dict[str, Any]:
     }
 
 
-def _category_vector_record(cat: CategoryMaster) -> dict[str, Any]:
+def _parse_required_fields(raw: Any) -> list[str]:
+    if isinstance(raw, (list, tuple)):
+        return [str(v).strip() for v in raw if str(v).strip()]
+    return [part.strip() for part in str(raw or "").split("|") if part.strip()]
+
+
+def _load_csv_required_fields_map(datasets_dir: Path | None = None) -> dict[str, list[str]]:
+    """Read optional required_fields column from grievance_category_master.csv without modifying CategoryMaster schema."""
+    root = datasets_dir or get_settings().datasets_dir
+    if not root.is_dir():
+        return {}
+    try:
+        _, rows_cat, _ = _load_csv_rows(root, optional_history=True)
+    except Exception as exc:
+        logger.warning("Could not read required_fields from %s: %s", root, exc)
+        return {}
+    return {
+        row["category_id"].strip(): _parse_required_fields(row.get("required_fields", ""))
+        for row in rows_cat
+        if row.get("category_id") and row.get("required_fields") is not None
+    }
+
+
+def _category_vector_record(cat: CategoryMaster, *, required_fields: list[str] | None = None) -> dict[str, Any]:
     kws = " ".join(_CATEGORY_KEYWORDS.get(cat.category_id, ()))
+    req_fields = list(required_fields) if required_fields is not None else _parse_required_fields(getattr(cat, "required_fields", None))
     canonical = (
         f"{cat.category_id} {cat.category} {cat.subcategory} "
         f"{cat.responsible_department} {cat.policy_note or ''} {kws}"
@@ -116,6 +140,7 @@ def _category_vector_record(cat: CategoryMaster) -> dict[str, Any]:
         "policy_identity_hiding": bool(cat.identity_hiding),
         "auto_resolution_allowed": bool(cat.auto_resolution_allowed),
         "policy_note": cat.policy_note,
+        "required_fields": req_fields,
         "broad_location_taluka": "",
         "canonical_text": canonical,
         "embedding_version": get_embedding_version(),
@@ -123,20 +148,23 @@ def _category_vector_record(cat: CategoryMaster) -> dict[str, Any]:
 
 
 def ensure_reference_sql_seeded(db: Session, *, datasets_dir: Path | None = None) -> dict[str, int]:
-    """Idempotently populate empty Department, CategoryMaster, and GrievanceHistory tables from CSVs.
+    """Idempotently upsert Department and CategoryMaster rows and seed empty GrievanceHistory from CSVs.
 
-    Respects production provenance guard: synthetic mock_grievance_history.csv is NEVER
-    auto-seeded into SQL when APP_ENV=production.
+    Respects production provenance guard: synthetic CSV datasets are NEVER
+    auto-seeded or overwritten when APP_ENV=production.
     """
     settings = get_settings()
     is_prod = settings.app_env.strip().lower() == "production"
     root = datasets_dir or settings.datasets_dir
-    result = {"departments_added": 0, "categories_added": 0, "history_added": 0}
+    result = {
+        "departments_added": 0,
+        "departments_updated": 0,
+        "categories_added": 0,
+        "categories_updated": 0,
+        "history_added": 0,
+    }
 
-    dept_exists = db.query(Department).count() > 0
-    cat_exists = db.query(CategoryMaster).count() > 0
-    hist_exists = db.query(GrievanceHistory).count() > 0
-    if dept_exists and cat_exists and (hist_exists or is_prod):
+    if is_prod:
         return result
 
     if not root.is_dir():
@@ -144,93 +172,124 @@ def ensure_reference_sql_seeded(db: Session, *, datasets_dir: Path | None = None
         return result
 
     try:
-        rows_dept, rows_cat, rows_hist = _load_csv_rows(root, optional_history=is_prod)
+        rows_dept, rows_cat, rows_hist = _load_csv_rows(root, optional_history=True)
     except Exception as exc:
         logger.warning("Failed to read datasets from %s: %s", root, exc)
         return result
 
     now = datetime.now(timezone.utc)
-    if not dept_exists and rows_dept:
-        if is_prod:
-            logger.warning("Production Department table is empty; skipping synthetic CSV auto-seed.")
-        else:
-            for row in rows_dept:
-                did = row["department_id"].strip()
-                if db.get(Department, did) is not None:
-                    continue
+    if rows_dept:
+        existing_depts = {d.department_id: d for d in db.query(Department).all()}
+        for row in rows_dept:
+            did = row["department_id"].strip()
+            desired = {
+                "department_name": row["department_name"].strip(),
+                "service_scope": row["service_scope"].strip(),
+                "jurisdiction_type": row["jurisdiction_type"].strip(),
+                "jurisdiction_mapping": row["jurisdiction_mapping"].strip(),
+                "jurisdictions_json": _parse_jurisdictions(row["jurisdiction_mapping"].strip()),
+                "contact_channel": row["contact_channel"].strip(),
+                "mock_webhook_id": row["mock_webhook_id"].strip(),
+                "is_real_contact": _parse_bool(row["is_real_contact"]),
+                "notes": row["notes"].strip(),
+            }
+            existing = existing_depts.get(did)
+            if existing is None:
                 db.add(
                     Department(
                         department_id=did,
-                        department_name=row["department_name"].strip(),
-                        service_scope=row["service_scope"].strip(),
-                        jurisdiction_type=row["jurisdiction_type"].strip(),
-                        jurisdiction_mapping=row["jurisdiction_mapping"].strip(),
-                        jurisdictions_json=_parse_jurisdictions(row["jurisdiction_mapping"].strip()),
                         contact_email=row["contact_email"].strip().lower(),
-                        contact_channel=row["contact_channel"].strip(),
-                        mock_webhook_id=row["mock_webhook_id"].strip(),
-                        is_real_contact=_parse_bool(row["is_real_contact"]),
-                        notes=row["notes"].strip(),
                         supervisor_id=f"SUP-{did}",
                         is_active=True,
+                        **desired,
                     )
                 )
                 result["departments_added"] += 1
-            db.flush()
-            if db.get(DataAsset, "departments") is None:
-                db.add(
-                    DataAsset(
-                        asset_name="departments",
-                        filename="department_directory.csv",
-                        sha256=compute_input_hash(rows_dept),
-                        row_count=len(rows_dept),
-                        master_version=1,
-                        quality_report_json={"valid": True, "rows": len(rows_dept), "auto_seeded": True},
-                        loaded_at=now,
-                    )
+            else:
+                changed = False
+                for key, val in desired.items():
+                    if getattr(existing, key) != val:
+                        setattr(existing, key, val)
+                        changed = True
+                if changed:
+                    result["departments_updated"] += 1
+        db.info["bulk_unique_prechecked"] = True
+        db.flush()
+        db.info.pop("bulk_unique_prechecked", None)
+        dept_sha = compute_input_hash(rows_dept)
+        dept_asset = db.get(DataAsset, "departments")
+        if dept_asset is None:
+            db.add(
+                DataAsset(
+                    asset_name="departments",
+                    filename="department_directory.csv",
+                    sha256=dept_sha,
+                    row_count=len(rows_dept),
+                    master_version=1,
+                    quality_report_json={"valid": True, "rows": len(rows_dept), "auto_seeded": True},
+                    loaded_at=now,
                 )
+            )
+        elif dept_asset.sha256 != dept_sha or dept_asset.row_count != len(rows_dept):
+            dept_asset.sha256 = dept_sha
+            dept_asset.row_count = len(rows_dept)
+            dept_asset.quality_report_json = {"valid": True, "rows": len(rows_dept), "auto_seeded": True}
+            dept_asset.loaded_at = now
 
-    if not cat_exists and rows_cat:
-        if is_prod:
-            logger.warning("Production CategoryMaster table is empty; skipping synthetic CSV auto-seed.")
-        else:
-            for row in rows_cat:
-                cid = row["category_id"].strip()
-                if db.get(CategoryMaster, cid) is not None:
-                    continue
-                db.add(
-                    CategoryMaster(
-                        category_id=cid,
-                        category=row["category"].strip(),
-                        subcategory=row["subcategory"].strip(),
-                        responsible_department_id=row["responsible_department_id"].strip(),
-                        responsible_department=row["responsible_department"].strip(),
-                        default_assignee=row["default_assignee"].strip(),
-                        sla_days=int(row["sla_days"]),
-                        sensitive=_parse_bool(row["sensitive"]),
-                        identity_hiding=_parse_bool(row["identity_hiding"]),
-                        default_priority=row["default_priority"].strip().upper(),
-                        auto_resolution_allowed=_parse_bool(row["auto_resolution_allowed"]),
-                        policy_note=row["policy_note"].strip(),
-                        master_version=1,
-                    )
-                )
+    if rows_cat:
+        existing_cats = {c.category_id: c for c in db.query(CategoryMaster).all()}
+        for row in rows_cat:
+            cid = row["category_id"].strip()
+            desired = {
+                "category": row["category"].strip(),
+                "subcategory": row["subcategory"].strip(),
+                "responsible_department_id": row["responsible_department_id"].strip(),
+                "responsible_department": row["responsible_department"].strip(),
+                "default_assignee": row["default_assignee"].strip(),
+                "sla_days": int(row["sla_days"]),
+                "sensitive": _parse_bool(row["sensitive"]),
+                "identity_hiding": _parse_bool(row["identity_hiding"]),
+                "default_priority": row["default_priority"].strip().upper(),
+                "auto_resolution_allowed": _parse_bool(row["auto_resolution_allowed"]),
+                "policy_note": row["policy_note"].strip(),
+            }
+            existing = existing_cats.get(cid)
+            if existing is None:
+                db.add(CategoryMaster(category_id=cid, master_version=1, **desired))
                 result["categories_added"] += 1
-            db.flush()
-            if db.get(DataAsset, "category_master") is None:
-                db.add(
-                    DataAsset(
-                        asset_name="category_master",
-                        filename="grievance_category_master.csv",
-                        sha256=compute_input_hash(rows_cat),
-                        row_count=len(rows_cat),
-                        master_version=1,
-                        quality_report_json={"valid": True, "rows": len(rows_cat), "auto_seeded": True},
-                        loaded_at=now,
-                    )
+            else:
+                changed = False
+                for key, val in desired.items():
+                    if getattr(existing, key) != val:
+                        setattr(existing, key, val)
+                        changed = True
+                if changed:
+                    result["categories_updated"] += 1
+        db.info["bulk_unique_prechecked"] = True
+        db.flush()
+        db.info.pop("bulk_unique_prechecked", None)
+        cat_sha = compute_input_hash(rows_cat)
+        cat_asset = db.get(DataAsset, "category_master")
+        if cat_asset is None:
+            db.add(
+                DataAsset(
+                    asset_name="category_master",
+                    filename="grievance_category_master.csv",
+                    sha256=cat_sha,
+                    row_count=len(rows_cat),
+                    master_version=1,
+                    quality_report_json={"valid": True, "rows": len(rows_cat), "auto_seeded": True},
+                    loaded_at=now,
                 )
+            )
+        elif cat_asset.sha256 != cat_sha or cat_asset.row_count != len(rows_cat):
+            cat_asset.sha256 = cat_sha
+            cat_asset.row_count = len(rows_cat)
+            cat_asset.quality_report_json = {"valid": True, "rows": len(rows_cat), "auto_seeded": True}
+            cat_asset.loaded_at = now
 
-    if not hist_exists and rows_hist and not is_prod:
+    hist_exists = db.query(GrievanceHistory).count() > 0
+    if not hist_exists and rows_hist:
         for row in rows_hist:
             gid = row["grievance_id"].strip()
             if db.get(GrievanceHistory, gid) is not None:
@@ -295,7 +354,7 @@ def ensure_reference_sql_seeded(db: Session, *, datasets_dir: Path | None = None
     return result
 
 
-def reconcile_taxonomy_collections(db: Session, *, store: Any | None = None) -> dict[str, Any]:
+def reconcile_taxonomy_collections(db: Session, *, store: Any | None = None, datasets_dir: Path | None = None) -> dict[str, Any]:
     """Ensure departments_v1 and category_master_v1 exist and match SQL rows without unnecessary re-writes."""
     active_store = store if store is not None else get_vector_store()
     client = active_store.get_client()
@@ -332,7 +391,11 @@ def reconcile_taxonomy_collections(db: Session, *, store: Any | None = None) -> 
     cat_rows = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
     if cat_rows:
         active_store.ensure_collection(CATEGORY_MASTER_COLLECTION)
-        records = [_category_vector_record(c) for c in cat_rows]
+        req_fields_map = _load_csv_required_fields_map(datasets_dir)
+        records = [
+            _category_vector_record(c, required_fields=req_fields_map.get(c.category_id, []))
+            for c in cat_rows
+        ]
         existing = client.retrieve(
             collection_name=CATEGORY_MASTER_COLLECTION,
             ids=[active_store.point_id_for_case(r["case_id"]) for r in records],
@@ -409,7 +472,7 @@ def retrieve_category_candidates(
                     continue
                 if score > hist_top_scores.get(cid, 0.0):
                     hist_top_scores[cid] = score
-                if idx < 5:
+                if idx < 5 and score >= 0.35:
                     hist_hit_counts[cid] = hist_hit_counts.get(cid, 0) + 1
                     total_hist_votes += 1
                 origin = str(payload.get("data_origin") or "")
@@ -444,9 +507,11 @@ def retrieve_category_candidates(
         if not (l_score > 0.0 or c_vec >= 0.28 or h_top >= 0.40):
             continue
 
+        # Weight canonical taxonomy + lexical signals alongside quality-scaled history votes so
+        # newly added categories without historical rows are not drowned out by partial history matches.
         fused = min(
             0.97,
-            round(0.42 * h_top + 0.18 * h_vote_ratio + 0.25 * c_vec + 0.10 * d_vec + 0.15 * l_score, 4),
+            round(0.38 * c_vec + 0.10 * d_vec + 0.22 * l_score + 0.35 * h_top + 0.12 * h_vote_ratio * h_top, 4),
         )
         sources: list[str] = []
         if c_vec > 0:

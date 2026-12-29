@@ -499,8 +499,8 @@ def test_validate_datasets_and_migrate_dry_run_clis() -> None:
     datasets_dir = Path(__file__).resolve().parents[2] / "docs" / "datasets"
     rep = validate_datasets(datasets_dir)
     assert rep["ok"] is True
-    assert rep["counts"]["categories"] == 30
-    assert rep["counts"]["departments"] == 20
+    assert rep["counts"]["categories"] == 40
+    assert rep["counts"]["departments"] == 28
     assert rep["counts"]["history"] == 800
     assert rep["checks"]["category_to_department_fk_failures"] == 0
     assert rep["checks"]["history_to_category_fk_failures"] == 0

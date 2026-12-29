@@ -1670,10 +1670,19 @@ def _resolve_sse_user(request: Request, token: str | None, db: Session) -> User:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing SSE authentication token.")
     try:
         claims = decode_token(raw_token)
+        if claims.get("type") != "access":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User access token required.")
         uid = claims.get("sub")
         user = db.query(User).filter(User.user_id == uid, User.is_active.is_(True)).first()
         if user is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or not found.")
+        current_tv = int(getattr(user, "token_version", 0) or 0)
+        token_tv = claims.get("tv", 0)
+        try:
+            if int(token_tv) != current_tv:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked.")
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token version.") from exc
         return user
     except HTTPException:
         raise

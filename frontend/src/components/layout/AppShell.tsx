@@ -18,8 +18,9 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-
+  ShieldCheck,
   SlidersHorizontal,
+  Wifi,
   X,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/auth';
@@ -45,6 +46,8 @@ const COMMAND_CENTRE_NAV: NavItem[] = [
   { to: '/cmd/assets', label: 'Departments & Assets', icon: Database },
   { to: '/cmd/audit', label: 'Observability', icon: FileText },
   { to: '/cmd/reports', label: 'Reports', icon: ChartPie },
+  { to: '/cmd/security', label: 'AI Security Center', icon: ShieldCheck },
+  { to: '/cmd/connectivity', label: 'Follow-ups & Connectivity', icon: Wifi },
   { to: '/cmd/policy', label: 'Settings & policy', icon: SlidersHorizontal },
 ];
 

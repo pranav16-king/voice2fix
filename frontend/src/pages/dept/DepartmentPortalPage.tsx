@@ -46,6 +46,7 @@ import {
 } from '../../components/ui/Primitives';
 import { formatIstTimestamp, formatSlaCountdown } from '../../utils/formatters';
 import { AccountSecurityModal } from '../auth/AccountSecurityModal';
+import { HumanFollowupSection } from './HumanFollowupSection';
 import { DepartmentOverviewSection } from './DepartmentOverviewSection';
 import { DepartmentGeoSection } from './DepartmentGeoSection';
 import { DepartmentAnalyticsSection } from './DepartmentAnalyticsSection';
@@ -961,6 +962,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
               />
             </div>
           </div>
+          <HumanFollowupSection onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)} />
         </>
       ) : null}
 

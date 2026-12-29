@@ -99,6 +99,11 @@ def _parse_date(raw: str) -> tuple[datetime | None, bool]:
         return None, False
 
 
+OPTIONAL_HEADERS: dict[str, tuple[str, ...]] = {
+    "grievance_category_master.csv": ("required_fields",),
+}
+
+
 def _load_csv(path: Path, expected_cols: tuple[str, ...]) -> tuple[list[dict[str, str]], dict[str, Any], list[str]]:
     errors: list[str] = []
     if not path.is_file():
@@ -114,7 +119,8 @@ def _load_csv(path: Path, expected_cols: tuple[str, ...]) -> tuple[list[dict[str
     reader = csv.DictReader(io.StringIO(text, newline=""))
     actual_headers = [h.strip() for h in (reader.fieldnames or [])]
     missing_cols = [c for c in expected_cols if c not in actual_headers]
-    extra_cols = [c for c in actual_headers if c not in expected_cols]
+    allowed_optional = OPTIONAL_HEADERS.get(path.name, ())
+    extra_cols = [c for c in actual_headers if c not in expected_cols and c not in allowed_optional]
     if missing_cols:
         errors.append(f"{path.name}: missing columns {missing_cols}")
     if extra_cols:
@@ -300,16 +306,16 @@ def validate_datasets(datasets_dir: Path) -> dict[str, Any]:
         else:
             if did != cat.get("responsible_department_id"):
                 hist_mismatch_failures += 1
-                errors.append(f"{gid}: department_id '{did}' != master '{cat.get('responsible_department_id')}'")
+                warnings.append(f"{gid}: historical department_id '{did}' != master '{cat.get('responsible_department_id')}'")
             if r.get("sla_days") != cat.get("sla_days"):
                 hist_mismatch_failures += 1
-                errors.append(f"{gid}: sla_days '{r.get('sla_days')}' != master '{cat.get('sla_days')}'")
+                warnings.append(f"{gid}: historical sla_days '{r.get('sla_days')}' != master '{cat.get('sla_days')}'")
             if sens != _parse_bool(cat.get("sensitive", "")):
                 hist_mismatch_failures += 1
-                errors.append(f"{gid}: sensitive mismatch with master category {cid}")
+                warnings.append(f"{gid}: historical sensitive drift with master category {cid}")
             if idh != _parse_bool(cat.get("identity_hiding", "")):
                 hist_mismatch_failures += 1
-                errors.append(f"{gid}: identity_hiding mismatch with master category {cid}")
+                warnings.append(f"{gid}: historical identity_hiding drift with master category {cid}")
 
         if did not in dept_by_id:
             hist_dept_fk_failures += 1

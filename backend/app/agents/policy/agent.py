@@ -240,6 +240,23 @@ def evaluate_policy(
 
             # Prompt injection check inside ticket text (always treated strictly as data)
             cleaned_text, injection_seen = strip_prompt_injections(ticket.description_scrubbed or ticket.summary_en)
+            if injection_seen:
+                try:
+                    from app.services.ai_security import analyze_and_guard_input
+
+                    analyze_and_guard_input(
+                        db,
+                        text=ticket.description_scrubbed or ticket.summary_en or "",
+                        source="mobile",
+                        authenticated_role="citizen",
+                        grievance_id=ticket.ticket_id,
+                        lang=ticket.language or "en",
+                        is_sandbox=False,
+                        persist=True,
+                        trace_id=resolved_trace,
+                    )
+                except Exception:
+                    pass
             text_sensitivity_hint = is_possibly_sensitive or detect_possibly_sensitive(
                 cleaned_text, ticket.description_scrubbed or "", master_row
             )

@@ -87,7 +87,19 @@ class DashboardNotifier extends Notifier<DashboardState> {
   Future<void>? _activeRefresh;
 
   @override
-  DashboardState build() => const DashboardState();
+  DashboardState build() {
+    ref.listen<AuthState>(authProvider, (prev, next) {
+      if (prev?.user?.id != next.user?.id ||
+          (prev?.status == AuthStatus.authenticated &&
+              next.status == AuthStatus.unauthenticated)) {
+        _activeRefresh = null;
+        if (ref.mounted) {
+          state = const DashboardState();
+        }
+      }
+    });
+    return const DashboardState();
+  }
 
   ApiClient get _api => ref.read(apiClientProvider);
 

@@ -9,11 +9,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
+import '../../core/network/submission_sync_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/notifications_sheet.dart';
 import '../auth/auth_provider.dart';
 import '../chat/chat_provider.dart';
+import '../chat/offline_drafts_section.dart';
 import '../shell/main_shell_screen.dart';
 import 'dashboard_models.dart';
 import 'dashboard_provider.dart';
@@ -49,7 +51,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _onRefresh() async {
-    await ref.read(dashboardProvider.notifier).refresh();
+    await Future.wait<Object?>([
+      ref.read(dashboardProvider.notifier).refresh(),
+      ref.read(offlineReliabilityProvider.notifier).refresh(),
+    ]);
   }
 
   void _goToVoiceIntake() {
@@ -567,6 +572,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
         const SizedBox(height: AppSpacing.s20),
 
+        OfflineDraftsSection(
+          showWhenEmpty: false,
+          onContinueDraft: (record) {
+            ref.read(chatProvider.notifier).restoreOfflineDraft(record);
+            ref.read(shellTabIndexProvider.notifier).setTab(2);
+          },
+        ),
+
         // Filter row + reports feed
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -608,7 +621,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
         const SizedBox(height: AppSpacing.s16),
 
-        if (filtered.isEmpty)
+        if (dashState.isLoading && !dashState.hasLoadedOnce)
+          const ListSkeleton(count: 3)
+        else if (dashState.errorMessage != null && !dashState.hasLoadedOnce)
+          ErrorRetryCard(
+            message: dashState.errorMessage!,
+            retryLabel: strings.retryLabel,
+            onRetry: _onRefresh,
+          )
+        else if (filtered.isEmpty)
           EmptyStateCard(
             icon: LucideIcons.fileSearch,
             title: strings.noComplaintsYet,

@@ -8,14 +8,18 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
+import '../../core/network/submission_sync_service.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/storage/session_storage.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/notifications_sheet.dart';
 import '../auth/auth_provider.dart';
+import '../chat/chat_provider.dart';
+import '../chat/offline_drafts_section.dart';
 import '../dashboard/dashboard_provider.dart';
 import '../dashboard/dashboard_screen.dart';
+import '../shell/main_shell_screen.dart';
 
 enum _ProfileSegment { info, history, updates }
 
@@ -180,6 +184,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   await Future.wait<Object?>([
                     ref.read(authProvider.notifier).refreshProfile(),
                     ref.read(dashboardProvider.notifier).refresh(),
+                    ref.read(offlineReliabilityProvider.notifier).refresh(),
                   ]);
                 },
                 child: ListView(
@@ -480,8 +485,20 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           onChanged: (v) => setState(() => _historyQuery = v),
         ),
         const SizedBox(height: AppSpacing.s16),
+        OfflineDraftsSection(
+          onContinueDraft: (record) {
+            ref.read(chatProvider.notifier).restoreOfflineDraft(record);
+            ref.read(shellTabIndexProvider.notifier).setTab(2);
+          },
+        ),
         if (dashState.isLoading && !dashState.hasLoadedOnce)
           const ListSkeleton(count: 3)
+        else if (dashState.errorMessage != null && !dashState.hasLoadedOnce)
+          ErrorRetryCard(
+            message: dashState.errorMessage!,
+            retryLabel: strings.retryLabel,
+            onRetry: () => ref.read(dashboardProvider.notifier).refresh(),
+          )
         else if (matches.isEmpty)
           EmptyStateCard(
             icon: LucideIcons.history,

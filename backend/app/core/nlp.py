@@ -81,6 +81,62 @@ _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "private medical", "stigma", "private complaint", "hospital related private",
         "गोपनीय वैद्यकीय",
     ),
+    "C031": (
+        "broken bridge railing", "bridge railing", "bridge guardrail", "railing broken", "broken railing",
+        "damaged bridge", "bridge safety", "parapet wall", "pul", "pula", "kathada",
+        "पुलाचा कठडा", "पुलाचे रेलिंग", "कठडा तुटला", "पूल रेलिंग", "पुल की रेलिंग", "टूटी रेलिंग", "पुल का कठघरा",
+    ),
+    "C032": (
+        "tanker delivery missed", "tanker missed", "water tanker", "tanker not arrived", "no tanker",
+        "missed tanker", "tanker supply", "tanker late", "tanker",
+        "पाण्याचा टँकर", "टँकर आला नाही", "टँकर चुकला", "टँकर", "टैंकर नहीं आया", "पानी का टैंकर",
+    ),
+    "C033": (
+        "overflowing sewer", "sewer overflow", "sewer line", "sewage overflow", "sewage leak",
+        "manhole overflow", "manhole", "sewerage", "drainage overflow", "gatar overflow", "gutter overflow",
+        "सांडपाणी", "सांडपाण्याची लाईन", "मॅनहोल", "गटार ओसंडून", "सीवर ओवरफ्लो", "सीवर बह रहा", "मैनहोल", "गटर बह रहा",
+    ),
+    "C034": (
+        "fallen tree", "tree fallen", "uprooted tree", "tree branch", "fallen branch",
+        "blocking road tree", "collapsed tree", "tree fell", "jhad padle", "ped gira",
+        "झाड पडले", "पडलेले झाड", "झाडाची फांदी", "पेड़ गिर गया", "गिरा हुआ पेड़", "पेड़ की डाल",
+    ),
+    "C035": (
+        "inaccessible public building", "inaccessible", "accessibility", "wheelchair", "ramp missing",
+        "no ramp", "disabled access", "divyang", "lift not working", "handicap", "barrier free",
+        "दिव्यांग", "रॅम्प नाही", "रॅम्प", "व्हीलचेअर", "सार्वजनिक इमारत", "अगम्य",
+        "रैंप नहीं", "व्हीलचेयर", "सुगम्यता", "विकलांग",
+    ),
+    "C036": (
+        "medical waste dumping", "medical waste", "biomedical waste", "bio-medical", "hospital waste",
+        "syringe", "sharps", "expired medicine", "clinic waste", "infectious waste",
+        "वैद्यकीय कचरा", "बायोमेडिकल कचरा", "रुग्णालय कचरा", "सुया", "औषधी कचरा",
+        "मेडिकल कचरा", "अस्पताल का कचरा", "जैव चिकित्सा अपशिष्ट",
+    ),
+    "C037": (
+        "portal data exposure", "data exposure", "data leak", "data breach", "personal data exposed",
+        "website leak", "portal privacy", "aadhaar exposed", "cyber leak", "digital portal", "online portal",
+        "पोर्टल डेटा लीक", "डेटा लीक", "माहिती उघड", "डेटा सुरक्षा", "ऑनलाइन पोर्टल", "वेबसाइट डेटा",
+        "पोर्टल डेटा एक्सपोज", "डेटा उजागर",
+    ),
+    "C038": (
+        "faulty traffic signal", "traffic signal", "traffic light", "signal not working", "signal broken",
+        "red light stuck", "blinking signal", "junction signal", "crosswalk signal", "traffic signal issue",
+        "ट्रॅफिक सिग्नल", "सिग्नल बंद", "सिग्नल खराब", "चौक सिग्नल",
+        "ट्रैफिक सिग्नल", "ट्रैफिक लाइट", "बत्ती बंद",
+    ),
+    "C039": (
+        "crop survey delay", "crop survey", "e-pik pahani", "pik pahani", "panchnama",
+        "crop inspection", "crop loss survey", "kharif survey", "rabi survey", "faisal survey",
+        "पीक पाहणी", "ई-पीक पाहणी", "पीक सर्वेक्षण", "पंचनामा उशीर", "नुकसान भरपाई सर्वेक्षण",
+        "फसल सर्वेक्षण", "फसल सर्वे", "फसल नुकसान सर्वे",
+    ),
+    "C040": (
+        "school meal supply", "school meal", "mid-day meal", "midday meal", "mdm",
+        "school food", "poshan aahar", "ration for school", "school lunch",
+        "शालेय पोषण आहार", "मध्यान्ह भोजन", "पोषण आहार", "शाळेचे जेवण",
+        "मिड डे मील", "स्कूल भोजन", "मध्याह्न भोजन",
+    ),
 }
 
 _GATE_WARD_RE = re.compile(

@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/config/api_config.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/network/api_client.dart';
+import '../../core/network/submission_sync_service.dart';
+import '../../core/storage/offline_grievance_store.dart';
 import '../../core/storage/session_storage.dart';
 import '../../core/notifications/notification_service.dart';
 import '../auth/auth_provider.dart';
@@ -128,6 +130,8 @@ class ChatState {
     this.bufferedUtterance = '',
     this.agentMood = 'neutral',
     this.errorBanner,
+    this.reliabilityStatus,
+    this.reliabilityMessage,
   });
 
   final String sessionId;
@@ -166,6 +170,8 @@ class ChatState {
   final String bufferedUtterance;
   final String agentMood;
   final String? errorBanner;
+  final GrievanceReliabilityStatus? reliabilityStatus;
+  final String? reliabilityMessage;
 
   ChatState copyWith({
     String? sessionId,
@@ -209,6 +215,10 @@ class ChatState {
     String? agentMood,
     String? errorBanner,
     bool clearErrorBanner = false,
+    GrievanceReliabilityStatus? reliabilityStatus,
+    bool clearReliabilityStatus = false,
+    String? reliabilityMessage,
+    bool clearReliabilityMessage = false,
   }) {
     return ChatState(
       sessionId: sessionId ?? this.sessionId,
@@ -265,6 +275,12 @@ class ChatState {
       bufferedUtterance: bufferedUtterance ?? this.bufferedUtterance,
       agentMood: agentMood ?? this.agentMood,
       errorBanner: clearErrorBanner ? null : (errorBanner ?? this.errorBanner),
+      reliabilityStatus: clearReliabilityStatus
+          ? null
+          : (reliabilityStatus ?? this.reliabilityStatus),
+      reliabilityMessage: clearReliabilityMessage
+          ? null
+          : (reliabilityMessage ?? this.reliabilityMessage),
     );
   }
 }
@@ -1322,6 +1338,34 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         PauseSensitivity.fromPref(prefs?.getString(pauseSensitivityPrefKey));
 
     WidgetsBinding.instance.addObserver(this);
+    ref.listen<AuthState>(authProvider, (prev, next) {
+      final prevUserId = prev?.user?.id;
+      final nextUserId = next.user?.id;
+      final loggedOut = prev?.status == AuthStatus.authenticated &&
+          next.status == AuthStatus.unauthenticated;
+      if (loggedOut ||
+          (prevUserId != null &&
+              prevUserId.isNotEmpty &&
+              prevUserId != nextUserId)) {
+        _stopForegroundAudio();
+        _activeTurnCancel?.cancel('auth_changed');
+        _cancelTranscription();
+        _clearUtteranceBuffer();
+        _responseGenId++;
+        if (ref.mounted) {
+          state = ChatState(
+            sessionId: _newSessionId(),
+            categories: state.categories,
+            speechLangCode: state.speechLangCode,
+            responseLangMode: state.responseLangMode,
+            autoSpeakReplies: state.autoSpeakReplies,
+            liveTalkEnabled: state.liveTalkEnabled,
+            allowInterruptions: state.allowInterruptions,
+            pauseSensitivity: state.pauseSensitivity,
+          );
+        }
+      }
+    });
     ref.onDispose(() {
       WidgetsBinding.instance.removeObserver(this);
       _listenEpoch++;
@@ -1723,6 +1767,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
               DateTime.fromMillisecondsSinceEpoch(0),
           draftId: activeDraft.draftId,
         ));
+        _autoSaveActiveDraft(activeDraft);
       }
       messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
       final lastAssistant = messages.lastWhere(
@@ -3824,6 +3869,10 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     List<AgentTraceStep> parsedSteps = const <AgentTraceStep>[];
     LiveVoiceAnalysis? parsedAnalysis;
     GrievanceDraft? parsedDraft;
+    String? securityNotice;
+    List<String> blockedActions = const <String>[];
+    String? securityEventId;
+    var promptInjectionDetected = false;
 
     if (data is Map<String, dynamic>) {
       returnedSession = data['session_id']?.toString();
@@ -3843,6 +3892,23 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           ?.toString();
       speakText = data['speak_text']?.toString();
 
+      final rawTopNotice = data['security_notice']?.toString().trim();
+      if (rawTopNotice != null && rawTopNotice.isNotEmpty) {
+        securityNotice = rawTopNotice;
+      }
+      final rawTopEventId = data['security_event_id']?.toString().trim();
+      if (rawTopEventId != null && rawTopEventId.isNotEmpty) {
+        securityEventId = rawTopEventId;
+      }
+      promptInjectionDetected = data['prompt_injection_detected'] == true;
+      final rawTopBlocked = data['blocked_actions'];
+      if (rawTopBlocked is List) {
+        blockedActions = rawTopBlocked
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false);
+      }
+
       final rawSteps = data['agent_steps'];
       if (rawSteps is List) {
         parsedSteps = rawSteps
@@ -3856,6 +3922,28 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         parsedAnalysis = LiveVoiceAnalysis.fromJson(
           rawAnalysis,
           agentSteps: parsedSteps.isNotEmpty ? parsedSteps : null,
+          fallbackSecurityEventId: securityEventId,
+          fallbackPromptInjectionDetected: promptInjectionDetected,
+          fallbackSecurityNotice: securityNotice,
+          fallbackBlockedActions: blockedActions,
+        );
+        securityNotice ??= parsedAnalysis.securityNotice;
+        if (blockedActions.isEmpty && parsedAnalysis.blockedActions.isNotEmpty) {
+          blockedActions = parsedAnalysis.blockedActions;
+        }
+      } else if (securityNotice != null ||
+          blockedActions.isNotEmpty ||
+          promptInjectionDetected) {
+        parsedAnalysis = LiveVoiceAnalysis(
+          detectedLanguage: state.speechLangCode == 'auto'
+              ? _liveLanguage
+              : state.speechLangCode,
+          intent: returnedIntent ?? 'security_blocked',
+          agentSteps: parsedSteps,
+          securityEventId: securityEventId,
+          promptInjectionDetected: promptInjectionDetected,
+          securityNotice: securityNotice,
+          blockedActions: blockedActions,
         );
       }
 
@@ -3898,8 +3986,10 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
 
     final responseText = (botReply ?? '').trim().isNotEmpty
         ? botReply!.trim()
-        : (speakText ?? '').trim();
-    if (responseText.isNotEmpty) {
+        : ((speakText ?? '').trim().isNotEmpty
+            ? speakText!.trim()
+            : (securityNotice ?? '').trim());
+    if (responseText.isNotEmpty || blockedActions.isNotEmpty) {
       nextMessages.add(
         ChatMessage(
           id: 'MSG-B-${DateTime.now().microsecondsSinceEpoch}',
@@ -3911,6 +4001,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           intent: effIntent,
           analysis: parsedAnalysis,
           agentSteps: parsedSteps,
+          securityNotice: securityNotice,
+          blockedActions: blockedActions,
         ),
       );
     }
@@ -3931,6 +4023,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           agentSteps: parsedSteps,
         ),
       );
+      _autoSaveActiveDraft(parsedDraft);
     }
 
     final resolvedMood = (returnedMood == 'happy' ||
@@ -4498,7 +4591,59 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       return null;
     }
     final startedSession = state.sessionId;
-    state = state.copyWith(isConfirming: true, clearErrorBanner: true);
+    final userId = ref.read(authProvider).user?.id ?? '';
+    if (userId.isEmpty) {
+      state = state.copyWith(
+        errorBanner: 'Please sign in again before submitting your grievance.',
+      );
+      return null;
+    }
+    final offlineStore = ref.read(offlineGrievanceStoreProvider);
+    final syncService = ref.read(submissionSyncServiceProvider);
+    final submissionPayload = <String, dynamic>{
+      'draft_id': draftId,
+      'expected_version': openDraft.version,
+      'submit_anyway': false,
+      'category_id': openDraft.categoryId,
+      'category': openDraft.category,
+      'subcategory': openDraft.subcategory,
+      'department': openDraft.department,
+      'description': openDraft.description,
+      'location': openDraft.location,
+      'ward': openDraft.ward,
+      'urgency': openDraft.urgency.apiValue,
+      'language': openDraft.language,
+      'confirmed_by_citizen': true,
+    };
+    state = state.copyWith(
+      isConfirming: true,
+      clearErrorBanner: true,
+      reliabilityStatus: GrievanceReliabilityStatus.syncing,
+      clearReliabilityMessage: true,
+    );
+    _autoSaveActiveDraft(
+      openDraft,
+      status: GrievanceReliabilityStatus.syncing,
+    );
+    final pendingRecord = await offlineStore.enqueueOrGetPending(
+      draftId: draftId,
+      userId: userId,
+      payload: submissionPayload,
+      status: GrievanceReliabilityStatus.syncing,
+    );
+    if (!ref.mounted || state.sessionId != startedSession) {
+      await offlineStore.savePending(
+        pendingRecord.copyWith(
+          status: GrievanceReliabilityStatus.pendingSync,
+          clearNextRetryAt: true,
+        ),
+      );
+      await offlineStore.updateDraftStatus(
+        draftId,
+        GrievanceReliabilityStatus.draftSaved,
+      );
+      return null;
+    }
     try {
       final operationId = 'confirm:$draftId:${openDraft.version}';
       final api = _api;
@@ -4515,16 +4660,35 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         );
         data = response.data;
       } on ApiException catch (e) {
-        if (!ref.mounted || state.sessionId != startedSession) return null;
+        if (!ref.mounted || state.sessionId != startedSession) {
+          await offlineStore.updateDraftStatus(
+            draftId,
+            GrievanceReliabilityStatus.draftSaved,
+          );
+          return null;
+        }
         if (!e.isTimeout && !e.isNetworkError && e.statusCode != 409) rethrow;
-        // A timeout can occur after commit. Only check the owner's receipt.
-        final receipt = await api.get<dynamic>('/api/voice/operations/$operationId');
-        final result = receipt.data;
-        if (result is! Map<String, dynamic> || result['operation_id'] != operationId ||
-            result['status'] != 'COMMITTED' || result['ticket_id'] is! String) {
+        // A timeout/409 can occur after commit. Only check the owner's receipt
+        // and preserve the original error if receipt lookup fails or is absent.
+        Map<String, dynamic>? committedReceipt;
+        try {
+          final receipt =
+              await api.get<dynamic>('/api/voice/operations/$operationId');
+          final result = receipt.data;
+          if (result is Map<String, dynamic> &&
+              result['operation_id'] == operationId &&
+              result['status'] == 'COMMITTED' &&
+              result['ticket_id'] is String &&
+              (result['ticket_id'] as String).trim().isNotEmpty) {
+            committedReceipt = result;
+          }
+        } catch (_) {
+          committedReceipt = null;
+        }
+        if (committedReceipt == null) {
           rethrow;
         }
-        data = <String, dynamic>{'ticket_id': result['ticket_id']};
+        data = <String, dynamic>{'ticket_id': committedReceipt['ticket_id']};
       }
       if (!ref.mounted || state.sessionId != startedSession) return null;
       if (_openDraft?.draftId != draftId || _openDraft?.version != openDraft.version) {
@@ -4587,13 +4751,42 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       }
 
       if (ticketId.isEmpty) {
+        final now = DateTime.now().toUtc();
+        final nextAttempt = pendingRecord.attemptCount + 1;
+        await offlineStore.savePending(
+          pendingRecord.copyWith(
+            attemptCount: nextAttempt,
+            lastRetryAt: now,
+            nextRetryAt:
+                now.add(SubmissionSyncService.computeBackoff(nextAttempt)),
+            status: GrievanceReliabilityStatus.pendingSync,
+            lastError:
+                'No ticket number returned. Saved safely for verification.',
+          ),
+        );
+        await offlineStore.updateDraftStatus(
+          draftId,
+          GrievanceReliabilityStatus.pendingSync,
+          updatedAt: now,
+        );
+        unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
         state = state.copyWith(
             isConfirming: false,
             agentMood: 'sad',
+            reliabilityStatus: GrievanceReliabilityStatus.pendingSync,
+            reliabilityMessage:
+                'No ticket number returned. Your draft is saved safely — retry or check history.',
             errorBanner:
                 'No ticket number returned. Check your history before retrying.');
         return null;
       }
+      await offlineStore.removePending(pendingRecord.idempotencyKey);
+      await offlineStore.updateDraftStatus(
+        draftId,
+        GrievanceReliabilityStatus.submitted,
+      );
+      syncService.markOnlineConfirmed(ticketId);
+      unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
       final resolvedTicketId = ticketId;
       final rawServerDraft =
           data is Map<String, dynamic> ? data['draft'] : null;
@@ -4630,6 +4823,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         messages: nextMessages,
         isConfirming: false,
         agentMood: 'happy',
+        reliabilityStatus: GrievanceReliabilityStatus.submitted,
+        reliabilityMessage:
+            ReliabilityMessages.submittedSuccessWithTicket(resolvedTicketId),
       );
 
       final notif = CitizenNotification(
@@ -4656,18 +4852,103 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       return state.confirmedTicketId;
     } on ApiException catch (e) {
       if (!ref.mounted || state.sessionId != startedSession) return null;
+      final retryable = e.isNetworkError ||
+          e.isTimeout ||
+          (e.statusCode != null &&
+              (e.statusCode! >= 500 ||
+                  e.statusCode == 408 ||
+                  e.statusCode == 429));
+      if (retryable) {
+        final now = DateTime.now().toUtc();
+        final nextAttempt = pendingRecord.attemptCount + 1;
+        await offlineStore.savePending(
+          pendingRecord.copyWith(
+            attemptCount: nextAttempt,
+            lastRetryAt: now,
+            nextRetryAt:
+                now.add(SubmissionSyncService.computeBackoff(nextAttempt)),
+            status: GrievanceReliabilityStatus.pendingSync,
+            lastError: e.message,
+          ),
+        );
+        final draftState = (e.isNetworkError || e.isTimeout)
+            ? GrievanceReliabilityStatus.offline
+            : GrievanceReliabilityStatus.pendingSync;
+        await offlineStore.updateDraftStatus(
+          draftId,
+          draftState,
+          updatedAt: now,
+        );
+        if (e.isNetworkError || e.isTimeout) {
+          syncService.markOfflineSaved();
+        }
+        unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
+        state = state.copyWith(
+          isConfirming: false,
+          agentMood: 'neutral',
+          clearErrorBanner: true,
+          reliabilityStatus: GrievanceReliabilityStatus.pendingSync,
+          reliabilityMessage: ReliabilityMessages.offlineSaved,
+        );
+        return null;
+      }
+      // Non-retryable client/auth errors (including 409 Conflict & 401) must never spin or auto-retry.
+      if (e.statusCode == 401) {
+        await offlineStore.savePending(
+          pendingRecord.copyWith(
+            status: GrievanceReliabilityStatus.pendingSync,
+            clearNextRetryAt: true,
+            lastError: e.message,
+          ),
+        );
+        await offlineStore.updateDraftStatus(
+          draftId,
+          GrievanceReliabilityStatus.draftSaved,
+        );
+        unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
+      } else {
+        await offlineStore.removePending(pendingRecord.idempotencyKey);
+        await offlineStore.updateDraftStatus(
+          draftId,
+          GrievanceReliabilityStatus.draftSaved,
+        );
+        unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
+      }
       state = state.copyWith(
         isConfirming: false,
         agentMood: 'sad',
+        reliabilityStatus: GrievanceReliabilityStatus.draftSaved,
+        clearReliabilityMessage: true,
         errorBanner: e.message,
       );
       return null;
     } catch (_) {
       if (!ref.mounted || state.sessionId != startedSession) return null;
+      final now = DateTime.now().toUtc();
+      final nextAttempt = pendingRecord.attemptCount + 1;
+      await offlineStore.savePending(
+        pendingRecord.copyWith(
+          attemptCount: nextAttempt,
+          lastRetryAt: now,
+          nextRetryAt:
+              now.add(SubmissionSyncService.computeBackoff(nextAttempt)),
+          status: GrievanceReliabilityStatus.pendingSync,
+          lastError: ReliabilityMessages.offlineSaved,
+        ),
+      );
+      await offlineStore.updateDraftStatus(
+        draftId,
+        GrievanceReliabilityStatus.offline,
+        updatedAt: now,
+      );
+      syncService.markOfflineSaved();
+      unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
       state = state.copyWith(
         isConfirming: false,
-        agentMood: 'sad',
-        errorBanner: 'Unable to submit grievance right now. Please try again.',
+        agentMood: 'neutral',
+        clearErrorBanner: true,
+        reliabilityStatus: GrievanceReliabilityStatus.pendingSync,
+        reliabilityMessage: ReliabilityMessages.offlineSaved,
       );
       return null;
     }
@@ -4702,7 +4983,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         activeDraft: cancelled,
         messages: nextMessages,
         isModifying: false,
+        clearReliabilityStatus: true,
+        clearReliabilityMessage: true,
       );
+      await ref.read(offlineGrievanceStoreProvider).deleteDraft(draftId);
+      unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
       return true;
     } on ApiException catch (e) {
       if (!ref.mounted) return false;
@@ -4969,6 +5254,94 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       _serverVoiceCaps?.serverTtsAvailable == true &&
       _serverVoiceCaps?.aecSupported == true;
 
+  void _autoSaveActiveDraft(
+    GrievanceDraft draft, {
+    GrievanceReliabilityStatus status = GrievanceReliabilityStatus.draftSaved,
+  }) {
+    if (draft.draftId.trim().isEmpty ||
+        draft.isCancelled ||
+        draft.isConfirmed ||
+        draft.status.toUpperCase() == 'SUBMITTED') {
+      return;
+    }
+    final userId = ref.read(authProvider).user?.id ?? '';
+    if (userId.isEmpty) {
+      return;
+    }
+    final record = OfflineDraftRecord.fromGrievanceDraft(
+      draft,
+      userId: userId,
+      status: status,
+    );
+    unawaited(ref.read(offlineReliabilityProvider.notifier).saveDraft(record));
+  }
+
+  /// Removes the active draft from chat state when deleted via Saved Drafts.
+  void clearActiveDraftIfMatches(String draftId) {
+    if (state.activeDraft?.draftId != draftId) return;
+    final cleaned =
+        state.messages.where((m) => m.draftId != draftId).toList();
+    state = state.copyWith(
+      clearDraft: true,
+      messages: cleaned,
+      clearReliabilityStatus: true,
+      clearReliabilityMessage: true,
+    );
+  }
+
+  /// Restores a locally saved draft into chat without generating a new draft ID.
+  void restoreOfflineDraft(OfflineDraftRecord record) {
+    final activeUserId = ref.read(authProvider).user?.id ?? '';
+    if (activeUserId.isNotEmpty &&
+        record.userId.isNotEmpty &&
+        record.userId != activeUserId) {
+      return;
+    }
+    if (activeUserId.isNotEmpty && record.userId.isEmpty) {
+      return;
+    }
+    final restored = record.toGrievanceDraft();
+    final sessionId = restored.sessionId.trim().isNotEmpty
+        ? restored.sessionId
+        : state.sessionId;
+    final sameSession = sessionId == state.sessionId;
+    final cleaned = sameSession
+        ? state.messages.where((m) => m.kind != ChatMessageKind.draft).toList()
+        : <ChatMessage>[];
+    cleaned.add(
+      ChatMessage(
+        id: 'MSG-DRF-${restored.draftId}-v${restored.version}',
+        sender: ChatSender.bot,
+        kind: ChatMessageKind.draft,
+        timestamp: record.updatedAt.toLocal(),
+        draftId: restored.draftId,
+      ),
+    );
+    final restoredStatus =
+        record.submissionStatus == GrievanceReliabilityStatus.syncing
+            ? GrievanceReliabilityStatus.pendingSync
+            : record.submissionStatus;
+    final restoredMsg = switch (restoredStatus) {
+      GrievanceReliabilityStatus.offline => ReliabilityMessages.offlineSaved,
+      GrievanceReliabilityStatus.pendingSync =>
+        'Saved safely and awaiting server confirmation.',
+      _ => null,
+    };
+    state = state.copyWith(
+      sessionId: sessionId,
+      activeDraft: restored,
+      messages: cleaned,
+      clearErrorBanner: true,
+      clearConfirmedTicket: true,
+      isSending: false,
+      isConfirming: false,
+      isModifying: false,
+      reliabilityStatus: restoredStatus,
+      reliabilityMessage: restoredMsg,
+      clearReliabilityMessage: restoredMsg == null,
+    );
+  }
+
   void _syncDraftIntoMessages(GrievanceDraft updatedDraft, {String? botNote}) {
     final cleaned =
         state.messages.where((m) => m.kind != ChatMessageKind.draft).toList();
@@ -4995,7 +5368,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     state = state.copyWith(
       activeDraft: updatedDraft,
       messages: cleaned,
+      reliabilityStatus: GrievanceReliabilityStatus.draftSaved,
     );
+    _autoSaveActiveDraft(updatedDraft);
   }
 }
 

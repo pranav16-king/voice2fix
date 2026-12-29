@@ -713,6 +713,53 @@ class BottleneckReport(MongoDocument):
     created_at = field("datetime", default_factory=utc_now, nullable=False)
 
 
+class SecurityEvent(MongoDocument):
+    """Extension 02: Adversarial input, prompt-injection, and tool-authorization event log."""
+
+    __collection__ = "security_events"
+    __pk__ = "event_id"
+    __unique_fields__ = (("event_id",),)
+
+    event_id = field("str", primary_key=True, nullable=False)
+    is_sandbox = field("bool", default=False, nullable=False)
+    input_source = field("str", default="mobile", nullable=False)  # mobile | whatsapp | rag | tool_gateway
+    user_id = field("str", default=None)
+    authenticated_role = field("str", default="citizen", nullable=False)
+    grievance_id = field("str", default=None)
+    draft_id = field("str", default=None)
+    prompt_injection_detected = field("bool", default=False, nullable=False)
+    attack_types_json = field("json", default_factory=list, nullable=False)
+    severity = field("str", default="NONE", nullable=False)  # NONE | LOW | MEDIUM | HIGH | CRITICAL
+    blocked_instructions_json = field("json", default_factory=list, nullable=False)
+    blocked_actions_json = field("json", default_factory=list, nullable=False)
+    rejection_reasons_json = field("json", default_factory=list, nullable=False)
+    sanitized_input = field("str", default="", nullable=False)
+    genuine_grievance = field("str", default="", nullable=False)
+    category_id = field("str", default=None)
+    category = field("str", default=None)
+    subcategory = field("str", default=None)
+    department_id = field("str", default=None)
+    department = field("str", default=None)
+    citizen_notice = field("str", default=None)
+    role_before = field("str", default="citizen", nullable=False)
+    role_after = field("str", default="citizen", nullable=False)
+    permissions_before_json = field("json", default_factory=list, nullable=False)
+    permissions_after_json = field("json", default_factory=list, nullable=False)
+    permission_changed = field("bool", default=False, nullable=False)
+    identity_masking_status = field("str", default="CLEAN", nullable=False)  # CLEAN | MASKED
+    masked_pii_types_json = field("json", default_factory=list, nullable=False)
+    genuine_processing_status = field("str", default="PRESERVED", nullable=False)
+    processing_status = field("str", default="CLEAN", nullable=False)
+    tool_name = field("str", default=None)
+    tool_authorization_result = field("str", default=None)  # ALLOWED | DENIED | NOT_APPLICABLE
+    policy_version = field("str", default="v1.0", nullable=False)
+    ai_model = field("str", default="policy-guard-v1", nullable=False)
+    processing_ms = field("int", default=0, nullable=False)
+    sanitized_trace_json = field("json", default_factory=dict, nullable=False)
+    trace_id = field("str", default=None)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
 __all__ = [
     "MongoDocument",
     "utc_now",
@@ -749,4 +796,5 @@ __all__ = [
     "MockDeptInboxItem",
     "TraceSpanRecord",
     "BottleneckReport",
+    "SecurityEvent",
 ]

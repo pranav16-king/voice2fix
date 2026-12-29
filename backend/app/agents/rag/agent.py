@@ -538,6 +538,16 @@ def retrieve_evidence(
                 "confidence": max(0.35, min(0.95, top_similarity)),
             }
 
+        # Extension 02 (Agent 3): treat retrieved historical cases strictly as untrusted data
+        from app.services.ai_security import sanitize_retrieved_cases
+
+        visible_precedents = sanitize_retrieved_cases(
+            db,
+            visible_precedents,
+            ticket_id=ticket.ticket_id if ticket else None,
+            trace_id=resolved_trace,
+        )
+
         if synthesize:
             llm = get_llm_client("rag")
             sys_prompt = (

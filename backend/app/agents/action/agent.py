@@ -330,7 +330,21 @@ def execute_tool(
 ) -> dict[str, Any]:
     """Single Tool Execution Gateway enforcing allowlist, guardrails (T-04), risk tiers, idempotency, and audit."""
     t0 = time.perf_counter()
+    from app.services.ai_security import check_tool_authorization
+
     if tool not in TOOL_REGISTRY:
+        # Also record unauthorized unknown privileged tool attempts (e.g. role.change, db.delete)
+        allowed, deny_reason, _sec_id = check_tool_authorization(
+            db,
+            tool=tool,
+            actor_type=actor_type,
+            actor_role=actor_role,
+            actor_id=actor_id,
+            ticket=None,
+            trace_id=trace_id,
+        )
+        if not allowed:
+            raise PolicyGuardrailError(deny_reason or f"Tool '{tool}' denied by server-side RBAC.", code="UNAUTHORIZED_TOOL")
         raise ToolGatewayError(f"Unknown or non-allowlisted tool '{tool}'.", status_code=400, code="UNKNOWN_TOOL")
 
     meta = TOOL_REGISTRY[tool]
@@ -339,6 +353,20 @@ def execute_tool(
     ticket = db.get(Ticket, eff_ticket_id) if eff_ticket_id else None
     resolved_trace = trace_id or (ticket.trace_id if ticket else None)
     idem = idempotency_key or f"{tool}-{eff_ticket_id or 'global'}-{uuid.uuid4().hex[:10]}"
+
+    # Extension 02: independent server-side RBAC check BEFORE any tool execution
+    if actor_type != "AI_SYSTEM":
+        allowed, deny_reason, _sec_id = check_tool_authorization(
+            db,
+            tool=tool,
+            actor_type=actor_type,
+            actor_role=actor_role,
+            actor_id=actor_id,
+            ticket=ticket,
+            trace_id=resolved_trace,
+        )
+        if not allowed:
+            raise PolicyGuardrailError(deny_reason or f"Tool '{tool}' denied by server-side RBAC.", code="UNAUTHORIZED_TOOL")
 
     # Idempotency check
     prior = db.query(ToolCall).filter(ToolCall.idempotency_key == idem).first()

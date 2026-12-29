@@ -10,6 +10,8 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/config/api_config.dart';
 import '../../core/network/api_client.dart';
+import '../../core/network/submission_sync_service.dart';
+import '../../core/storage/offline_grievance_store.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/theme/app_tokens.dart';
@@ -24,6 +26,7 @@ import 'chat_models.dart';
 import 'chat_provider.dart';
 import 'draft_card_widget.dart';
 import 'modify_draft_screen.dart';
+import 'offline_status_chip.dart';
 import 'voice_3d_assistant_sheet.dart';
 import 'voice_hardware_service.dart';
 import 'draft_location.dart';
@@ -781,6 +784,15 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final chatState = ref.watch(chatProvider);
+    final reliability = ref.watch(offlineReliabilityProvider);
+    final activeReliabilityStatus = chatState.reliabilityStatus ??
+        (reliability.isOffline
+            ? GrievanceReliabilityStatus.offline
+            : (reliability.pendingSubmissions.isNotEmpty
+                ? GrievanceReliabilityStatus.pendingSync
+                : null));
+    final activeReliabilityMessage =
+        chatState.reliabilityMessage ?? reliability.statusMessage;
     final pending = chatState.messages.where((m) => m.isPending).lastOrNull;
     final currentDraft = chatState.activeDraft;
     final creatingDraft = chatState.isSending &&
@@ -921,6 +933,40 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                               ],
                             ),
                           ),
+                          if (activeReliabilityStatus != null ||
+                              (activeReliabilityMessage != null &&
+                                  activeReliabilityMessage.trim().isNotEmpty))
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                AppSpacing.s20,
+                                0,
+                                AppSpacing.s20,
+                                AppSpacing.s4,
+                              ),
+                              child: Row(
+                                children: [
+                                  if (activeReliabilityStatus != null)
+                                    OfflineStatusChip(
+                                      status: activeReliabilityStatus,
+                                    ),
+                                  if (activeReliabilityMessage != null &&
+                                      activeReliabilityMessage
+                                          .trim()
+                                          .isNotEmpty) ...[
+                                    const SizedBox(width: AppSpacing.s8),
+                                    Expanded(
+                                      child: Text(
+                                        activeReliabilityMessage,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.appText.bodySmall
+                                            ?.copyWith(fontSize: 11),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                           if (chatState.errorBanner != null)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(
@@ -1544,8 +1590,31 @@ class _TextMessageBubble extends StatelessWidget {
                     ],
                   ),
                   if (!isUser &&
+                      (((message.securityNotice ??
+                                      message.analysis?.securityNotice)
+                                  ?.trim()
+                                  .isNotEmpty ??
+                              false) ||
+                          message.blockedActions.isNotEmpty ||
+                          (message.analysis?.blockedActions.isNotEmpty ??
+                              false) ||
+                          (message.analysis?.isSecurityBlocked ?? false))) ...[
+                    const SizedBox(height: AppSpacing.s8),
+                    _SecurityNoticePill(
+                      messageText: message.text,
+                      notice: (message.securityNotice ??
+                              message.analysis?.securityNotice)
+                          ?.trim(),
+                      blockedActions: message.blockedActions.isNotEmpty
+                          ? message.blockedActions
+                          : (message.analysis?.blockedActions ??
+                              const <String>[]),
+                    ),
+                  ],
+                  if (!isUser &&
                       message.analysis != null &&
-                      !message.analysis!.isQuery) ...[
+                      !message.analysis!.isQuery &&
+                      !message.analysis!.isSecurityBlocked) ...[
                     const SizedBox(height: AppSpacing.s8),
                     _LiveAnalysisSummaryPill(
                       analysis: message.analysis!,
@@ -2525,6 +2594,112 @@ class _FormattedChatText extends StatelessWidget {
     }
     return Text.rich(
       TextSpan(style: style, children: spans),
+    );
+  }
+}
+
+class _SecurityNoticePill extends StatelessWidget {
+  const _SecurityNoticePill({
+    required this.messageText,
+    required this.notice,
+    required this.blockedActions,
+  });
+
+  final String messageText;
+  final String? notice;
+  final List<String> blockedActions;
+
+  static String _humanizeAction(String raw) {
+    final cleaned = raw.trim().replaceAll('_', ' ').replaceAll(':', ' · ');
+    if (cleaned.isEmpty) return raw;
+    return cleaned
+        .toLowerCase()
+        .split(' ')
+        .where((w) => w.isNotEmpty)
+        .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final trimmedNotice = notice?.trim() ?? '';
+    final showNoticeBody = trimmedNotice.isNotEmpty &&
+        !messageText.toLowerCase().contains(trimmedNotice.toLowerCase());
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.s8),
+      decoration: BoxDecoration(
+        color: colors.warningBg,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: colors.amber700.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(LucideIcons.shieldAlert, size: 13, color: colors.amber700),
+              const SizedBox(width: AppSpacing.s4),
+              Expanded(
+                child: Text(
+                  blockedActions.isNotEmpty
+                      ? 'Unauthorized action blocked'
+                      : 'Security notice',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.appText.bodySmall?.copyWith(
+                    color: colors.amber700,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (showNoticeBody) ...[
+            const SizedBox(height: 4),
+            Text(
+              trimmedNotice,
+              style: context.appText.bodySmall?.copyWith(
+                color: colors.textPrimary,
+              ),
+            ),
+          ],
+          if (blockedActions.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: blockedActions
+                  .map(
+                    (code) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(AppRadius.full),
+                        border: Border.all(
+                          color: colors.danger.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Text(
+                        _humanizeAction(code),
+                        style: context.appText.labelSmall?.copyWith(
+                          color: colors.danger,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

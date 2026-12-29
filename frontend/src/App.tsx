@@ -38,6 +38,12 @@ const AuditTracesPage = lazy(() =>
 const PolicyConfigPage = lazy(() =>
   import('./pages/cmd/PolicyConfigPage').then((m) => ({ default: m.PolicyConfigPage })),
 );
+const AiSecurityCenterPage = lazy(() =>
+  import('./pages/cmd/AiSecurityCenterPage').then((m) => ({ default: m.AiSecurityCenterPage })),
+);
+const FollowupsConnectivityPage = lazy(() =>
+  import('./pages/cmd/FollowupsConnectivityPage').then((m) => ({ default: m.FollowupsConnectivityPage })),
+);
 
 const COMMAND_CENTRE_ROLES: UserRole[] = [
   'admin',
@@ -120,6 +126,8 @@ export const App: React.FC = () => {
           <Route path="/cmd/actions" element={<ActionsOutboxPage />} />
           <Route path="/cmd/assets" element={<DepartmentsAssetsPage />} />
           <Route path="/cmd/audit" element={<AuditTracesPage />} />
+          <Route path="/cmd/security" element={<AiSecurityCenterPage />} />
+          <Route path="/cmd/connectivity" element={<FollowupsConnectivityPage />} />
           <Route path="/cmd/policy" element={<PolicyConfigPage />} />
         </Route>
 

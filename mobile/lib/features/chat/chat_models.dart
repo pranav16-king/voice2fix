@@ -860,6 +860,10 @@ class LiveVoiceAnalysis {
     this.sttProvider = 'text_input',
     this.model = '',
     this.agentSteps = const <AgentTraceStep>[],
+    this.securityEventId,
+    this.promptInjectionDetected = false,
+    this.securityNotice,
+    this.blockedActions = const <String>[],
   });
 
   final String detectedLanguage;
@@ -874,12 +878,26 @@ class LiveVoiceAnalysis {
   final String sttProvider;
   final String model;
   final List<AgentTraceStep> agentSteps;
+  final String? securityEventId;
+  final bool promptInjectionDetected;
+  final String? securityNotice;
+  final List<String> blockedActions;
 
   bool get isQuery => intent.trim().toLowerCase() == 'query';
+  bool get isSecurityBlocked =>
+      intent.trim().toLowerCase() == 'security_blocked';
+  bool get hasSecurityWarning =>
+      promptInjectionDetected ||
+      (securityNotice != null && securityNotice!.trim().isNotEmpty) ||
+      blockedActions.isNotEmpty;
 
   factory LiveVoiceAnalysis.fromJson(
     Map<String, dynamic> json, {
     List<AgentTraceStep>? agentSteps,
+    String? fallbackSecurityEventId,
+    bool fallbackPromptInjectionDetected = false,
+    String? fallbackSecurityNotice,
+    List<String> fallbackBlockedActions = const <String>[],
   }) {
     final parsedSteps = agentSteps ??
         (json['agent_steps'] is List
@@ -888,6 +906,17 @@ class LiveVoiceAnalysis {
                 .map(AgentTraceStep.fromJson)
                 .toList(growable: false)
             : const <AgentTraceStep>[]);
+    final rawBlocked = json['blocked_actions'];
+    final parsedBlocked = rawBlocked is List
+        ? rawBlocked
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final rawNotice = json['security_notice']?.toString().trim();
+    final rawEventId = json['security_event_id']?.toString().trim();
+    final fallbackNotice = fallbackSecurityNotice?.trim();
+    final fallbackEventId = fallbackSecurityEventId?.trim();
     return LiveVoiceAnalysis(
       detectedLanguage: (json['detected_language'] ?? 'en').toString(),
       intent: (json['intent'] ?? 'grievance').toString(),
@@ -903,6 +932,21 @@ class LiveVoiceAnalysis {
       sttProvider: (json['stt_provider'] ?? 'text_input').toString(),
       model: (json['model'] ?? '').toString(),
       agentSteps: parsedSteps,
+      securityEventId: (rawEventId != null && rawEventId.isNotEmpty)
+          ? rawEventId
+          : (fallbackEventId != null && fallbackEventId.isNotEmpty
+              ? fallbackEventId
+              : null),
+      promptInjectionDetected: json['prompt_injection_detected'] == true ||
+          fallbackPromptInjectionDetected,
+      securityNotice: (rawNotice != null && rawNotice.isNotEmpty)
+          ? rawNotice
+          : (fallbackNotice != null && fallbackNotice.isNotEmpty
+              ? fallbackNotice
+              : null),
+      blockedActions: parsedBlocked.isNotEmpty
+          ? parsedBlocked
+          : fallbackBlockedActions,
     );
   }
 }
@@ -962,6 +1006,8 @@ class ChatMessage {
     this.queuedOffline = false,
     this.isVoiceTurn = false,
     this.voiceReplyOnly = false,
+    this.securityNotice,
+    this.blockedActions = const <String>[],
   });
 
   final String id;
@@ -984,6 +1030,8 @@ class ChatMessage {
   final bool queuedOffline;
   final bool isVoiceTurn;
   final bool voiceReplyOnly;
+  final String? securityNotice;
+  final List<String> blockedActions;
 
   factory ChatMessage.fromStoredJson(Map<String, dynamic> json) {
     final metadata = json['metadata'] is Map<String, dynamic>
@@ -1011,6 +1059,22 @@ class ChatMessage {
         : const <AgentTraceStep>[];
     final rawAnalysis = metadata['analysis'];
     final rawLiveTicket = json['live_ticket'];
+    final rawNotice = (metadata['security_notice'] ??
+            (rawAnalysis is Map<String, dynamic>
+                ? rawAnalysis['security_notice']
+                : null))
+        ?.toString()
+        .trim();
+    final rawBlocked = metadata['blocked_actions'] ??
+        (rawAnalysis is Map<String, dynamic>
+            ? rawAnalysis['blocked_actions']
+            : null);
+    final blockedActions = rawBlocked is List
+        ? rawBlocked
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
     return ChatMessage(
       id: (json['id'] ?? '').toString(),
       sender: sender,
@@ -1022,7 +1086,12 @@ class ChatMessage {
       speakText: metadata['speak_text']?.toString(),
       intent: metadata['intent']?.toString(),
       analysis: rawAnalysis is Map<String, dynamic>
-          ? LiveVoiceAnalysis.fromJson(rawAnalysis, agentSteps: steps)
+          ? LiveVoiceAnalysis.fromJson(
+              rawAnalysis,
+              agentSteps: steps,
+              fallbackSecurityNotice: rawNotice,
+              fallbackBlockedActions: blockedActions,
+            )
           : null,
       agentSteps: steps,
       draftId: metadata['draft_id']?.toString(),
@@ -1033,6 +1102,9 @@ class ChatMessage {
           : null,
       isVoiceTurn: sender == ChatSender.user && wasVoiceSource,
       voiceReplyOnly: sender == ChatSender.bot && wasVoiceSource,
+      securityNotice:
+          (rawNotice != null && rawNotice.isNotEmpty) ? rawNotice : null,
+      blockedActions: blockedActions,
     );
   }
 
@@ -1053,6 +1125,8 @@ class ChatMessage {
     bool? queuedOffline,
     bool? isVoiceTurn,
     bool? voiceReplyOnly,
+    String? securityNotice,
+    List<String>? blockedActions,
   }) {
     return ChatMessage(
       id: id,
@@ -1075,6 +1149,8 @@ class ChatMessage {
       queuedOffline: queuedOffline ?? this.queuedOffline,
       isVoiceTurn: isVoiceTurn ?? this.isVoiceTurn,
       voiceReplyOnly: voiceReplyOnly ?? this.voiceReplyOnly,
+      securityNotice: securityNotice ?? this.securityNotice,
+      blockedActions: blockedActions ?? this.blockedActions,
     );
   }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -873,6 +874,7 @@ def process_intake_message(
     intent_ms: int | None = None,
     intent_reason: str | None = None,
     progress_id: str | None = None,
+    security_checked: bool = False,
 ) -> dict[str, Any]:
     """Route general queries via AI LLM cleanly OR extract structured Grievance Draft via AI agents."""
     t0 = time.perf_counter()
@@ -882,9 +884,60 @@ def process_intake_message(
     if not raw_text:
         raise ValueError("Complaint text cannot be empty.")
 
-    cleaned_text, injection_seen = strip_prompt_injections(raw_text)
-    explicit_hint = _normalize_concrete_lang(language_hint)
     sess_id = session_id or f"SES-{uuid.uuid4().hex[:12].upper()}"
+    cleaned_text, injection_seen = strip_prompt_injections(raw_text)
+    security_result: dict[str, Any] | None = None
+    if not security_checked:
+        try:
+            from app.services.ai_security import analyze_and_guard_input
+
+            security_result = analyze_and_guard_input(
+                db,
+                text=raw_text,
+                source="mobile",
+                user_id=user.user_id,
+                authenticated_role=user.role,
+                draft_id=draft_id,
+                lang=_normalize_concrete_lang(response_language) or _normalize_concrete_lang(language_hint) or user.preferred_language or "en",
+                is_sandbox=False,
+                persist=True,
+                persist_clean=False,
+            )
+            if security_result.get("prompt_injection_detected"):
+                injection_seen = True
+                if security_result.get("genuine_grievance"):
+                    cleaned_text = str(security_result["genuine_grievance"])
+                else:
+                    sec_msg = str(security_result.get("citizen_notice") or "I cannot process unauthorized instructions.")
+                    ask_msg = f"{sec_msg} Please describe the actual civic issue you want to report."
+                    return {
+                        "session_id": sess_id,
+                        "intent": "security_blocked",
+                        "is_grievance": False,
+                        "draft": None,
+                        "bot_message": ask_msg,
+                        "speak_text": ask_msg,
+                        "analysis": {
+                            "intent": "security_blocked",
+                            "security_event_id": security_result.get("event_id"),
+                            "prompt_injection_detected": True,
+                            "blocked_actions": list(security_result.get("blocked_actions") or []),
+                            "security_notice": sec_msg,
+                        },
+                        "agent_steps": [],
+                        "agent_emotion": "neutral",
+                        "trace_id": security_result.get("trace_id"),
+                        "prompt_for_photo_optional": False,
+                        "security_event_id": security_result.get("event_id"),
+                        "security_notice": sec_msg,
+                        "blocked_actions": list(security_result.get("blocked_actions") or []),
+                    }
+        except Exception as exc:
+            logging.getLogger("voice2fix.intake").warning(
+                "AI security guard failed during intake (%s)", type(exc).__name__
+            )
+            security_result = None
+    explicit_hint = _normalize_concrete_lang(language_hint)
 
     existing_draft = db.get(Draft, draft_id) if draft_id else None
     open_session_drafts: list[Draft] = []
@@ -1732,6 +1785,10 @@ def process_intake_message(
 
     bot_msg = live_reply["bot_message"]
     speak_text = live_reply["speak_text"]
+    sec_notice = str((security_result or {}).get("citizen_notice") or "").strip()
+    if sec_notice and sec_notice not in bot_msg:
+        bot_msg = f"{sec_notice}\n\n{bot_msg}".strip()
+        speak_text = f"{sec_notice} {speak_text}".strip()
     if sens_hint:
         sens_notes = {
             "mr": " टीप: ही संवेदनशील तक्रार अधिकृत अधिकाऱ्यांकडून गोपनीयपणे हाताळली जाईल.",
@@ -1746,6 +1803,11 @@ def process_intake_message(
     analysis_payload["intent"] = "grievance"
     analysis_payload["similar_cases"] = similar_cases
     analysis_payload["similar_cases_disclaimer"] = rag_evidence.get("disclaimer")
+    if security_result is not None:
+        analysis_payload["security_event_id"] = security_result.get("event_id")
+        analysis_payload["prompt_injection_detected"] = bool(security_result.get("prompt_injection_detected"))
+        analysis_payload["blocked_actions"] = list(security_result.get("blocked_actions") or [])
+        analysis_payload["security_notice"] = security_result.get("citizen_notice")
     publish(user.user_id, progress_id, "done", intent=router_ms, extract=extract_ms, catalog=policy_ms, synth=max(1, int((time.perf_counter() - t_rag) * 1000)))
     total_ms = int((time.perf_counter() - t0) * 1000)
     dept_name = analysis_payload.get("department") or "Civic Department"
@@ -1819,6 +1881,9 @@ def process_intake_message(
         "agent_emotion": "happy" if not analysis_payload.get("missing_details") else "neutral",
         "trace_id": trace_id,
         "prompt_for_photo_optional": not has_photos and not photo_declined,
+        "security_event_id": (security_result or {}).get("event_id"),
+        "security_notice": (security_result or {}).get("citizen_notice"),
+        "blocked_actions": list((security_result or {}).get("blocked_actions") or []),
     }
 
 

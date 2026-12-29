@@ -46,6 +46,7 @@ from app.db.models import (
     User,
 )
 from app.services.dataset_rag import retrieve_category_candidates
+from app.services.ai_security import analyze_and_guard_input
 from app.voice.stt.groq import AudioValidationError, GroqWhisperSTT, STTUnavailableError
 from app.whatsapp.client import GreenApiClient
 from app.whatsapp.civic_dialogue import handle_civic_dialogue
@@ -698,6 +699,48 @@ async def handle_whatsapp_webhook(
             text = incoming.get("text") or ""
 
         pending = _get_pending_action(draft)
+        security_notice = ""
+        if text:
+            sec_res = analyze_and_guard_input(
+                db,
+                text=text,
+                source="whatsapp",
+                user_id=user.user_id,
+                authenticated_role=user.role,
+                grievance_id=None,
+                draft_id=draft.draft_id if draft else None,
+                lang=lang_hint or reply_lang,
+                is_sandbox=False,
+                persist=True,
+                persist_clean=False,
+            )
+            if sec_res.get("prompt_injection_detected"):
+                meta["security_event_id"] = sec_res.get("event_id")
+                meta["blocked_actions"] = list(sec_res.get("blocked_actions") or [])
+                security_notice = str(sec_res.get("citizen_notice") or "").strip()
+                genuine_clean = str(sec_res.get("genuine_grievance") or "").strip()
+                if not genuine_clean:
+                    reply_text = (
+                        f"{voice_prefix}{security_notice or 'I cannot process unauthorized instructions.'}\n\n"
+                        f"{_ask_what_grievance(reply_lang)}"
+                    ).strip()
+                    _persist_turn(db, session=session, user_text=text, bot_text=reply_text, source_mode=source_mode, meta=meta)
+                    send_res: dict[str, Any] = {"ok": False}
+                    if send_reply and reply_text:
+                        send_res = wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
+                    return {
+                        "handled": True,
+                        "reply_sent": bool(send_res.get("ok")),
+                        "chat_id_masked": mask_chat_id(chat_id),
+                        "user_id": user.user_id,
+                        "linked_profile": is_registered,
+                        "security_event_id": sec_res.get("event_id"),
+                        "blocked_actions": list(sec_res.get("blocked_actions") or []),
+                        "reply": reply_text,
+                    }
+                text = genuine_clean
+                voice_prefix = f"{voice_prefix}{security_notice}\n\n"
+
         # Existing draft controls retain precedence over case conversations.
         draft_control = draft is not None and any(
             pattern.match(text) for pattern in (
@@ -711,6 +754,8 @@ async def handle_whatsapp_webhook(
 
         if civic_reply is not None:
             reply_text, civic_meta = civic_reply
+            if voice_prefix:
+                reply_text = f"{voice_prefix}{reply_text}".strip()
             meta.update(civic_meta)
         elif not text or _GREETING_RE.match(text):
             prof = _profile_summary(db, user, chat_id, is_registered)
@@ -776,33 +821,51 @@ async def handle_whatsapp_webhook(
         elif draft is not None and (_SUBMIT_RE.match(text) or (pending == "confirm_submit" and _BARE_YES_RE.match(text))):
             try:
                 _set_pending_action(db, draft, None)
-                sub_res = confirm_draft_and_run_pipeline(
-                    db,
-                    user=user,
-                    draft=draft,
-                    submit_anyway=False,
-                    expected_version=draft.version,
-                )
+                from app.services.reliability import idempotent_submit_draft
+
+                idem_key = f"wa-submit-{draft.draft_id}-v{draft.version}"
+                try:
+                    sub_res = idempotent_submit_draft(
+                        db,
+                        user=user,
+                        draft_id=draft.draft_id,
+                        idempotency_key=idem_key,
+                        source="whatsapp",
+                        expected_version=draft.version,
+                        submit_anyway=False,
+                    )
+                except RuntimeError:
+                    sub_res = confirm_draft_and_run_pipeline(
+                        db,
+                        user=user,
+                        draft=draft,
+                        submit_anyway=False,
+                        expected_version=draft.version,
+                    )
                 ticket_id = str(sub_res.get("ticket_id") or "").strip()
-                if ticket_id:
-                    target_sess = db.get(ChatSession, draft.session_id) or session
-                    db.add(ChatSessionMessage(
-                        message_id=f"MSG-{uuid.uuid4().hex}",
-                        session_id=target_sess.session_id,
-                        sender="assistant",
-                        kind="ticket",
-                        content=ticket_id,
-                        metadata_json={
-                            "channel": "whatsapp",
-                            "ticket_id": ticket_id,
-                            "status": sub_res.get("status"),
-                            "department": sub_res.get("department"),
-                        },
-                    ))
-                    target_sess.updated_at = datetime.now(timezone.utc)
-                    db.commit()
-                reply_text = f"{voice_prefix}{format_submission_card(sub_res, reply_lang)}"
-                meta["ticket_id"] = ticket_id
+                if sub_res.get("already_submitted") and ticket_id:
+                    reply_text = f"{voice_prefix}Your grievance has already been submitted. Reference number: *{ticket_id}*."
+                    meta["ticket_id"] = ticket_id
+                else:
+                    if ticket_id:
+                        target_sess = db.get(ChatSession, draft.session_id) or session
+                        db.add(ChatSessionMessage(
+                            message_id=f"MSG-{uuid.uuid4().hex}",
+                            session_id=target_sess.session_id,
+                            sender="assistant",
+                            kind="ticket",
+                            content=ticket_id,
+                            metadata_json={
+                                "channel": "whatsapp",
+                                "ticket_id": ticket_id,
+                                "status": sub_res.get("status"),
+                                "department": sub_res.get("department"),
+                            },
+                        ))
+                        target_sess.updated_at = datetime.now(timezone.utc)
+                        db.commit()
+                    reply_text = f"{voice_prefix}{format_submission_card(sub_res, reply_lang)}"
+                    meta["ticket_id"] = ticket_id
             except ValueError as exc:
                 err_s = str(exc)
                 if "location" in err_s.lower():
@@ -874,6 +937,7 @@ async def handle_whatsapp_webhook(
                 draft_id=draft.draft_id if draft else None,
                 language_hint=lang_hint,
                 source_mode=source_mode,
+                security_checked=True,
             )
             bot_msg = str(res.get("bot_message") or "").strip()
             analysis = res.get("analysis") if isinstance(res.get("analysis"), dict) else {}
@@ -917,6 +981,8 @@ async def handle_whatsapp_webhook(
         "chat_id_masked": mask_chat_id(chat_id),
         "user_id": user.user_id,
         "linked_profile": is_registered,
+        "security_event_id": meta.get("security_event_id"),
+        "blocked_actions": list(meta.get("blocked_actions") or []),
         "reply": reply_text,
     }
 

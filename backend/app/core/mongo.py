@@ -359,6 +359,13 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
         "bottleneck_reports": [
             ([("report_id", ASCENDING)], {"name": "uq_bottleneck_id", "unique": True}),
         ],
+        "security_events": [
+            ([("event_id", ASCENDING)], {"name": "uq_security_event_id", "unique": True}),
+            ([("is_sandbox", ASCENDING), ("created_at", DESCENDING), ("event_id", DESCENDING)], {"name": "ix_sec_sandbox_created"}),
+            ([("input_source", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_sec_source_created"}),
+            ([("grievance_id", ASCENDING)], {"name": "ix_sec_grievance"}),
+            ([("severity", ASCENDING)], {"name": "ix_sec_severity"}),
+        ],
         "intake_publications": [
             ([("version", ASCENDING)], {"name": "ix_intake_pub_version"}),
         ],

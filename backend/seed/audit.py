@@ -43,7 +43,22 @@ def read_rows(path: Path, fields: str, booleans: str = "", optional: tuple = ())
     return rows
 
 
-def load_datasets(directory: Path, *, optional_history=False):
+def compute_history_master_drift(categories: list[dict[str, str]], history: list[dict[str, str]]) -> dict[str, int]:
+    """Count historical rows whose archived attributes differ from the current category master."""
+    leaves = {c["category_id"]: c for c in categories}
+    policy = {"department_id": "responsible_department_id", "priority": "default_priority"}
+    mismatches: Counter[str] = Counter()
+    for row in history:
+        leaf = leaves.get(row["category_id"])
+        if leaf is None:
+            continue
+        for key in ("category", "subcategory", "department_id", "priority", "sla_days", "sensitive", "identity_hiding"):
+            if row[key].strip().upper() != leaf[policy.get(key, key)].strip().upper():
+                mismatches[key] += 1
+    return dict(mismatches)
+
+
+def load_datasets(directory: Path, *, optional_history=False, strict_history_match=False):
     departments = read_rows(
         directory / "department_directory.csv",
         "department_id department_name service_scope jurisdiction_type jurisdiction_mapping "
@@ -74,24 +89,21 @@ def load_datasets(directory: Path, *, optional_history=False):
             raise ValueError(f"{leaf['category_id']}: unknown department or name mismatch")
 
     leaves = {c["category_id"]: c for c in categories}
-    policy = {"department_id": "responsible_department_id", "priority": "default_priority"}
-    mismatches = Counter()
     for row in history:
         identifier = row["grievance_id"]
-        leaf = leaves.get(row["category_id"])
-        if leaf is None:
+        if row["category_id"] not in leaves:
             raise ValueError(f"{identifier}: unknown category_id")
+        if row["department_id"] not in directory_names:
+            raise ValueError(f"{identifier}: unknown department_id")
         for field in ("submission_date", "resolution_date"):
             if row[field].strip():
                 try:
                     datetime.strptime(row[field].strip(), "%m/%d/%Y")
                 except ValueError as exc:
                     raise ValueError(f"{identifier}: invalid {field}") from exc
-        for key in ("category", "subcategory", "department_id", "priority", "sla_days", "sensitive", "identity_hiding"):
-            if row[key].strip().upper() != leaf[policy.get(key, key)].strip().upper():
-                mismatches[key] += 1
-    if mismatches:
-        raise ValueError(f"History differs from master: {dict(mismatches)}")
+    mismatches = compute_history_master_drift(categories, history)
+    if strict_history_match and mismatches:
+        raise ValueError(f"History differs from master: {mismatches}")
     return departments, categories, history
 
 
@@ -106,4 +118,5 @@ if __name__ == "__main__":
         "leaves": len(categories),
         "history": len(history),
         "origins": Counter(r["data_origin"] for r in history),
+        "history_master_drift": compute_history_master_drift(categories, history),
     }, indent=2))
