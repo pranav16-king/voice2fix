@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.core.mongo_orm import Session
 
 from app.agents import duplicate, policy, predictive, rag
+from app.services.policy_snapshot_preview import SnapshotError, preview_case, validate_snapshot
 from app.agents.action import execute_tool
 from app.core.audit import log_human_audit
 from app.core.database import get_db
@@ -1148,3 +1149,30 @@ def get_recurrence_flags_endpoint(
     flags = predictive.detect_recurrence_hotspots(db)
     db.commit()
     return {"flags": flags, "total": len(flags)}
+
+
+class PolicySnapshotPreviewRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=40)
+    files: dict[str, str]
+    category_id: str = Field(min_length=1)
+    taluka: str = Field(min_length=1)
+    submitted_on: date
+    answers: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/policy/snapshot/preview")
+def preview_policy_snapshot(
+    body: PolicySnapshotPreviewRequest,
+    _staff: User = Depends(require_staff),
+) -> dict[str, Any]:
+    """Validate and simulate a candidate snapshot without changing live policy or cases."""
+    try:
+        snapshot = validate_snapshot(body.files)
+        result = preview_case(snapshot, version=body.version, category_id=body.category_id,
+                              taluka=body.taluka, submitted_on=body.submitted_on, answers=body.answers)
+    except SnapshotError as exc:
+        raise HTTPException(status_code=422, detail=exc.issue) from exc
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"preview": result, "counts": {key: len(rows) for key, rows in snapshot.items()}}
+

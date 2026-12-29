@@ -35,6 +35,9 @@ def test_explicit_requests(message, kind, ticket):
     "There is a pothole near the bus stand",
     "कालपासून पाणी येत नाही",
     "No water in my street",
+    "The water rate has increased",
+    "The rate of leakage is increasing",
+    "The feedback sensor on the signal is broken",
     "1",
     "yes",
     "GRV-20261229-0001",
@@ -148,3 +151,4 @@ def test_cancel_does_not_apply_request(civic_env):
     assert "cancelled" in reply
     assert not meta
     assert not calls
+
