@@ -47,6 +47,7 @@ from app.db.models import (
 from app.services.dataset_rag import retrieve_category_candidates
 from app.voice.stt.groq import AudioValidationError, GroqWhisperSTT, STTUnavailableError
 from app.whatsapp.client import GreenApiClient
+from app.whatsapp.civic_dialogue import handle_civic_dialogue
 from app.whatsapp.config import (
     mask_chat_id,
     nearest_nanded_taluka,
@@ -74,7 +75,7 @@ _GREETING_RE = re.compile(
     r"^(hi|hello|hey|namaskar|namaste|help|menu|start|profile|me|नमस्कार|नमस्ते|हॅलो|हेलो|मदत|मदद)[!.?\s]*$",
     re.IGNORECASE,
 )
-_SHOW_DRAFT_RE = re.compile(r"^(draft|show\s+draft|my\s+draft|review(\s+draft)?|मसुदा|ड्राफ्ट)[!.?\s]*$", re.IGNORECASE)
+_SHOW_DRAFT_RE = re.compile(r"^(draft|show\s+draft|my\s+draft|resume\s+draft|review(\s+draft)?|मसुदा|ड्राफ्ट)[!.?\s]*$", re.IGNORECASE)
 _HISTORY_RE = re.compile(
     r"^(0|0️⃣|history|my\s+(grievances?|complaints?|tickets?|history)|show\s+(my\s+)?(grievance\s+)?history|"
     r"माझी\s+तक्रार|माझा\s+इतिहास|तक्रार\s+इतिहास|इतिहास|मेरी\s+शिकायत|शिकायत\s+इतिहास)[!.?\s]*$",
@@ -635,8 +636,21 @@ async def handle_whatsapp_webhook(
             text = incoming.get("text") or ""
 
         pending = _get_pending_action(draft)
+        # Existing draft controls retain precedence over case conversations.
+        draft_control = draft is not None and any(
+            pattern.match(text) for pattern in (
+                _SHOW_DRAFT_RE, _SUBMIT_RE, _EDIT_RE, _LOCATION_RE,
+                _POLISH_RE, _CANCEL_RE, _BARE_YES_RE, _BARE_NO_RE,
+            )
+        )
+        civic_reply = None
+        if text and pending is None and not draft_control and not _HISTORY_RE.match(text):
+            civic_reply = handle_civic_dialogue(db, user, session, text, lang_hint or reply_lang)
 
-        if not text or _GREETING_RE.match(text):
+        if civic_reply is not None:
+            reply_text, civic_meta = civic_reply
+            meta.update(civic_meta)
+        elif not text or _GREETING_RE.match(text):
             prof = _profile_summary(db, user, chat_id, is_registered)
             reply_text = format_welcome(
                 reply_lang,
