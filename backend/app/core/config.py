@@ -140,6 +140,12 @@ class Settings(BaseSettings):
     sla_tz: str = Field(default="Asia/Kolkata")
     webhook_signing_default_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     whatsapp_mode: str = Field(default="SIMULATED")
+    green_api_url: str = Field(default="https://api.greenapi.com")
+    green_api_instance_id: str | None = Field(default=None)
+    green_api_token: str | None = Field(default=None)
+    green_api_webhook_token: str | None = Field(default=None)
+    green_api_poll_enabled: bool = Field(default=True)
+    green_api_poll_timeout_s: int = Field(default=15, ge=5, le=45)
     twilio_account_sid: str | None = Field(default=None)
     twilio_auth_token: str | None = Field(default=None)
     twilio_whatsapp_from: str | None = Field(default=None)
@@ -232,6 +238,14 @@ class Settings(BaseSettings):
     @property
     def brevo_configured(self) -> bool:
         return bool(self.brevo_sender_email and self.brevo_api_key)
+
+    @property
+    def green_api_configured(self) -> bool:
+        return bool(
+            (self.green_api_url or "").strip()
+            and (self.green_api_instance_id or "").strip()
+            and (self.green_api_token or "").strip()
+        )
 
     def agent_static_tokens(self) -> dict[str, str]:
         mapping: dict[str, str | None] = {

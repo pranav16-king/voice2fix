@@ -900,6 +900,24 @@ def execute_tool(
                     if restricted or channel in {"IN_APP", "PUSH"}
                     else (user.mobile_number or ticket.citizen_pseudonym if user else ticket.citizen_pseudonym)
                 )
+                wa_status = "DELIVERED" if channel == "IN_APP" else "SIMULATED"
+                wa_error: str | None = None
+                if channel == "WHATSAPP":
+                    try:
+                        from app.whatsapp.service import send_whatsapp_ticket_update
+
+                        wa_res = send_whatsapp_ticket_update(
+                            ticket=ticket,
+                            user=user,
+                            status_to=ticket.status,
+                            message=safe_msg,
+                            restricted=restricted,
+                        )
+                        wa_status = str(wa_res.get("status") or "SIMULATED")
+                        wa_error = str(wa_res.get("error")) if wa_res.get("error") else None
+                    except Exception as wa_exc:
+                        wa_status = "FAILED"
+                        wa_error = type(wa_exc).__name__
                 db.add(
                     Notification(
                         notification_id=notif_id,
@@ -911,7 +929,7 @@ def execute_tool(
                         subject=f"Update on {ticket.ticket_id}",
                         body=safe_msg,
                         language=ticket.language or "en",
-                        status="DELIVERED" if channel == "IN_APP" else "SIMULATED",
+                        status=wa_status,
                         restricted_redacted=restricted,
                     )
                 )
@@ -923,12 +941,14 @@ def execute_tool(
                         ticket_id=ticket.ticket_id,
                         channel=channel,
                         recipient=recipient,
-                        status="DELIVERED" if channel == "IN_APP" else "SIMULATED",
+                        status=wa_status,
                         attempts=1,
-                        delivered_at=now,
+                        delivered_at=now if wa_status == "DELIVERED" else None,
                     )
                 )
-                result = {"notification_id": notif_id, "ledger_id": ledger_id, "channel": channel}
+                result = {"notification_id": notif_id, "ledger_id": ledger_id, "channel": channel, "status": wa_status}
+                if wa_error:
+                    result["error"] = wa_error
 
         elif tool == "notify.bulk":
             inc_id = str(params.get("incident_id") or (ticket.incident_id if ticket else ""))

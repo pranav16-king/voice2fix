@@ -38,6 +38,12 @@ from app.api import (
     voice,
     voice_ws,
 )
+from app.whatsapp import (
+    router as whatsapp_router,
+    start_whatsapp_poller,
+    stop_whatsapp_poller,
+    whatsapp_poller_status,
+)
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, mongo_status, session_scope
 from app.core.llm import get_llm_client
@@ -211,6 +217,7 @@ async def lifespan(_app: FastAPI):
     sla_worker = _SlaScanWorker(interval_minutes=settings.sla_scan_interval_min)
     _sla_worker_ref = sla_worker
     sla_worker.start()
+    start_whatsapp_poller()
 
     def _warm_telemetry() -> None:
         try:
@@ -244,6 +251,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        stop_whatsapp_poller()
         sla_worker.stop()
         _sla_worker_ref = None
         worker.close()
@@ -298,6 +306,7 @@ def create_app() -> FastAPI:
         operations.router,
         department_portal.router,
         assets_3d.router,
+        whatsapp_router,
     ):
         application.include_router(r)
 
@@ -369,6 +378,11 @@ def create_app() -> FastAPI:
                     "server_tts_ready": False,
                     "note": "device_tts_readiness_is_client_reported",
                     "realtime_duplex_ready": voice._livekit_status()["ready"],
+                },
+                "whatsapp": {
+                    "provider": "green_api",
+                    "configured": settings.green_api_configured,
+                    "poller": whatsapp_poller_status(),
                 },
                 "counts": counts,
                 "data_provenance": {
