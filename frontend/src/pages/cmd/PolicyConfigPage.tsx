@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { PolicySnapshotPreview } from '../../components/PolicySnapshotPreview';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Lock,
@@ -160,6 +161,8 @@ export const PolicyConfigPage: React.FC = () => {
           </>
         }
       />
+
+      <PolicySnapshotPreview />
 
       {configQuery.error ? (
         <ErrorBanner
@@ -466,3 +469,4 @@ export const PolicyConfigPage: React.FC = () => {
     </div>
   );
 };
+
