@@ -27,6 +27,7 @@ from app.agents.intake.agent import (
     process_intake_message,
     serialize_draft,
 )
+from app.agents.intake.draft_commands import is_new_grievance_command
 from app.agents.rag import index_attachment
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.llm import get_llm_client
@@ -507,6 +508,67 @@ def _rag_category_hint(db: Session, text: str) -> str | None:
     return None
 
 
+def _recent_unfiled_citizen_issue(db: Session, session_id: str) -> str | None:
+    """Find a recent real civic description already sent in this WhatsApp chat before 'file new grievance'."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=20)
+    rows = (
+        db.query(ChatSessionMessage)
+        .filter(ChatSessionMessage.session_id == session_id, ChatSessionMessage.sender == "citizen")
+        .order_by(ChatSessionMessage.created_at.desc())
+        .limit(8)
+        .all()
+    )
+    for row in rows:
+        created = row.created_at
+        if isinstance(created, datetime):
+            aware = created if created.tzinfo is not None else created.replace(tzinfo=timezone.utc)
+            if aware < cutoff:
+                continue
+        txt = str(row.content or "").strip()
+        if len(txt) < 12 or txt.startswith("["):
+            continue
+        if (
+            _GREETING_RE.match(txt)
+            or _HISTORY_RE.match(txt)
+            or _SHOW_DRAFT_RE.match(txt)
+            or _GRV_RE.search(txt)
+            or _SUBMIT_RE.match(txt)
+            or _EDIT_RE.match(txt)
+            or _LOCATION_RE.match(txt)
+            or _POLISH_RE.match(txt)
+            or _CANCEL_RE.match(txt)
+            or _BARE_YES_RE.match(txt)
+            or _BARE_NO_RE.match(txt)
+            or is_new_grievance_command(txt)
+        ):
+            continue
+        return txt
+    return None
+
+
+def _ask_what_grievance(lang: str) -> str:
+    return {
+        "mr": (
+            "📝 *नवीन तक्रार नोंदवायची आहे का?*\n"
+            "कृपया तुम्हाला कोणती समस्या नोंदवायची आहे ते *मजकूर* किंवा *व्हॉइस नोट* मध्ये पाठवा:\n"
+            "• उदा. _\"शिवाजी नगर, नांदेड येथे ३ दिवसांपासून पाणी येत नाही, २५ लोक प्रभावित आहेत\"_\n"
+            "• तुम्ही *Location Pin* (📎 → Location) आणि *फोटो* देखील पाठवू शकता."
+        ),
+        "hi": (
+            "📝 *नई शिकायत दर्ज करनी है?*\n"
+            "कृपया अपनी समस्या *टेक्स्ट* या *वॉइस नोट* में लिखकर/बोलकर भेजें:\n"
+            "• उदाहरण: _\"शिवाजी नगर, नांदेड़ में 3 दिनों से पानी नहीं आ रहा है, 25 लोग प्रभावित हैं\"_\n"
+            "• आप *Location Pin* (📎 → Location) और *फोटो* भी भेज सकते हैं।"
+        ),
+        "en": (
+            "📝 *What grievance would you like to file?*\n"
+            "Please describe your civic issue by *text* or *voice note* — include the problem, location (locality/taluka), and duration:\n"
+            "• e.g. _\"No water supply in Shivaji Nagar, Nanded for 3 days, affecting 25 people\"_\n"
+            "• You can also share a 📍 *Location Pin* (📎 → Location) and optional *photo*."
+        ),
+    }[lang if lang in {"en", "hi", "mr"} else "en"]
+
+
 def _reply_lang_for(draft: Draft | None, user: User) -> str:
     d_lang = str(draft.language or "").strip().lower() if draft is not None else ""
     if d_lang in {"en", "hi", "mr"}:
@@ -674,6 +736,41 @@ async def handle_whatsapp_webhook(
         elif _HISTORY_RE.match(text):
             tickets = db.query(Ticket).filter(Ticket.user_id == user.user_id).order_by(Ticket.created_at.desc()).all()
             reply_text = format_history_list(tickets, reply_lang)
+        elif is_new_grievance_command(text):
+            if draft is not None and not is_new_grievance_command(draft.description or ""):
+                lead = {
+                    "mr": f"📝 तुमचा मसुदा `{draft.draft_id}` आधीच सक्रिय आहे.\nतो पुढे न्यायचा आहे का, की नवीन तक्रारीसाठी *5* पाठवून रद्द करायचा?",
+                    "hi": f"📝 आपका ड्राफ्ट `{draft.draft_id}` पहले से खुला है।\nइसे जारी रखना है, या नई शिकायत के लिए *5* भेजकर रद्द करना है?",
+                    "en": f"📝 You already have an active grievance draft (`{draft.draft_id}`).\nContinue with it below, or reply *5* to cancel it and start a new one.",
+                }[reply_lang]
+                reply_text = f"{voice_prefix}{lead}\n\n{_draft_card_for_lang(db, draft, reply_lang, draft_source)}"
+                meta["draft_id"] = draft.draft_id
+            else:
+                prior_issue = _recent_unfiled_citizen_issue(db, session.session_id)
+                if prior_issue:
+                    res = process_intake_message(
+                        db,
+                        user=user,
+                        text=prior_issue,
+                        session_id=session.session_id,
+                        draft_id=None,
+                        language_hint=lang_hint,
+                        source_mode=source_mode,
+                    )
+                    updated_draft, updated_src = _latest_open_draft(db, user.user_id, session.session_id)
+                    res_draft = res.get("draft") if isinstance(res.get("draft"), dict) else None
+                    if res_draft is not None:
+                        card = format_draft_card(
+                            res_draft,
+                            reply_lang,
+                            source_label="Synced from Mobile App" if updated_src == "mobile" else None,
+                        )
+                        reply_text = f"{voice_prefix}📝 Using your earlier message: _{prior_issue[:160]}_\n\n{card}"
+                        meta["draft_id"] = res_draft.get("draft_id")
+                    else:
+                        reply_text = f"{voice_prefix}{_ask_what_grievance(reply_lang)}"
+                else:
+                    reply_text = f"{voice_prefix}{_ask_what_grievance(reply_lang)}"
         elif draft is not None and _SHOW_DRAFT_RE.match(text):
             reply_text = f"{voice_prefix}{_draft_card_for_lang(db, draft, reply_lang, draft_source)}"
         elif draft is not None and (_SUBMIT_RE.match(text) or (pending == "confirm_submit" and _BARE_YES_RE.match(text))):

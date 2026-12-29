@@ -372,4 +372,56 @@ def test_linked_profile_welcome_and_all_five_draft_options_work(wa_app):
                 mock_rag.assert_called_once_with(db, "streetlight not working", "streetlight not working", limit=2)
                 assert hint == "Electricity · Streetlight outage"
 
+            # 12. Bare "File new gravaince" command must NEVER create a junk District Coordination draft
+            # (a) When no open draft exists -> asks what grievance to file, 0 new drafts created
+            drafts_before = db.query(Draft).filter(Draft.user_id == "USR-APP-1").count()
+            await handle_whatsapp_webhook(db, _text_webhook("WA-NEW-1", "File new gravaince"), client=fake_wa)
+            assert "What grievance would you like to file" in fake_wa.sent[-1][1]
+            assert db.query(Draft).filter(Draft.user_id == "USR-APP-1").count() == drafts_before
+
+            # (b) When a real open draft exists -> keeps it untouched & shows it
+            db.add(Draft(
+                draft_id="DRF-REAL-OPEN",
+                user_id="USR-APP-1",
+                session_id="SES-MOBILE-1",
+                status="DRAFT_READY",
+                version=1,
+                language="en",
+                category_id="C004",
+                category="Water Supply",
+                subcategory="Irregular water supply",
+                description="No water supply in Vazirabad for 2 days.",
+                description_en="No water supply in Vazirabad for 2 days.",
+                location="Vazirabad, Nanded",
+                broad_location_taluka="Nanded",
+                broad_location_locality="Vazirabad",
+                urgency="HIGH",
+                missing_details_json=["photo_optional"],
+                confidence=0.90,
+                payload_json={"location_confirmed": True, "location_precision": "locality"},
+            ))
+            db.commit()
+            await handle_whatsapp_webhook(db, _text_webhook("WA-NEW-2", "File new gravaince"), client=fake_wa)
+            assert "already have an active grievance draft" in fake_wa.sent[-1][1]
+            assert "DRF-REAL-OPEN" in fake_wa.sent[-1][1]
+            assert db.get(Draft, "DRF-REAL-OPEN").description == "No water supply in Vazirabad for 2 days."
+
+            # (c) When only a junk draft exists & user previously sent a real civic issue -> reuses earlier message
+            db.get(Draft, "DRF-REAL-OPEN").description = "File new grievance"
+            db.commit()
+            db.add(ChatSessionMessage(
+                message_id="MSG-PRIOR-CIVIC",
+                session_id="SES-WA-7875233686",
+                sender="citizen",
+                kind="text",
+                content="No water supply in Shivaji Nagar Nanded for 3 days",
+            ))
+            db.commit()
+            with patch("app.whatsapp.agent.process_intake_message", return_value={
+                "draft": {"draft_id": "DRF-REAL-OPEN", "category": "Water Supply", "location": "Shivaji Nagar, Nanded", "can_submit": False},
+            }) as mock_intake:
+                await handle_whatsapp_webhook(db, _text_webhook("WA-NEW-3", "File new gravaince"), client=fake_wa)
+                assert mock_intake.call_args.kwargs["text"] == "No water supply in Shivaji Nagar Nanded for 3 days"
+            assert "Using your earlier message" in fake_wa.sent[-1][1]
+
     asyncio.run(_run())

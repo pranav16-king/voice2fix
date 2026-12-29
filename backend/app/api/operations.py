@@ -242,21 +242,18 @@ def get_review_queue(
         return {"queue": [], "total": 0, "next_offset": None}
     ticket_ids = [ticket.ticket_id for ticket in tickets]
 
-    def latest_by_ticket(model: Any, key: Any, *criteria: Any) -> dict[str, Any]:
-        records = (
-            db.query(model)
-            .filter(model.ticket_id.in_(ticket_ids), *criteria)
-            .order_by(model.created_at.desc(), key.desc())
-            .all()
+    def latest_by_ticket(model: Any, key: Any, extra_match: dict[str, Any] | None = None) -> dict[str, Any]:
+        return db.latest_by(
+            model,
+            "ticket_id",
+            ticket_ids,
+            key_field=key.name,
+            extra_match=extra_match,
         )
-        out: dict[str, Any] = {}
-        for record in records:
-            out.setdefault(record.ticket_id, record)
-        return out
 
     policies = latest_by_ticket(PolicyDecision, PolicyDecision.decision_id)
     risks = latest_by_ticket(RiskAssessment, RiskAssessment.assessment_id)
-    alerts = latest_by_ticket(Alert, Alert.alert_id, Alert.state.in_(("OPEN", "ESCALATED")))
+    alerts = latest_by_ticket(Alert, Alert.alert_id, {"state": {"$in": ["OPEN", "ESCALATED"]}})
     incident_ids = {ticket.incident_id for ticket in tickets if ticket.incident_id}
     incidents = {
         inc.incident_id: inc for inc in db.query(Incident).filter(Incident.incident_id.in_(incident_ids))
