@@ -54,7 +54,8 @@ def classify_request(text: str) -> Request | None:
     if _match(r"^stop[.!\s]*$|\b(?:stop|enable|disable|start)\s+(?:optional\s+)?(?:whatsapp\s+)?(?:updates|notifications)\b|(?:सूचना|अपडेट)\s*(?:बंद|चालू)|(?:नोटिफिकेशन|अपडेट)\s*(?:बंद|चालू)", raw):
         off = _match(r"\b(stop|disable)\b|बंद", raw)
         return Request("notifications", detail="off" if off else "on")
-    if _match(r"\b(?:rate|rating|feedback)\b|अभिप्राय|फीडबॅक|फीडबैक|रेटिंग", raw):
+    # “Water rate” and “rate of leakage” are complaints, not rating requests.
+    if _match(r"^(?:please\s+)?(?:rate\s+(?:GRV-|my\b|the\b|this\b|a\b)|(?:give|leave|provide)\s+(?:a\s+)?(?:rating|feedback)\b|(?:rating|feedback)(?:\s+(?:for|on|about|GRV-)\b|[!.?\s]*$))|^(?:अभिप्राय|फीडबॅक|फीडबैक|रेटिंग)(?:\s|$)", raw):
         return Request("feedback", tid, raw)
     if _match(r"\b(?:dispute|reopen|still not fixed|not (?:actually )?fixed|problem (?:is )?still there|punha ughad|dobara kholo|abhi bhi theek nahi)\b|पुन्हा उघड|तक्रार अजून|समस्या अजून|फिर से खोल|दोबारा खोल|अभी भी (?:समस्या|ठीक नहीं)", raw):
         return Request("dispute", tid, raw)
@@ -363,3 +364,4 @@ def _commit_preview(db: Any, user: Any, preview: dict[str, Any], lang: str) -> t
     return _say(lang, "The request could not be completed. Please check the case status or contact the service desk.",
                 "अनुरोध पूरा नहीं हुआ। कृपया स्थिति जाँचें या सहायता केंद्र से संपर्क करें।",
                 "विनंती पूर्ण झाली नाही. कृपया स्थिती पाहा किंवा मदत केंद्राशी संपर्क करा."), {}
+
