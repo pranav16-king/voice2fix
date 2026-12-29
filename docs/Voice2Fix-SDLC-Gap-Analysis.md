@@ -2,7 +2,7 @@
 
 ## Scope and evidence
 
-Compared the supplied HackFusion SDLC blueprint with the local local Voice2Fix feature inventory, which identifies [commit 96a50dc](https://github.com/pranav16-king/voice2fix/tree/96a50dcdfd73b3360861d90a2e8a44c624df418b). GitHub returned 404 through the connector and direct network access failed. The current repository and its latest branch could not be independently verified. The inventory describes code coverage, with some API-only routes, and reports no end-to-end testing.
+Compared the supplied HackFusion SDLC blueprint with the local Voice2Fix feature inventory, which identifies [commit 96a50dc](https://github.com/pranav16-king/voice2fix/tree/96a50dcdfd73b3360861d90a2e8a44c624df418b). GitHub returned 404 through the connector and direct network access failed. The original repository was inaccessible during the analysis. The fork was not independently reviewed. The inventory describes code coverage, with some API-only routes, and reports no end-to-end testing.
 
 **Partial** means related functionality is documented but the complete SDLC acceptance behavior is unverified. **Not evidenced** means the inventory does not establish the feature. Neither status proves absence from the repository. Security-focused assessment is outside this review.
 
