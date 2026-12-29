@@ -945,6 +945,48 @@ def process_intake_message(
 
     trace_id = (existing_draft.trace_id if existing_draft else None) or create_trace_id(f"{sess_id}:{uuid.uuid4().hex[:8]}")
 
+    from .draft_commands import is_new_grievance_command
+
+    if is_new_grievance_command(cleaned_text):
+        eff_lang = _normalize_concrete_lang(response_language) or lang
+        if existing_draft is not None and not is_new_grievance_command(existing_draft.description or ""):
+            ask_msg = {
+                "mr": f"तुमचा मसुदा {existing_draft.draft_id} आधीच सक्रिय आहे. तो पुढे न्यायचा आहे का, की रद्द करून नवीन तक्रार नोंदवायची आहे?",
+                "hi": f"आपका ड्राफ्ट {existing_draft.draft_id} पहले से सक्रिय है। क्या आप इसे जारी रखना चाहते हैं या रद्द करके नई शिकायत दर्ज करना चाहते हैं?",
+                "en": f"You already have an active draft ({existing_draft.draft_id}). Would you like to continue it, or cancel it and describe your new grievance?",
+            }.get(eff_lang, f"You already have an active draft ({existing_draft.draft_id}). Please continue it or tell me the new grievance details.")
+            return {
+                "session_id": sess_id,
+                "intent": "clarify_new_grievance",
+                "is_grievance": False,
+                "draft": serialize_draft(db, existing_draft),
+                "bot_message": ask_msg,
+                "speak_text": ask_msg,
+                "analysis": {"intent": "clarify_new_grievance", "detected_language": lang, "open_draft_count": 1},
+                "agent_steps": [],
+                "agent_emotion": "neutral",
+                "trace_id": trace_id,
+                "prompt_for_photo_optional": False,
+            }
+        ask_msg = {
+            "mr": "तुम्हाला कोणती नागरी तक्रार नोंदवायची आहे? कृपया समस्या, ठिकाण (परिसर/तालुका) आणि किती दिवसांपासून आहे ते सांगा.",
+            "hi": "आप कौन-सी नागरिक शिकायत दर्ज करना चाहते हैं? कृपया समस्या, स्थान (इलाका/तालुका) और यह कितने समय से है, बताएं।",
+            "en": "What grievance would you like to file? Please describe the civic issue, its location (locality/taluka), and how long it has been happening.",
+        }.get(eff_lang, "What grievance would you like to file? Please describe the civic issue, its location (locality/taluka), and how long it has been happening.")
+        return {
+            "session_id": sess_id,
+            "intent": "ask_grievance_details",
+            "is_grievance": False,
+            "draft": None,
+            "bot_message": ask_msg,
+            "speak_text": ask_msg,
+            "analysis": {"intent": "ask_grievance_details", "detected_language": lang},
+            "agent_steps": [],
+            "agent_emotion": "neutral",
+            "trace_id": trace_id,
+            "prompt_for_photo_optional": False,
+        }
+
     t_route = time.perf_counter()
     detected_intent, _, resolved_intent_reason, query_payload = _classify_and_maybe_answer_via_ai(
         db,

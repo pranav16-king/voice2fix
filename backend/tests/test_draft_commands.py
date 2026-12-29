@@ -11,6 +11,20 @@ from app.agents.intake.draft_commands import draft_command
     ("can I submit?", None), ("submit?", None), ("do not submit", None),
     ("cancel and submit", None), ("submit later", None), ("cancel the bus", None),
     ("without photo", None), ("now", None), ("yes", None),
+    # Bare new-grievance commands (including common typos & EN/MR/HI)
+    ("File new gravaince", "new_grievance"),
+    ("file new grievance", "new_grievance"),
+    ("new complaint", "new_grievance"),
+    ("I want to file a complaint", "new_grievance"),
+    ("register new compalint", "new_grievance"),
+    ("नवीन तक्रार नोंदवा", "new_grievance"),
+    ("नई शिकायत दर्ज करें", "new_grievance"),
+    # Real complaints & questions MUST NOT match new_grievance
+    ("File new grievance about water pipeline leakage in CIDCO", None),
+    ("My complaint was routed to the wrong department", None),
+    ("How do I file a new grievance?", None),
+    ("don't start a new grievance", None),
+    ("तक्रार नोंदवा", "submit"),
 ])
 def test_explicit_draft_command(phrase, expected):
     assert draft_command(phrase) == expected

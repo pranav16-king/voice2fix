@@ -689,20 +689,58 @@ class MongoQuery:
     def _fetch_docs(self) -> list[dict[str, Any]]:
         coll = self._session._db[self._model.__collection__]
         mongo_filter, py_clauses = self._split_filters()
+        col_name = self._model.__collection__
+        deleted_pks = self._session._deleted_pks.get(col_name, set())
+        pending_new_docs = [
+            obj.to_mongo_doc()
+            for obj in self._session._new
+            if obj.__collection__ == col_name
+        ]
+        has_dirty_for_coll = any(
+            c == col_name and self._session._is_obj_dirty(obj, snap)
+            for (c, _key), (obj, snap) in self._session._loaded.items()
+        )
+        is_pure_agg = any(isinstance(t, FuncExpr) and t.fn in {"count", "sum"} for t in self._targets)
+        can_push_limit = (
+            self._limit is not None
+            and not py_clauses
+            and not self._group_by
+            and not self._distinct
+            and not is_pure_agg
+            and not has_dirty_for_coll
+            and (not self._order_by or all(sp.direction < 0 for sp in self._order_by))
+        )
+
+        skip_py_slice = False
+        if can_push_limit and self._limit == 0:
+            raw_cursor: Any = []
+            skip_py_slice = True
+        else:
+            cursor = coll.find(mongo_filter)
+            if can_push_limit:
+                if self._order_by:
+                    cursor = cursor.sort([(sp.field, sp.direction) for sp in self._order_by])
+                if self._offset and not pending_new_docs and not deleted_pks:
+                    cursor = cursor.skip(self._offset).limit(self._limit)
+                    skip_py_slice = True
+                else:
+                    fetch_n = self._offset + self._limit + len(deleted_pks)
+                    if fetch_n > 0:
+                        cursor = cursor.limit(fetch_n)
+            raw_cursor = cursor
 
         # Merge unflushed session changes cleanly so read-your-writes works within a session!
         docs_by_pk: dict[Any, dict[str, Any]] = {}
-        for raw_doc in coll.find(mongo_filter):
+        for raw_doc in raw_cursor:
             pk_val = raw_doc.get(self._model.__pk__)
             if pk_val is None:
                 pk_val = raw_doc.get("_id")
-            if pk_val is not None and pk_val in self._session._deleted_pks.get(self._model.__collection__, set()):
+            if pk_val is not None and pk_val in deleted_pks:
                 continue
             key = str(pk_val)
             docs_by_pk[key] = raw_doc
 
         # Overlay pending new / dirty objects for this collection
-        col_name = self._model.__collection__
         for obj in self._session._new:
             if obj.__collection__ == col_name:
                 d = obj.to_mongo_doc()
@@ -737,7 +775,7 @@ class MongoQuery:
                 except TypeError:
                     results.sort(key=lambda item, _f=sp.field: str(item.get(_f) or ""), reverse=reverse)
 
-        if not self._group_by and not self._distinct and not (len(self._targets) == 1 and isinstance(self._targets[0], FuncExpr)):
+        if not skip_py_slice and not self._group_by and not self._distinct and not is_pure_agg:
             if self._offset:
                 results = results[self._offset :]
             if self._limit is not None:
@@ -997,6 +1035,72 @@ class MongoSession:
 
     def query(self, *targets: Any) -> MongoQuery:
         return MongoQuery(self, targets)
+
+    def latest_by(
+        self,
+        model: type[T],
+        group_field: str,
+        values: list[Any] | set[Any] | tuple[Any, ...],
+        *,
+        key_field: str,
+        extra_match: dict[str, Any] | None = None,
+    ) -> dict[Any, T]:
+        """Fetch at most 1 newest document per group_field via MongoDB $sort+$group aggregation."""
+        vals = [v for v in dict.fromkeys(values) if v is not None]
+        if not vals:
+            return {}
+        col_name = model.__collection__
+        match_stage: dict[str, Any] = {group_field: {"$in": vals}}
+        if extra_match:
+            match_stage.update(extra_match)
+        pipeline = [
+            {"$match": match_stage},
+            {"$sort": {group_field: 1, "created_at": -1, key_field: -1}},
+            {"$group": {"_id": f"${group_field}", "doc": {"$first": "$$ROOT"}}},
+        ]
+        out: dict[Any, T] = {}
+        coll = self._db[col_name]
+        for row in coll.aggregate(pipeline):
+            doc = row.get("doc")
+            if isinstance(doc, dict):
+                out[row["_id"]] = self._attach_loaded(model, doc)
+        # Overlay any pending unflushed inserts/dirty records for exact read-your-writes
+        pending_objs = [o for o in self._new if o.__collection__ == col_name]
+        pending_objs.extend(
+            o for (c, _k), (o, snap) in self._loaded.items() if c == col_name and self._is_obj_dirty(o, snap)
+        )
+        for obj in pending_objs:
+            doc = obj.to_mongo_doc()
+            gv = doc.get(group_field)
+            if gv not in vals:
+                continue
+            if extra_match:
+                ok = True
+                for ek, ev in extra_match.items():
+                    if isinstance(ev, dict) and "$in" in ev:
+                        ok = doc.get(ek) in ev["$in"]
+                    else:
+                        ok = doc.get(ek) == ev
+                    if not ok:
+                        break
+                if not ok:
+                    continue
+            cur = out.get(gv)
+            if cur is None:
+                out[gv] = obj  # type: ignore[assignment]
+            else:
+                cur_doc = cur.to_mongo_doc()
+                new_key = (
+                    _norm_cmp_val(coerce_utc_datetime(doc.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)),
+                    str(doc.get(key_field) or ""),
+                )
+                old_key = (
+                    _norm_cmp_val(coerce_utc_datetime(cur_doc.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)),
+                    str(cur_doc.get(key_field) or ""),
+                )
+                if new_key >= old_key:
+                    out[gv] = obj  # type: ignore[assignment]
+        return out
 
     def add(self, obj: MongoDocument) -> None:
         if obj._is_persisted:

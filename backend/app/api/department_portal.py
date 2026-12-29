@@ -421,23 +421,12 @@ def get_department_dashboard(
     tool_calls_count = 0
     approvals_pending_count = 0
     if ticket_ids:
-        pol_all = (
-            db.query(PolicyDecision)
-            .filter(PolicyDecision.ticket_id.in_(ticket_ids))
-            .order_by(PolicyDecision.created_at.desc(), PolicyDecision.decision_id.desc())
-            .all()
+        latest_policies = db.latest_by(
+            PolicyDecision, "ticket_id", ticket_ids, key_field="decision_id"
         )
-        for row in pol_all:
-            latest_policies.setdefault(row.ticket_id, row)
-
-        risk_all = (
-            db.query(RiskAssessment)
-            .filter(RiskAssessment.ticket_id.in_(ticket_ids))
-            .order_by(RiskAssessment.created_at.desc(), RiskAssessment.assessment_id.desc())
-            .all()
+        latest_risks = db.latest_by(
+            RiskAssessment, "ticket_id", ticket_ids, key_field="assessment_id"
         )
-        for row in risk_all:
-            latest_risks.setdefault(row.ticket_id, row)
         alerts_open_count = (
             db.query(func.count(Alert.alert_id))
             .filter(Alert.ticket_id.in_(ticket_ids), Alert.state == "OPEN")
