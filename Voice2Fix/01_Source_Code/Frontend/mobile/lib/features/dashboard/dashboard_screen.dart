@@ -15,10 +15,12 @@ import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/notifications_sheet.dart';
 import '../auth/auth_provider.dart';
 import '../chat/chat_provider.dart';
+import '../chat/modify_draft_screen.dart';
 import '../chat/offline_drafts_section.dart';
 import '../shell/main_shell_screen.dart';
 import 'dashboard_models.dart';
 import 'dashboard_provider.dart';
+import 'speak_home_section.dart';
 
 enum DashboardViewMode { overview, reportsPlan }
 
@@ -61,6 +63,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     HapticFeedback.mediumImpact();
     ref.read(chatProvider.notifier).startNewSession();
     ref.read(shellTabIndexProvider.notifier).setTab(2);
+  }
+
+  void _openTextReport() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ModifyDraftScreen(
+          draftId: null,
+          initialMode: ModifyDraftMode.manual,
+        ),
+      ),
+    );
   }
 
   void _goToReportsPlan(DashboardFilter filter) {
@@ -196,7 +209,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     dynamic user,
     DashboardState dashState,
   ) {
-    final colors = context.appColors;
     final firstName = (user?.fullName ?? '').toString().trim().isNotEmpty
         ? (user!.fullName as String).trim().split(RegExp(r'\s+')).first
         : 'Citizen';
@@ -227,12 +239,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final total = summary.total;
     final activeCount = summary.pending + summary.inProgress;
     final resolved = summary.resolved;
-    final orbScore = total > 0
-        ? '${((resolved / total) * 100).round()}'
-        : '${dashState.tickets.length}';
-    final orbCaption = total > 0
-        ? '$resolved/$total ${strings.statusResolved}'
-        : strings.reportsFiledLabel;
 
     final safeBottom = MediaQuery.of(context).padding.bottom;
     final isInitialLoading = dashState.isLoading && !dashState.hasLoadedOnce;
@@ -292,49 +298,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ),
             children: [
 
-        // 2. Hero Glow Orb + statement + dual summary chips
-        Center(
-          child: HealthOsGlowOrb(
-            overline: firstName.toLowerCase(),
-            value: orbScore,
-            caption: orbCaption,
-            size: 224,
-            onTap: () => _goToReportsPlan(DashboardFilter.all),
-          ),
-        ),
+        // 2. One primary action, then every submission channel
+        SpeakHero(strings: strings, onTap: _goToVoiceIntake),
         const SizedBox(height: AppSpacing.s12),
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 310),
-            child: Text(
-              strings.dashboardSubtitle,
-              textAlign: TextAlign.center,
-              style: context.appText.headlineSmall?.copyWith(
-                color: colors.textPrimary,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.s12),
-        Center(
-          child: Wrap(
-            alignment: WrapAlignment.center,
-            spacing: AppSpacing.s8,
-            runSpacing: AppSpacing.s8,
-            children: [
-              HealthOsChip(
-                label: '$total ${strings.reportsFiledLabel}',
-                variant: HealthOsChipVariant.softAccent,
-                leadingIcon: LucideIcons.arrowUpRight,
-                onTap: () => _goToReportsPlan(DashboardFilter.all),
-              ),
-              HealthOsChip(
-                label: '$activeCount ${strings.underReviewLabel}',
-                variant: HealthOsChipVariant.dark,
-                onTap: () => _goToReportsPlan(DashboardFilter.inProgress),
-              ),
-            ],
-          ),
+        ChannelGrid(
+          strings: strings,
+          onVoice: _goToVoiceIntake,
+          onPhoto: () {
+            _goToVoiceIntake();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(strings.photoNeedsDraft)),
+            );
+          },
+          onText: _openTextReport,
         ),
         const SizedBox(height: AppSpacing.s24),
 
@@ -345,17 +321,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           resolvedCount: resolved,
           strings: strings,
           onTapMetric: _goToReportsPlan,
-        ),
-        const SizedBox(height: AppSpacing.s12),
-
-        // 4. Voice Check-in / File Grievance CTA Card (orange flame + streak bar)
-        _VoiceCheckInCard(
-          totalCount: total,
-          resolvedCount: resolved,
-          title: strings.fileNewReportTitle,
-          subtitle: strings.fileNewReportSubtitle,
-          ctaLabel: strings.navVoiceChat,
-          onTap: _goToVoiceIntake,
         ),
         const SizedBox(height: AppSpacing.s24),
 
@@ -829,143 +794,6 @@ class _MetricTrioColumn extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: context.appText.bodySmall,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VoiceCheckInCard extends StatelessWidget {
-  const _VoiceCheckInCard({
-    required this.totalCount,
-    required this.resolvedCount,
-    required this.title,
-    required this.subtitle,
-    required this.ctaLabel,
-    required this.onTap,
-  });
-
-  final int totalCount;
-  final int resolvedCount;
-  final String title;
-  final String subtitle;
-  final String ctaLabel;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final activeSteps = totalCount == 0
-        ? 1
-        : ((resolvedCount / math.max(1, totalCount)) * 5).round().clamp(1, 5);
-
-    return HealthOsCard(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              SizedBox(
-                width: 44,
-                height: 44,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: const BoxDecoration(
-                        color: HealthOsTokens.amber200,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        LucideIcons.flame,
-                        size: 20,
-                        color: HealthOsTokens.orange500,
-                      ),
-                    ),
-                    Positioned(
-                      right: 0,
-                      bottom: 2,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: HealthOsTokens.ink800,
-                          borderRadius: BorderRadius.circular(AppRadius.full),
-                        ),
-                        child: Text(
-                          '$totalCount',
-                          style: context.appText.bodySmall?.copyWith(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: HealthOsTokens.onDark,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.s12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.appText.titleMedium,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.appText.bodyMedium,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.s8),
-              const Icon(
-                LucideIcons.chevronRight,
-                size: 18,
-                color: HealthOsTokens.ink500,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.s12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: HealthOsChip(
-              label: ctaLabel,
-              variant: HealthOsChipVariant.outline,
-              trailingIcon: LucideIcons.arrowUpRight,
-              onTap: onTap,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s12),
-          Row(
-            children: List.generate(5, (i) {
-              final filled = i < activeSteps;
-              return Expanded(
-                child: Container(
-                  height: 5,
-                  margin: EdgeInsets.only(right: i < 4 ? AppSpacing.s8 : 0),
-                  decoration: BoxDecoration(
-                    color: filled
-                        ? HealthOsTokens.orange500
-                        : HealthOsTokens.borderHairline,
-                    borderRadius: BorderRadius.circular(AppRadius.full),
-                  ),
-                ),
-              );
-            }),
           ),
         ],
       ),
