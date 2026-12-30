@@ -1179,3 +1179,153 @@ flowchart TD
 
 Disputed resolution is shown in Diagram 34 and SLA breach escalation in Diagram 35.
 
+## 10. Security, safety and governance
+
+### Diagram 46 — Security architecture
+
+```mermaid
+flowchart TD
+    U["User or message"] --> AU["JWT and token version"]
+    AU --> RB["Role and ownership checks"]
+    RB --> VL["Input validation and rate limits"]
+    VL --> GD["AI guard"]
+    GD --> MD["Model: untrusted data only"]
+    MD --> OS["Output screening"]
+    OS --> TG["Tool gateway and policy guardrails"]
+    TG --> DB[("Data, redacted logs")]
+    TG --> HL["Human in the loop"]
+    DB --> AL[("Hash-chained audit")]
+```
+
+| Concern | Control |
+|---|---|
+| Sensitive cases | Never AI-closed; restricted visibility |
+| Identity hiding | Masking, redaction, logged reveal |
+| Accountability | AI entries need model, confidence, timestamp and reasoning |
+| Idempotency | Unique keys for submissions, tools and escalations |
+| Evidence integrity | Original files and versions preserved |
+| Mock isolation | Synthetic rows labelled; `is_real_contact` false |
+| Audit limit | The chain has no external anchor, so it cannot prove a truncated tail |
+
+## 11. Judge walkthrough
+
+The problem statement's three mandatory scenarios are a routine auto-routed case, a sensitive case held for human review, and a duplicate or proactive escalation.
+
+| Core capability | Show | Success |
+|---|---|---|
+| 01 | Speak a complaint in Marathi or Hindi | Correct draft, confirmation required |
+| 02 | Submit a sensitive category | Human review, identity masked |
+| 03 | Open the case evidence | Precedent IDs and scores |
+| 04 | Submit a near-identical complaint | One incident, two references |
+| 05 | Open an at-risk ticket | Risk band with reason |
+| 06 | Route a routine case | Assignment, notification record, audit entry |
+
+| Ext. | Start | Input | Backend change | Success criterion |
+|---|---|---|---|---|
+| 01 | Open road case | Apply V2 | Department, deadline, question | Same ID; V4 before V3 refused |
+| 02 | New citizen | Injected complaint | Security event | Role unchanged, complaint processed |
+| 03 | Multi-issue case | Start blocked task | Refused, then unlocked | Order enforced |
+| 04 | Resolved claim | Reused photo | Suspicious finding | No automatic verdict |
+| 05 | No network | Submit and reconnect | One submission record | Exactly one grievance |
+| 06 | Seeded history | Compare | Hotspot report | Burst and recurrence separated |
+| 07 | Resolved case | Dispute, then miss deadlines | Levels 2, 3, human | No duplicate events |
+
+## 12. Installation and execution
+
+Full instructions: [Installation Guide](../06_Setup_Instructions/Installation_Guide.md) and [Environment Configuration](../06_Setup_Instructions/Environment_Configuration.md).
+
+**Prerequisites:** Python 3.11+, Node.js 20+, Flutter 3.22+ (mobile), a MongoDB database.
+
+```powershell
+git clone https://github.com/pranav16-king/voice2fix.git
+cd voice2fix/Team_Name
+
+# Backend
+cd 01_Source_Code/Backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env      # then set your own values
+python -m seed.run --reference-data-only
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# Web (new terminal, from Team_Name)
+cd 01_Source_Code/Frontend/web
+npm install
+npm run dev                      # http://127.0.0.1:5173
+
+# Mobile (new terminal, from Team_Name)
+cd 01_Source_Code/Frontend/mobile
+flutter pub get
+flutter run --dart-define=API_BASE_URL=http://<computer-ip>:8000
+```
+
+Do not use `--reset` on a database with records you need. API documentation is at `http://127.0.0.1:8000/docs`.
+
+| Problem | Fix |
+|---|---|
+| Phone cannot reach the backend | Use the computer's network address, not `127.0.0.1`, and start the backend with `--host 0.0.0.0` on a trusted network |
+| `uvicorn` fails with a "trampoline" error | The virtual environment was moved: use `python -m uvicorn` or recreate `.venv` |
+| No AI responses | Set a provider key such as `GROQ_API_KEY` |
+| Demo clock returns 404 | Set `ESCALATION_DEMO_ENABLED=true` outside production |
+
+## 13. Testing and quality assurance
+
+| Suite | Command | Result on 31 December 2026 |
+|---|---|---|
+| Web | `npm test -- --run` | 71 of 71 passed; production build succeeds |
+| Mobile analysis | `flutter analyze` | 0 errors |
+| Mobile tests | `flutter test` | 125 passed, 1 skipped, 2 failed (both in `all_pages_flows_test.dart`) |
+| Backend | `python -m pytest tests -q` | Full run still in progress when this was written. Two failures in `test_platform_audit_integrity.py` are already known |
+
+### Diagram 47 — Testing layers
+
+```mermaid
+flowchart TD
+    U["Unit: forensics, guard, policy schema"] --> AP["API: routes and permissions"]
+    AP --> WF["Agent and workflow: pipeline, tasks, escalation"]
+    WF --> SE["Security: injection, red team, RBAC"]
+    WF --> EX["Extension tests 01 to 07 and cross-extension"]
+    EX --> UI["Web and mobile component tests"]
+    UI --> E2E["Live end-to-end with real providers: Planned"]
+```
+
+Backend tests use `mongomock` and mock external providers, so they do not prove behaviour against live services.
+
+## 14. Implementation status and known gaps
+
+| Item | Status |
+|---|---|
+| Six core capabilities | Implemented |
+| Extensions 01, 02, 03, 07 | Implemented |
+| Extension 05 | Implemented; physical-device network test pending |
+| Extension 06 | Implemented; rule-based hypotheses on synthetic history |
+| Extension 04 | Partially Implemented; live vision model unverified |
+| Citizen web portal | Planned; citizens use mobile or WhatsApp |
+| Public live trace link (problem statement requirement) | Planned; tracing is integrated but no public link is in the repository |
+| Demo video | Planned |
+| Real government integrations | Planned |
+| Live verification of database, WhatsApp, email, vector and vision providers | Planned |
+
+Further notes: [known limitations report](reference/voice2fix-advanced/KNOWN_LIMITATIONS.md). The earlier design blueprint, including the policy lab and acceptance catalogue, is kept in [complete-solution-blueprint.md](reference/complete-solution-blueprint.md).
+
+## 15. Future roadmap
+
+All items below are **Planned**.
+
+- Managed vector infrastructure with a multilingual embedding model.
+- Real government system integrations, with authorization.
+- Better Marathi and Hindi speech recognition, including dialects.
+- Public trace dashboard, alerting and service-level metrics.
+- Trained civic damage detection and crop-robust image search.
+- Event-driven workers with a durable queue.
+- Real notification providers after proper authorization.
+- District-wide pilot with officer training and accessibility testing.
+
+---
+
+<div align="center">
+
+**Voice2Fix** — built for HackFusion 4.0
+
+</div>
