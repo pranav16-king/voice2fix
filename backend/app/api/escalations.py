@@ -31,7 +31,7 @@ def _ticket_for(db: Session, ticket_id: str, user: User) -> Ticket:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Ticket not found.")
     if user.role == "citizen" and ticket.user_id != user.user_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized.")
-    if user.role == "department" and ticket.department_id != user.department_id:
+    if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This case belongs to another department.")
     if (ticket.sensitive or ticket.restricted) and user.role != "citizen" and user.role not in SENSITIVE_ROLES:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Restricted case.")
@@ -69,7 +69,7 @@ def human_intervention_queue(
 ) -> dict[str, Any]:
     items = []
     for ticket in escalation.tickets_needing_human(db):
-        if user.role == "department" and ticket.department_id != user.department_id:
+        if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
             continue
         if (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
             continue
@@ -78,7 +78,11 @@ def human_intervention_queue(
                 "ticket_id": ticket.ticket_id,
                 "category": ticket.category,
                 "department": ticket.department,
-                "deadline": ticket.sla_deadline.replace(tzinfo=ticket.sla_deadline.tzinfo or timezone.utc).isoformat(),
+                "deadline": (
+                    ticket.sla_deadline.replace(tzinfo=ticket.sla_deadline.tzinfo or timezone.utc).isoformat()
+                    if ticket.sla_deadline is not None
+                    else None
+                ),
             }
         )
     return {"items": items, "total": len(items)}
@@ -137,6 +141,11 @@ def demo_miss_deadline(
     if not settings.escalation_demo_enabled or settings.app_env.strip().lower() == "production":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The demo clock is not enabled.")
     ticket = _ticket_for(db, ticket_id, user)
+    if ticket.sla_deadline is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This case does not have an SLA deadline set yet.",
+        )
     deadline = ticket.sla_deadline.replace(tzinfo=ticket.sla_deadline.tzinfo or timezone.utc)
     event = escalation.process_missed_deadline(db, ticket, now=deadline + timedelta(minutes=1), simulated=True)
     if event is None:

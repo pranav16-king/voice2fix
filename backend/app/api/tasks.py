@@ -69,7 +69,9 @@ def _ticket(db: Session, ticket_id: str, user: User) -> Ticket:
         if ticket.user_id != user.user_id:
             raise _forbid()
     elif user.role == "department":
-        if ticket.department_id != user.department_id and not service.has_department(ticket_id, user.department_id):
+        if not user.department_id or (
+            ticket.department_id != user.department_id and not service.has_department(ticket_id, user.department_id)
+        ):
             raise _forbid()
     elif (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
         raise _forbid("Restricted case.")
@@ -118,7 +120,7 @@ def suggestions(ticket_id: str, user: User = Depends(require_department_or_staff
 def create(ticket_id: str, body: CreateTasks, user: User = Depends(require_department_or_staff),
            db: Session = Depends(get_db)) -> dict[str, Any]:
     ticket = _ticket(db, ticket_id, user)
-    if user.role == "department" and ticket.department_id != user.department_id:
+    if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
         raise _forbid("Only the department that owns the grievance, or staff, can create tasks.")
     _run(lambda: service.create_tasks(db, ticket, [s.model_dump() for s in body.tasks], actor=user))
     return _view(db, ticket, user)
@@ -130,7 +132,11 @@ def my_tasks(user: User = Depends(require_department_or_staff), db: Session = De
     items = []
     for doc in service._flows().find({}):
         for task in doc["tasks"]:
-            mine = task["department_id"] == user.department_id if user.role == "department" else task["status"] == service.LOOP
+            mine = (
+                bool(user.department_id) and task["department_id"] == user.department_id
+                if user.role == "department"
+                else task["status"] == service.LOOP
+            )
             if not mine or task["status"] in {service.COMPLETED, service.CANCELLED}:
                 continue
             ticket = db.get(Ticket, doc["_id"])

@@ -35,8 +35,13 @@ from app.db.models import (
 
 router = APIRouter(prefix="/api/department", tags=["department-portal"])
 
-_RESOLVED_TICKET_STATUSES = frozenset({"RESOLVED", "CLOSED", "AUTO_RESOLVED", "COMPLETED"})
+_RESOLVED_TICKET_STATUSES = frozenset(
+    {"RESOLVED", "RESOLVED_PENDING_CITIZEN", "CLOSED", "CLOSED_AUTO", "AUTO_RESOLVED", "COMPLETED"}
+)
 _IN_PROGRESS_TICKET_STATUSES = frozenset({"IN_PROGRESS", "ACCEPTED", "ASSIGNED", "FIELD_WORK", "WORK_ORDER_CREATED"})
+_WORKORDER_PENDING_STATUSES = frozenset({"CREATED", "OPEN", "PENDING", "ASSIGNED", "IN_REVIEW", "RECEIVED"})
+_WORKORDER_ONGOING_STATUSES = frozenset({"ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED"})
+_WORKORDER_COMPLETED_STATUSES = frozenset({"RESOLVED", "RESOLVED_PENDING_CITIZEN", "COMPLETED", "CLOSED", "CLOSED_AUTO"})
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -96,7 +101,7 @@ def _mask_ticket_summary(t: Ticket, caller_role: str) -> str:
     if _is_ticket_restricted(t) and caller_role == "officer":
         return "[RESTRICTED CASE — Sensitive Cell access required]"
     if _is_ticket_restricted(t) and caller_role == "department":
-        return f"[Confidential {t.category} Referral — Identity Protected]"
+        return f"[Confidential {t.category or 'Protection'} Referral — Identity Protected]"
     return (t.summary_en or t.description_scrubbed or "").strip() or "No summary provided"
 
 
@@ -234,7 +239,7 @@ def get_department_context(
 
     permissions = {
         "can_manage_workorders": True,
-        "can_update_department_email": user.role in {"department", "admin", "supervisor"},
+        "can_update_department_email": user.role == "admin",
         "can_export_csv": True,
         "can_view_sensitive_identity": user.role in SENSITIVE_ROLES,
         "cross_department_access": user.role != "department",
@@ -292,9 +297,9 @@ def get_department_dashboard(
 
     # Work orders scoped to dept
     wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
-    wo_ongoing = sum(1 for w in wo_rows if (w.status or "").upper() in {"ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED"})
-    wo_pending = sum(1 for w in wo_rows if (w.status or "").upper() in {"CREATED", "OPEN", "PENDING", "ASSIGNED"})
-    wo_completed = sum(1 for w in wo_rows if (w.status or "").upper() in {"RESOLVED", "COMPLETED"})
+    wo_ongoing = sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_ONGOING_STATUSES)
+    wo_pending = sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_PENDING_STATUSES)
+    wo_completed = sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_COMPLETED_STATUSES)
 
     # Incidents scoped to dept
     inc_rows = db.query(Incident).filter(Incident.department_id == dept_id).all()
@@ -472,8 +477,8 @@ def get_department_dashboard(
         for item in latest_bottleneck.insights_json:
             if not isinstance(item, dict):
                 continue
-            item_dept = str(item.get("department_id") or item.get("department") or "").lower()
-            if not item_dept or item_dept == dept_id.lower() or (dept_name_low and dept_name_low in item_dept):
+            item_dept = str(item.get("department_id") or item.get("department") or "").strip().lower()
+            if not item_dept or item_dept == dept_id.lower() or (dept_name_low and item_dept == dept_name_low):
                 bottleneck_insights.append(item)
 
     return {
@@ -554,14 +559,14 @@ def get_department_grievance_detail(
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Ticket '{ticket_id}' not found.")
 
-    if user.role == "department" and ticket.department_id != user.department_id:
+    if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot inspect another department's grievance.",
         )
 
     restricted = _is_ticket_restricted(ticket)
-    hide_details = restricted and user.role == "officer"
+    hide_details = restricted and user.role not in SENSITIVE_ROLES
     hide_loc = restricted and (user.role == "officer" or (user.role == "department" and bool(ticket.identity_hiding)))
 
     wo = (
@@ -586,17 +591,17 @@ def get_department_grievance_detail(
         "urgency": ticket.urgency,
         "priority_score": ticket.priority_score,
         "priority_band": ticket.priority_band,
-        "priority_factors": {} if hide_details else (ticket.priority_factors_json or {}),
+        "priority_factors": {} if hide_details else (ticket.priority_factors_json if isinstance(ticket.priority_factors_json, dict) else {}),
         "summary_en": _mask_ticket_summary(ticket, user.role),
         "description_scrubbed": None if restricted else ticket.description_scrubbed,
         "language": ticket.language,
         **loc_info,
         "citizen_pseudonym": (
             "RESTRICTED"
-            if hide_details
+            if (restricted and user.role == "officer")
             else ("ANON-PROTECTED" if (restricted and ticket.identity_hiding and user.role == "department") else ticket.citizen_pseudonym)
         ),
-        "sentiment": {} if hide_details else (ticket.sentiment_json or {}),
+        "sentiment": {} if hide_details else (ticket.sentiment_json if isinstance(ticket.sentiment_json, dict) else {}),
         "sensitive": bool(ticket.sensitive),
         "identity_hiding": bool(ticket.identity_hiding),
         "restricted": restricted,
@@ -643,6 +648,7 @@ def get_department_grievance_detail(
                 .order_by(IncidentMember.linked_at.asc())
                 .all()
             )
+            inc_hidden = bool((inc.restricted or restricted) and user.role not in SENSITIVE_ROLES)
             incident_cluster = {
                 "incident_id": inc.incident_id,
                 "root_ticket_id": inc.root_ticket_id,
@@ -652,9 +658,9 @@ def get_department_grievance_detail(
                 "priority_score": inc.priority_score,
                 "priority_band": inc.priority_band,
                 "is_chronic": bool(inc.is_chronic),
-                "restricted": bool(inc.restricted),
-                "location_label": "Protected Area" if (inc.restricted and user.role not in SENSITIVE_ROLES) else inc.location_label,
-                "summary_en": "[Confidential Incident Cluster]" if (inc.restricted and user.role == "officer") else inc.summary_en,
+                "restricted": bool(inc.restricted or restricted),
+                "location_label": "Protected Area" if inc_hidden else inc.location_label,
+                "summary_en": "[Confidential Incident Cluster]" if inc_hidden else inc.summary_en,
                 "first_reported_at": inc.first_reported_at.isoformat() if inc.first_reported_at else None,
                 "last_reported_at": inc.last_reported_at.isoformat() if inc.last_reported_at else None,
                 "members": [
@@ -683,7 +689,7 @@ def get_department_grievance_detail(
             "rule_applied": pd.rule_applied,
             "rule_text": pd.rule_text,
             "confidence_final": pd.confidence_final,
-            "flags": pd.flags_json or {},
+            "flags": pd.flags_json if isinstance(pd.flags_json, dict) else {},
             "reasoning": "[Redacted for restricted case]" if hide_details else pd.reasoning,
             "model": pd.model,
             "created_at": pd.created_at.isoformat() if pd.created_at else None,
@@ -710,7 +716,7 @@ def get_department_grievance_detail(
             "sample_size_n": ra.sample_size_n,
             "low_data": bool(ra.low_data),
             "basis_text": ra.basis_text,
-            "explanation": ra.explanation,
+            "explanation": "[Redacted for restricted case]" if hide_details else ra.explanation,
             "model": ra.model,
             "created_at": ra.created_at.isoformat() if ra.created_at else None,
         }
@@ -773,10 +779,13 @@ def get_department_geo(
     area_stats: dict[tuple[str, str, str], dict[str, Any]] = {}
     taluka_stats: dict[str, dict[str, Any]] = {}
     ticket_loc_by_incident: dict[str, tuple[str | None, str | None]] = {}
+    restricted_incident_ids: set[str] = set()
 
     for t in tickets:
         restricted = _is_ticket_restricted(t)
         hide_loc = restricted and (user.role == "officer" or (user.role == "department" and bool(t.identity_hiding)))
+        if hide_loc and t.incident_id:
+            restricted_incident_ids.add(t.incident_id)
         if hide_loc:
             taluka_label = "Protected Area"
             locality_label = "Protected Area"
@@ -876,7 +885,10 @@ def get_department_geo(
     )
     grouped_incidents = []
     for inc in incidents:
-        inc_hidden = bool(inc.restricted and user.role not in SENSITIVE_ROLES)
+        inc_hidden = bool(
+            (inc.restricted or inc.incident_id in restricted_incident_ids)
+            and user.role not in SENSITIVE_ROLES
+        )
         t_pair = ticket_loc_by_incident.get(inc.incident_id, (None, None))
         grouped_incidents.append(
             {
@@ -900,10 +912,10 @@ def get_department_geo(
     wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
     work_orders_summary = {
         "total": len(wo_rows),
-        "pending_accept": sum(1 for w in wo_rows if (w.status or "").upper() in {"CREATED", "OPEN", "PENDING", "ASSIGNED"}),
-        "in_progress": sum(1 for w in wo_rows if (w.status or "").upper() in {"ACCEPTED", "IN_PROGRESS"}),
+        "pending_accept": sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_PENDING_STATUSES),
+        "in_progress": sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_ONGOING_STATUSES),
         "disputed": sum(1 for w in wo_rows if (w.status or "").upper() in {"DISPUTED", "REOPENED"}),
-        "resolved": sum(1 for w in wo_rows if (w.status or "").upper() in {"RESOLVED", "COMPLETED"}),
+        "resolved": sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_COMPLETED_STATUSES),
     }
 
     return {

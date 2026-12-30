@@ -762,8 +762,12 @@ def build_predictive_summary(
     ticket_forecasts: list[dict[str, Any]] = []
     for t in tickets:
         sla = compute_sla_prediction(ticket=t, profiles=profiles, now=now)
-        created_dt = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
-        age_d = max(0.0, (now - created_dt).total_seconds() / 86400.0)
+        if t.created_at is not None:
+            created_dt = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
+            age_d = max(0.0, (now - created_dt).total_seconds() / 86400.0)
+        else:
+            created_dt = now
+            age_d = 0.0
         is_res = sla["sla_state"] in {"RESOLVED_WITHIN_SLA", "RESOLVED_AFTER_SLA"}
         res = estimate_resolution_time(
             category_id=t.category_id,

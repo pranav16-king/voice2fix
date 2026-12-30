@@ -322,19 +322,88 @@ export interface DepartmentGeoResponse {
   };
 }
 
+function safeArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
 function buildParams(extra: Record<string, string | number | undefined>): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(extra)) {
-    if (v !== undefined && v !== '') out[k] = v;
+    if (v === undefined) continue;
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed) out[k] = trimmed;
+    } else if (Number.isFinite(v)) {
+      out[k] = v;
+    }
   }
   return out;
+}
+
+async function extractFetchErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const rawText = await res.text();
+    if (!rawText.trim()) return fallback;
+    try {
+      const parsed = JSON.parse(rawText) as {
+        detail?: string | Array<{ msg?: string }>;
+        message?: string;
+        error?: string;
+      };
+      if (typeof parsed?.detail === 'string' && parsed.detail.trim()) {
+        return parsed.detail.trim();
+      }
+      if (Array.isArray(parsed?.detail) && parsed.detail.length > 0) {
+        const joined = parsed.detail.map((d) => d?.msg).filter(Boolean).join('; ');
+        if (joined) return joined;
+      }
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      return rawText.trim().slice(0, 240);
+    }
+  } catch {
+    // fall back to HTTP status message
+  }
+  return fallback;
+}
+
+function parseCsvFilename(contentDisposition: string | null, fallback: string): string {
+  if (!contentDisposition) return fallback;
+  const utf8Match = /filename\*=UTF-8''([^;\s]+)/i.exec(contentDisposition);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1]).replace(/[/\\?%*:|"<>]/g, '_').trim();
+      if (decoded) return decoded;
+    } catch {
+      // fall through
+    }
+  }
+  const plainMatch = /filename="?([^";\r\n]+)"?/i.exec(contentDisposition);
+  if (plainMatch?.[1]) {
+    const cleaned = plainMatch[1].replace(/[/\\?%*:|"<>]/g, '_').trim();
+    if (cleaned) return cleaned;
+  }
+  return fallback;
 }
 
 export async function fetchDepartmentContext(departmentId?: string): Promise<DepartmentContextResponse> {
   const { data } = await apiClient.get<DepartmentContextResponse>('/department/context', {
     params: buildParams({ department_id: departmentId }),
   });
-  return data;
+  return {
+    ...data,
+    department: {
+      ...data.department,
+      jurisdictions: safeArray<string>(data?.department?.jurisdictions),
+    },
+    categories: safeArray(data?.categories),
+    officers: safeArray(data?.officers),
+  };
 }
 
 export async function fetchDepartmentDashboard(
@@ -344,16 +413,36 @@ export async function fetchDepartmentDashboard(
   const { data } = await apiClient.get<DepartmentDashboardResponse>('/department/dashboard', {
     params: buildParams({ days, department_id: departmentId }),
   });
-  return data;
+  return {
+    ...data,
+    trend: safeArray(data?.trend),
+    category_breakdown: safeArray(data?.category_breakdown),
+    area_breakdown: safeArray(data?.area_breakdown),
+  };
 }
 
 export async function fetchDepartmentGrievanceDetail(
   ticketId: string,
 ): Promise<DepartmentGrievanceDetailResponse> {
+  const cleanId = ticketId.trim();
+  if (!cleanId) {
+    throw new Error('Ticket ID is required to load grievance details.');
+  }
   const { data } = await apiClient.get<DepartmentGrievanceDetailResponse>(
-    `/department/grievances/${encodeURIComponent(ticketId)}/detail`,
+    `/department/grievances/${encodeURIComponent(cleanId)}/detail`,
   );
-  return data;
+  return {
+    ...data,
+    timeline: safeArray(data?.timeline),
+    rag_precedents: safeArray(data?.rag_precedents),
+    attachments: safeArray(data?.attachments),
+    incident_cluster: data?.incident_cluster
+      ? {
+          ...data.incident_cluster,
+          members: safeArray(data.incident_cluster.members),
+        }
+      : null,
+  };
 }
 
 export async function fetchDepartmentGeo(
@@ -363,29 +452,45 @@ export async function fetchDepartmentGeo(
   const { data } = await apiClient.get<DepartmentGeoResponse>('/department/geo', {
     params: buildParams({ days, department_id: departmentId }),
   });
-  return data;
+  return {
+    ...data,
+    markers: safeArray(data?.markers),
+    taluka_coverage: safeArray(data?.taluka_coverage),
+    area_coverage: safeArray(data?.area_coverage),
+    grouped_incidents: safeArray(data?.grouped_incidents),
+  };
 }
 
 export async function downloadDepartmentCsv(days = 30, departmentId?: string): Promise<void> {
-  const qs = new URLSearchParams({ days: String(days) });
-  if (departmentId) qs.set('department_id', departmentId);
+  const safeDays = Number.isFinite(days) && days >= 1 ? Math.round(days) : 30;
+  const cleanDeptId = departmentId?.trim() || '';
+  const qs = new URLSearchParams({ days: String(safeDays) });
+  if (cleanDeptId) qs.set('department_id', cleanDeptId);
   const url = resolveApiUrl(`/department/export.csv?${qs.toString()}`);
   const token = getStoredToken();
   const res = await fetch(url, {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   });
   if (!res.ok) {
-    throw new Error(`CSV export failed (${res.status})`);
+    const fallback = `CSV export failed (${res.status}${res.statusText ? ` ${res.statusText}` : ''})`;
+    const detail = await extractFetchErrorMessage(res, fallback);
+    throw new Error(detail);
   }
   const blob = await res.blob();
+  const safeDeptSlug = (cleanDeptId || 'department').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fallbackName = `voice2fix-${safeDeptSlug}-${safeDays}d-report.csv`;
+  const filename = parseCsvFilename(res.headers.get('content-disposition'), fallbackName);
   const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = `voice2fix-${departmentId || 'department'}-${days}d-report.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
 }
 
 export interface PredictiveSubcategoryProfile {
@@ -518,5 +623,14 @@ export async function fetchDepartmentPredictions(
   const { data } = await apiClient.get<DepartmentPredictionsResponse>('/department/predictions', {
     params: buildParams({ window: windowDays, department_id: departmentId }),
   });
-  return data;
+  return {
+    ...data,
+    ticket_forecasts: safeArray(data?.ticket_forecasts),
+    subcategory_profiles: safeArray(data?.subcategory_profiles),
+    recurrence: {
+      ...data.recurrence,
+      by_subcategory: safeArray(data?.recurrence?.by_subcategory),
+      by_locality: safeArray(data?.recurrence?.by_locality),
+    },
+  };
 }

@@ -2018,15 +2018,23 @@ def list_department_followups(
     esc_docs = list(mdb["human_escalations"].find(esc_query).sort("created_at", DESCENDING))
 
     user_cache: dict[str, User | None] = {}
+    ticket_cache: dict[str, Ticket | None] = {}
     fup_items: list[dict[str, Any]] = []
     for doc in fup_docs:
         cid = doc.get("citizen_id") or ""
         if cid not in user_cache:
             user_cache[cid] = db.get(User, cid) if cid else None
+        tid = doc.get("ticket_id") or ""
+        if tid and tid not in ticket_cache:
+            ticket_cache[tid] = db.get(Ticket, tid)
+        ticket = ticket_cache.get(tid) if tid else None
         owner = user_cache[cid]
         ser = _serialize_followup(doc)
         ser.pop("citizen_id", None)
-        ser["citizen_pseudonym"] = owner.pseudonym if owner is not None else "UNKNOWN"
+        if ticket is not None and ticket.identity_hiding:
+            ser["citizen_pseudonym"] = "ANON-PROTECTED"
+        else:
+            ser["citizen_pseudonym"] = owner.pseudonym if owner is not None else "UNKNOWN"
         fup_items.append(ser)
 
     fup_page = _paginate(fup_items, offset=offset, limit=limit)

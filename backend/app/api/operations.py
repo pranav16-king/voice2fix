@@ -82,6 +82,14 @@ class ReviewActionBody(BaseModel):
     level: str | None = None
 
 
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _serialize_workorder_item(
     db: Session,
     wo: WorkOrder,
@@ -94,7 +102,7 @@ def _serialize_workorder_item(
 ) -> dict[str, Any]:
     t = preloaded_ticket if use_preloaded else db.get(Ticket, wo.ticket_id)
     is_restricted = bool(t and (t.restricted or t.sensitive or t.identity_hiding))
-    hide_details = is_restricted and caller_role not in SENSITIVE_ROLES and caller_role != "department"
+    hide_details = is_restricted and caller_role not in SENSITIVE_ROLES
 
     if use_preloaded:
         dispute_tl = preloaded_dispute_tl
@@ -105,9 +113,10 @@ def _serialize_workorder_item(
             .order_by(TicketTimeline.created_at.desc())
             .first()
         )
+    wo_status_upper = (wo.status or "").upper()
     is_disputed = bool(
-        (t and (t.was_disputed or t.status in {"DISPUTED", "REOPENED"}))
-        or wo.status.upper() in {"DISPUTED", "REOPENED"}
+        (t and (t.was_disputed or (t.status or "").upper() in {"DISPUTED", "REOPENED"}))
+        or wo_status_upper in {"DISPUTED", "REOPENED"}
     )
 
     if is_restricted and caller_role == "officer":
@@ -120,7 +129,7 @@ def _serialize_workorder_item(
         longitude = None
         reporter_label = "RESTRICTED"
     elif is_restricted and caller_role == "department":
-        summary_en = f"[Confidential {t.category if t else 'Protection'} Referral — Identity Protected]"
+        summary_en = f"[Confidential {(t.category if t else None) or 'Protection'} Referral — Identity Protected]"
         hide_loc = bool(t and t.identity_hiding)
         location = "Protected Area" if hide_loc else ((t.location or "").strip() if t else "")
         locality = None if hide_loc else ((t.broad_location_locality or "").strip() or None if t else None)
@@ -160,8 +169,9 @@ def _serialize_workorder_item(
                 "content_type": att.content_type,
             })
 
-    priority_factors = (t.priority_factors_json or {}) if (t and not hide_details) else {}
-    sentiment_info = (t.sentiment_json or {}) if (t and not hide_details) else {}
+    priority_factors = (t.priority_factors_json if isinstance(t.priority_factors_json, dict) else {}) if (t and not hide_details) else {}
+    sentiment_info = (t.sentiment_json if isinstance(t.sentiment_json, dict) else {}) if (t and not hide_details) else {}
+    snap = (t.analysis_snapshot_json if isinstance(t.analysis_snapshot_json, dict) else {}) if (t and not hide_details) else {}
 
     return {
         "workorder_id": wo.work_order_id,
@@ -171,8 +181,8 @@ def _serialize_workorder_item(
         "department_name": wo.department,
         "assignee_id": wo.assignee_id,
         "assignee_name": wo.assignee_id,
-        "category": t.category if t else "General",
-        "subcategory": t.subcategory if t else "",
+        "category": (t.category or "General") if t else "General",
+        "subcategory": (t.subcategory or "") if t else "",
         "summary_en": summary_en,
         "summary_original": None if is_restricted else (t.description_scrubbed if t else None),
         "original_lang": t.language if t else "en",
@@ -187,28 +197,29 @@ def _serialize_workorder_item(
         "citizen_pseudonym": reporter_label,
         "ticket_status": t.status if t else wo.status,
         "ticket_created_at": t.created_at.isoformat() if (t and t.created_at) else None,
-        "priority_score": t.priority_score if t else 50,
-        "priority_band": t.priority_band if t else "MEDIUM",
-        "priority_rationale": priority_factors.get("rationale") if isinstance(priority_factors, dict) else None,
-        "affected_households": None if hide_details else ((t.analysis_snapshot_json or {}).get("affected_households") if t else None),
-        "affected_scope": None if hide_details else ((t.analysis_snapshot_json or {}).get("affected_scope") if t else None),
-        "sentiment_label": sentiment_info.get("label") if isinstance(sentiment_info, dict) else None,
+        "priority_score": t.priority_score if (t and t.priority_score is not None) else 50,
+        "priority_band": (t.priority_band or "MEDIUM") if t else "MEDIUM",
+        "priority_rationale": priority_factors.get("rationale"),
+        "affected_households": None if hide_details else snap.get("affected_households"),
+        "affected_scope": None if hide_details else snap.get("affected_scope"),
+        "sentiment_label": sentiment_info.get("label"),
         "sensitive": bool(t.sensitive) if t else False,
         "identity_hiding": bool(t.identity_hiding) if t else False,
         "restricted": is_restricted,
         "status": wo.status,
         "sla_deadline": t.sla_deadline.isoformat() if (t and t.sla_deadline) else None,
-        "sla_days": t.sla_days if t else 5,
+        "sla_days": t.sla_days if (t and t.sla_days is not None) else 5,
         "is_disputed": is_disputed,
-        "dispute_reason": dispute_tl.reasoning if dispute_tl else None,
-        "dispute_count": t.reopen_count if t else (1 if is_disputed else 0),
+        "dispute_reason": "[Redacted for restricted case]" if (hide_details and dispute_tl) else (dispute_tl.reasoning if dispute_tl else None),
+        "dispute_count": int(t.reopen_count or 0) if t else (1 if is_disputed else 0),
         "before_photo_url": None if hide_details else wo.before_photo_url,
         "after_photo_url": wo.after_photo_url,
         "attachments": attachments_out,
-        "resolution_note": wo.notes,
+        "resolution_note": "[Confidential referral note withheld]" if hide_details else wo.notes,
         "ai_photo_check": wo.ai_verification_json,
         "created_at": wo.created_at.isoformat() if wo.created_at else None,
         "updated_at": wo.updated_at.isoformat() if wo.updated_at else None,
+        "resolved_at": t.resolved_at.isoformat() if (t and t.resolved_at) else None,
     }
 
 
@@ -736,29 +747,35 @@ def list_workorders(
 ) -> dict[str, Any]:
     """List department work orders cleanly scoped by department user or Command Centre staff."""
     q = db.query(WorkOrder)
+    all_wo_q = db.query(WorkOrder.ticket_id)
+    tq = db.query(Ticket)
     if user.role == "department":
-        if user.department_id:
-            if department_id and department_id != user.department_id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot view another department's work orders.")
-            q = q.filter(WorkOrder.department_id == user.department_id)
+        if not user.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Department account is not linked to a department_id.",
+            )
+        if department_id and department_id != user.department_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot view another department's work orders.")
+        q = q.filter(WorkOrder.department_id == user.department_id)
+        all_wo_q = all_wo_q.filter(WorkOrder.department_id == user.department_id)
+        tq = tq.filter(Ticket.department_id == user.department_id)
     elif department_id:
         q = q.filter(WorkOrder.department_id == department_id)
+        all_wo_q = all_wo_q.filter(WorkOrder.department_id == department_id)
+        tq = tq.filter(Ticket.department_id == department_id)
 
     if status_filter:
         q = q.filter(WorkOrder.status == status_filter.upper())
+        tq = tq.filter(Ticket.status == status_filter.upper())
 
     rows = q.order_by(WorkOrder.created_at.desc()).all()
-    covered_ticket_ids = {wo.ticket_id for wo in rows if wo.ticket_id}
+    # Cover ALL persisted work orders in scope (not just status-filtered ones) so a ticket
+    # with a RESOLVED work order never reappears as a synthetic OPEN/ASSIGNED work order.
+    covered_ticket_ids = {tid for (tid,) in all_wo_q.all() if tid}
 
     # Include tickets routed to this department that do not yet have a persisted WorkOrder record
     # (e.g. tickets mirrored prior to workorder sync or pending triage).
-    tq = db.query(Ticket)
-    if user.role == "department" and user.department_id:
-        tq = tq.filter(Ticket.department_id == user.department_id)
-    elif department_id:
-        tq = tq.filter(Ticket.department_id == department_id)
-    if status_filter:
-        tq = tq.filter(Ticket.status == status_filter.upper())
     extra_tickets = [
         t for t in tq.order_by(Ticket.created_at.desc()).all()
         if t.ticket_id not in covered_ticket_ids
@@ -781,7 +798,7 @@ def list_workorders(
 
     if not rows:
         return {"workorders": [], "total": 0}
-    rows.sort(key=lambda w: w.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    rows.sort(key=lambda w: _as_utc(w.created_at) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     t_ids = list({wo.ticket_id for wo in rows if wo.ticket_id})
     tickets_map = (
         {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(t_ids)).all()}
@@ -825,24 +842,40 @@ def list_workorders(
 
 def _resolve_or_create_workorder(db: Session, workorder_id: str, user: User) -> WorkOrder:
     """Resolve a WorkOrder by ID, or materialize one for a routed Ticket lacking a WorkOrder row."""
+    if user.role == "department" and not user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Department account is not linked to a department_id.",
+        )
     wo = db.get(WorkOrder, workorder_id)
     if wo is not None:
+        if user.role == "department" and wo.department_id != user.department_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
         return wo
     ticket = db.get(Ticket, workorder_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"WorkOrder '{workorder_id}' not found.")
-    if user.role == "department" and user.department_id and ticket.department_id != user.department_id:
+    if user.role == "department" and ticket.department_id != user.department_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
     existing = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).first()
     if existing is not None:
+        if user.role == "department" and existing.department_id != user.department_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
         return existing
+    ticket_st = (ticket.status or "").upper()
+    if ticket_st in {"RESOLVED", "RESOLVED_PENDING_CITIZEN", "CLOSED", "CLOSED_AUTO", "COMPLETED"}:
+        init_status = "RESOLVED"
+    elif ticket_st in {"IN_REVIEW", "ASSIGNED", "ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED"}:
+        init_status = ticket_st
+    else:
+        init_status = "ASSIGNED"
     actor_type = "DEPARTMENT" if user.role == "department" else "HUMAN"
     res = execute_tool(
         db,
         tool="workorder.create",
         params={
             "ticket_id": ticket.ticket_id,
-            "status": ticket.status if ticket.status in {"IN_REVIEW", "ASSIGNED", "ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED", "RESOLVED"} else "ASSIGNED",
+            "status": init_status,
             "notes": f"Materialized work order for routed ticket {ticket.ticket_id}.",
         },
         actor_type=actor_type,
@@ -890,7 +923,7 @@ def _apply_workorder_status(
     resolution_note: str | None = None,
     ai_verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if user.role == "department" and user.department_id and wo.department_id != user.department_id:
+    if user.role == "department" and (not user.department_id or wo.department_id != user.department_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to a different department.")
 
     st_norm = target_status.strip().lower()
@@ -1030,7 +1063,7 @@ async def resolve_workorder_endpoint(
 ) -> dict[str, Any]:
     """Resolve workorder with optional multipart after-photo upload OR JSON payload + AI photo check."""
     wo = _resolve_or_create_workorder(db, workorder_id, user)
-    if user.role == "department" and user.department_id and wo.department_id != user.department_id:
+    if user.role == "department" and (not user.department_id or wo.department_id != user.department_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
 
     ctype = request.headers.get("content-type", "").lower()
@@ -1043,8 +1076,30 @@ async def resolve_workorder_endpoint(
         resolution_note = str(form.get("resolution_note") or form.get("notes") or "Resolved by department officer").strip()
         up_file = form.get("after_photo") or form.get("file")
         if up_file is not None and hasattr(up_file, "read"):
-            raw_bytes = await up_file.read()
+            max_bytes = get_settings().max_upload_bytes
+            raw_bytes = await up_file.read(max_bytes + 1)
+            if len(raw_bytes) > max_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"Image exceeds max size of {max_bytes // (1024 * 1024)} MB.",
+                )
             if raw_bytes:
+                if (wo.status or "").strip().upper() not in {"RESOLVED", "COMPLETED"}:
+                    if user.role not in SENSITIVE_ROLES:
+                        from app.services.escalation import needs_human
+
+                        if needs_human(wo.ticket_id):
+                            raise HTTPException(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                detail=f"'{wo.ticket_id}' needs a supervisor or senior officer decision before it can be resolved.",
+                            )
+                    from app.services.tasks import has_incomplete_tasks
+
+                    if has_incomplete_tasks(wo.ticket_id):
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"'{wo.ticket_id}' is split into departmental tasks; complete those instead.",
+                        )
                 try:
                     stored = store_media_attachment(
                         db,
@@ -1061,14 +1116,15 @@ async def resolve_workorder_endpoint(
                     ai_check = get_llm_client().analyze_image(
                         raw_bytes,
                         content_type=stored["content_type"],
-                        draft_context=t.summary_en if t else wo.notes,
+                        draft_context=(t.summary_en or wo.notes) if t else wo.notes,
                         mode="resolution",
                     )
+                    raw_conf = ai_check.get("confidence") if isinstance(ai_check, dict) else None
                     log_ai_audit(
                         db,
                         agent="intake",
                         model=str(ai_check.get("model") or "vision-fallback"),
-                        confidence=float(ai_check.get("confidence", 0.5)),
+                        confidence=float(raw_conf if raw_conf is not None else 0.5),
                         reasoning=f"AI after-photo verification (unverified) for {wo.work_order_id}: {ai_check.get('observations')}",
                         action="AFTER_PHOTO_CHECKED",
                         ticket_id=wo.ticket_id,
@@ -1081,6 +1137,8 @@ async def resolve_workorder_endpoint(
         try:
             body = await request.json()
         except Exception:
+            body = {}
+        if not isinstance(body, dict):
             body = {}
         after_photo_url = body.get("after_photo_url")
         resolution_note = str(body.get("resolution_note") or body.get("notes") or body.get("reason") or "Resolved by department officer").strip()
@@ -1473,6 +1531,26 @@ def list_mock_dept_inbox(
     _staff: User = Depends(require_department_or_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if _staff.role == "department":
+        if not _staff.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Department account is not linked to a department_id.",
+            )
+        dept = db.get(Department, _staff.department_id)
+        allowed_slugs = {
+            s
+            for s in (
+                _staff.department_id,
+                dept.mock_webhook_id if dept is not None else None,
+            )
+            if s
+        }
+        if slug not in allowed_slugs:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot view another department's webhook inbox.",
+            )
     rows = (
         db.query(MockDeptInboxItem)
         .filter(MockDeptInboxItem.slug == slug)

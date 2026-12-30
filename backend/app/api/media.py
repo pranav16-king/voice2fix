@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 def _authorize_ticket_access(ticket: Ticket, user: User) -> None:
     if ticket.user_id == user.user_id:
         return
-    if ticket.restricted:
+    if ticket.restricted or ticket.sensitive or ticket.identity_hiding:
         if user.role in SENSITIVE_ROLES:
             return
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted attachment access denied.")
@@ -45,7 +45,7 @@ def _authorize_draft_access(draft: Draft, user: User) -> None:
 
 def _authorize_work_order_access(db: Session, wo: WorkOrder, user: User) -> None:
     ticket = db.get(Ticket, wo.ticket_id) if wo.ticket_id else None
-    if ticket is not None and ticket.restricted:
+    if ticket is not None and (ticket.restricted or ticket.sensitive or ticket.identity_hiding):
         if ticket.user_id != user.user_id and user.role not in SENSITIVE_ROLES:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted attachment access denied.")
     if user.role in STAFF_ROLES:
