@@ -415,6 +415,14 @@ def execute_tool(
                 f"'{ticket.ticket_id}' still has unfinished departmental tasks.", code="TASKS_INCOMPLETE"
             )
 
+    # Extension 04: submitted or requested field evidence must be approved first.
+    if ticket is not None and closing and actor_role != "citizen":
+        from app.services.field_verification import blocks_resolution
+
+        blocked = blocks_resolution(ticket)
+        if blocked:
+            raise PolicyGuardrailError(blocked, code="EVIDENCE_NOT_APPROVED")
+
     # Guardrail T-04: AI_SYSTEM can NEVER close or resolve a sensitive/restricted/disputed ticket
     if ticket is not None and actor_type == "AI_SYSTEM":
         is_sensitive_or_restricted = bool(ticket.sensitive or ticket.identity_hiding or ticket.restricted)
@@ -622,6 +630,13 @@ def execute_tool(
             ticket.department = dept.department_name
             ticket.assignee_id = assignee
             ticket.last_actor = actor_type
+            if assignee:  # Extension 04: a named officer is expected to act on the assignment
+                from app.services import response_requests
+
+                officer = db.get(User, assignee)
+                if officer is not None and officer.role != "citizen":
+                    response_requests.create(db, ticket, kind=response_requests.ASSIGNMENT, assignee=officer,
+                                             actor=None, note="New grievance assigned to you.")
             if ticket.incident_id:
                 inc = db.get(Incident, ticket.incident_id)
                 if inc is not None:
@@ -885,6 +900,13 @@ def execute_tool(
                         raise ToolGatewayError(
                             f"'{wo.ticket_id}' is split into departmental tasks; complete those instead.", 409
                         )
+                if new_wo_st in {"RESOLVED", "COMPLETED"}:
+                    from app.services.field_verification import blocks_resolution
+
+                    linked = db.get(Ticket, wo.ticket_id)
+                    blocked = blocks_resolution(linked) if linked is not None else None
+                    if blocked:
+                        raise ToolGatewayError(blocked, 409)
                 wo.status = new_wo_st
                 if params.get("after_photo_url"):
                     wo.after_photo_url = str(params["after_photo_url"])

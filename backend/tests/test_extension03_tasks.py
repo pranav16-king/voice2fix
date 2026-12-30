@@ -75,12 +75,31 @@ def _task(view: dict, dept: str) -> dict:
 
 
 def _set(client, h, who, task_id, status, **extra):
+    extra.setdefault("note", "Work carried out on site")
     return client.post(f"/api/tasks/{task_id}/status", headers=h[who], json={"status": status, **extra})
 
 
-def _move(client, h, task_id, to, who="officer", **extra):
+def _finish(client, h, who, task_id):
+    """The department submits the work; an officer verifies it."""
+    res = _set(client, h, who, task_id, "COMPLETED")
+    assert res.status_code == 200, res.text
+    res = client.post(f"/api/tasks/{task_id}/verify", headers=h["officer"], json={"approve": True})
+    assert res.status_code == 200, res.text
+    return res
+
+
+def _request(client, h, task_id, to, who="officer", **extra):
     return client.post(f"/api/tasks/{task_id}/transfer", headers=h[who],
                        json={"department_id": to, "reason": "Excavation is needed first", **extra})
+
+
+def _move(client, h, task_id, to, who="officer", **extra):
+    """Request a hand-off and have it accepted."""
+    res = _request(client, h, task_id, to, who, **extra)
+    if res.status_code != 200:
+        return res
+    record = next(x for x in res.json()["tasks"] if x["task_id"] == task_id)["transfers"][-1]
+    return client.post(f"/api/transfers/{record['transfer_id']}/accept", headers=h["supervisor"], json={})
 
 
 def _status() -> str:
@@ -103,16 +122,16 @@ def test_the_full_demo_workflow(env):
     assert _set(client, h, "road", road["task_id"], "IN_PROGRESS").status_code == 409
     assert _set(client, h, "officer", road["task_id"], "READY").status_code == 409
 
-    assert _set(client, h, "water", water["task_id"], "COMPLETED").status_code == 200
+    _finish(client, h, "water", water["task_id"])
     view = _view(client, h)
     assert _task(view, ROAD)["status"] == "READY"
     assert view["overall_status"] == "PARTIALLY_COMPLETED" and _status() == "ASSIGNED"
 
-    assert _set(client, h, "power", power["task_id"], "COMPLETED").status_code == 200
+    _finish(client, h, "power", power["task_id"])
     assert _status() == "ASSIGNED"
     # the road department is not the grievance's own department, yet finishing last resolves it
     assert _set(client, h, "road", road["task_id"], "IN_PROGRESS").status_code == 200
-    assert _set(client, h, "road", road["task_id"], "COMPLETED").status_code == 200
+    _finish(client, h, "road", road["task_id"])
     assert _status() == "RESOLVED_PENDING_CITIZEN"
     assert _view(client, h)["overall_status"] == "RESOLVED"
     with session_scope() as db:
@@ -216,10 +235,10 @@ def test_scope_change_is_explicit_and_recorded(env):
     client, h = env
     view = _create(client, h)
     water, road, power = (_task(view, d)["task_id"] for d in (WATER, ROAD, POWER))
-    _set(client, h, "water", water, "COMPLETED")
-    _set(client, h, "road", road, "COMPLETED")
+    _finish(client, h, "water", water)
+    _finish(client, h, "road", road)
     assert _status() == "ASSIGNED"
-    assert _set(client, h, "supervisor", power, "CANCELLED").status_code == 422
+    assert _set(client, h, "supervisor", power, "CANCELLED", note="").status_code == 422
     assert _set(client, h, "supervisor", power, "CANCELLED", note="Light was found working").status_code == 200
     assert _status() == "RESOLVED_PENDING_CITIZEN"
     change = next(e for e in _view(client, h)["events"] if e["type"] == "TASK_SCOPE_CHANGED")
@@ -235,7 +254,7 @@ def test_concurrent_updates_are_applied_once(env):
         codes = sorted(pool.map(lambda _: _set(client, h, "water", water, "COMPLETED").status_code, range(6)))
     assert codes == [200] * 6
     events = _view(client, h)["events"]
-    assert sum(e["type"] == "TASK_COMPLETED" for e in events) == 1
+    assert sum(e["type"] == "TASK_SUBMITTED" for e in events) == 1
     power = _task(view, POWER)["task_id"]
     assert _set(client, h, "power", power, "IN_PROGRESS", expected_version=stale).status_code == 409
 
@@ -262,7 +281,7 @@ def test_notification_status_is_reported_truthfully(env, monkeypatch):
     assert notes and all(n["in_app"] == "SENT" and n["email"] == "FAILED" for n in notes)
     monkeypatch.setattr(escalation, "send_email", lambda *a, **k: {"status": "SENT"})
     water = _task(_view(client, h), WATER)["task_id"]
-    _set(client, h, "water", water, "COMPLETED")
+    _finish(client, h, "water", water)
     ready = _view(client, h)["notifications"][-1]
     assert ready["user_id"] == "U-ROD" and ready["email"] == "SENT"
 
@@ -272,3 +291,200 @@ def test_officer_work_list(env):
     _create(client, h)
     [mine] = client.get("/api/tasks/mine", headers=h["road"]).json()["tasks"]
     assert mine["status"] == "BLOCKED" and mine["waiting_for"] == ["Water Operations Cell"]
+
+
+# --- Verification, drafts, dependencies ----------------------------------------------------
+def test_only_verified_work_releases_dependants(env):
+    client, h = env
+    view = _create(client, h)
+    water = _task(view, WATER)["task_id"]
+    verify = f"/api/tasks/{water}/verify"
+    assert client.post(f"/api/tasks/{water}/complete", headers=h["water"], json={"note": "x"}).status_code == 422
+    assert _set(client, h, "water", water, "COMPLETED").status_code == 200
+    view = _view(client, h)
+    assert (_task(view, WATER)["status"], _task(view, ROAD)["status"]) == ("UNDER_REVIEW", "BLOCKED")
+    assert client.post(verify, headers=h["water"], json={"approve": True}).status_code == 403
+    assert client.post(verify, headers=h["officer"], json={"approve": False}).status_code == 422
+    assert client.post(verify, headers=h["officer"], json={"approve": False, "note": "Still leaking"}).status_code == 200
+    assert _task(_view(client, h), WATER)["status"] == "REJECTED"
+    _finish(client, h, "water", water)
+    assert _task(_view(client, h), ROAD)["status"] == "READY"
+
+
+def test_the_submitter_cannot_verify_their_own_work(env):
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    _set(client, h, "officer", water, "COMPLETED")
+    assert client.post(f"/api/tasks/{water}/verify", headers=h["officer"], json={"approve": True}).status_code == 403
+
+
+def test_required_evidence_and_task_editing(env):
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    body = {"requires_evidence": True, "priority": "CRITICAL", "owner_user_id": "U-WAT"}
+    assert client.patch(f"/api/tasks/{water}", headers=h["water"], json=body).status_code == 403
+    assert client.patch(f"/api/tasks/{water}", headers=h["officer"], json=body).status_code == 200
+    url = f"/api/tasks/{water}/complete"
+    assert client.post(url, headers=h["water"], json={"note": "Pipe replaced"}).status_code == 422
+    assert client.post(url, headers=h["water"], json={"note": "Pipe replaced", "evidence_url": "javascript:alert(1)"}).status_code == 422
+    assert client.post(url, headers=h["water"], json={"note": "Pipe replaced", "evidence_url": "/media/pipe.jpg"}).status_code == 200
+
+
+def test_draft_tasks_wait_for_publication(env):
+    client, h = env
+    res = client.post(f"/api/grievances/{T}/tasks", headers=h["officer"],
+                      json={"draft": True, "tasks": [{"category_id": "C003", "department_id": WATER}]})
+    [task] = res.json()["tasks"]
+    assert task["status"] == "DRAFT" and _view(client, h, "citizen")["total"] == 0
+    assert _set(client, h, "water", task["task_id"], "IN_PROGRESS").status_code == 409
+    assert client.post(f"/api/tasks/{task['task_id']}/activate", headers=h["officer"]).status_code == 200
+    assert _view(client, h)["tasks"][0]["status"] == "READY"
+
+
+def test_multiple_dependencies_graph_and_eligibility(env):
+    client, h = env
+    view = _create(client, h)
+    water, road, power = (_task(view, d)["task_id"] for d in (WATER, ROAD, POWER))
+    assert client.put(f"/api/tasks/{road}/dependencies", headers=h["officer"], json={"depends_on": [water, power]}).status_code == 200
+    graph = client.get(f"/api/grievances/{T}/tasks/graph", headers=h["officer"]).json()
+    assert {(e["from"], e["to"]) for e in graph["edges"]} == {(water, road), (power, road)}
+    _finish(client, h, "water", water)
+    check = client.get(f"/api/tasks/{road}/eligibility", headers=h["road"]).json()
+    assert not check["can_start"] and power in check["message"]
+    _finish(client, h, "power", power)
+    assert client.get(f"/api/tasks/{road}/eligibility", headers=h["road"]).json()["can_start"]
+    assert client.post(f"/api/grievances/{T}/tasks/recalculate", headers=h["officer"]).status_code == 200
+
+
+# --- Transfers, loops, escalations ---------------------------------------------------------
+def test_a_transfer_changes_nothing_until_accepted(env):
+    client, h = env
+    view = _create(client, h)
+    before = _task(view, WATER)
+    res = _request(client, h, before["task_id"], ROAD, who="water", description="Road cut needed")
+    pending = _task(res.json(), WATER)
+    record = pending["transfers"][0]
+    assert record["status"] == "PENDING" and pending["owner_label"] == before["owner_label"]
+    assert _request(client, h, before["task_id"], ROAD).status_code == 409
+    url = f"/api/transfers/{record['transfer_id']}"
+    assert client.post(f"{url}/accept", headers=h["power"], json={}).status_code == 403
+    assert client.post(f"{url}/accept", headers=h["water"], json={}).status_code == 403
+    assert client.post(f"{url}/reject", headers=h["road"], json={}).status_code == 422
+    assert client.post(f"{url}/reject", headers=h["road"], json={"note": "Not a road fault"}).status_code == 200
+    after = _task(_view(client, h), WATER)
+    assert after["transfers"][0]["status"] == "REJECTED" and after["pending_transfer"] is None
+    assert (after["deadline"], after["depends_on"], after["status"]) == (before["deadline"], before["depends_on"], before["status"])
+
+
+def test_documented_progress_is_not_a_loop(env):
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    assert _move(client, h, water, ROAD).status_code == 200
+    res = client.post(f"/api/tasks/{water}/progress", headers=h["road"], json={"note": "Trench excavated to the main"})
+    assert res.status_code == 200, res.text
+    assert _move(client, h, water, WATER).status_code == 200
+    task = _view(client, h)["tasks"][0]
+    assert task["status"] == "READY" and task["loop"] is None and _view(client, h)["escalations"] == []
+
+
+def test_too_many_transfers_in_the_window_is_a_loop(env, monkeypatch):
+    client, h = env
+    monkeypatch.setattr(get_settings(), "task_loop_max_transfers", 2)
+    road = _task(_create(client, h), ROAD)["task_id"]
+    for to in ("D001", WATER):
+        assert _move(client, h, road, to).status_code == 200
+    res = _request(client, h, road, "D001")
+    assert res.status_code == 423 and "LOOP" in res.json()["detail"]
+    view = _view(client, h)
+    assert next(x for x in view["tasks"] if x["task_id"] == road)["status"] == "HANDOFF_LOOP_DETECTED"
+    assert view["escalations"][0]["transfer_count"] == 2
+
+
+def test_escalation_keeps_the_grievance_open_until_decided(env):
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    _move(client, h, water, ROAD)
+    _move(client, h, water, WATER)
+    [item] = client.get("/api/task-escalations?open_only=true", headers=h["supervisor"]).json()["escalations"]
+    assert item["status"] == "PENDING_REVIEW" and item["accountable_officer"]
+    base = f"/api/task-escalations/{item['escalation_id']}"
+    assert client.post(f"{base}/review", headers=h["officer"], json={}).status_code == 403
+    assert client.post(f"{base}/review", headers=h["water"], json={}).status_code == 403
+    assert client.post(f"{base}/resolve", headers=h["supervisor"], json={"remarks": "too early"}).status_code == 409
+    assert client.post(f"{base}/reject", headers=h["supervisor"], json={}).status_code == 422
+    assert client.post(f"{base}/reject", headers=h["supervisor"], json={"remarks": "Stays with water"}).status_code == 200
+    view = _view(client, h)
+    assert view["tasks"][0]["department_id"] == WATER and view["tasks"][0]["status"] == "READY"
+    assert client.post(f"{base}/resolve", headers=h["supervisor"], json={"remarks": "Closed out"}).status_code == 200
+    [done] = _view(client, h)["escalations"]
+    assert done["status"] == "RESOLVED" and [i["action"] for i in done["interventions"]] == ["reject", "resolve"]
+
+
+# --- Dashboard, overdue, demo --------------------------------------------------------------
+def test_board_counts_filters_search_and_scope(env):
+    client, h = env
+    _create(client, h)
+    data = client.get("/api/tasks/board", headers=h["officer"]).json()
+    assert data["counts"] == {"total": 3, "ready": 2, "blocked": 1, "in_progress": 0, "completed": 0, "overdue": 0}
+    [blocked] = client.get("/api/tasks/board?filter=blocked", headers=h["officer"]).json()["tasks"]
+    assert "Water Operations Cell to complete" in blocked["blocked_reason"]
+    assert len(client.get("/api/tasks/board?q=electricity", headers=h["officer"]).json()["tasks"]) == 1
+    assert client.get("/api/tasks/board", headers=h["road"]).json()["counts"]["total"] == 1
+    assert client.get("/api/tasks/board", headers=h["citizen"]).status_code == 403
+    assert client.get(f"/api/tasks/officers?department_id={WATER}", headers=h["officer"]).json()["officers"][0]["user_id"] == "U-WAT"
+
+
+def test_overdue_tasks_are_flagged_once(env):
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    client.patch(f"/api/tasks/{water}", headers=h["officer"], json={"deadline": "2020-01-01T00:00:00Z"})
+    url = "/api/tasks/process-overdue"
+    assert client.post(url, headers=h["water"]).status_code == 403
+    assert client.post(url, headers=h["supervisor"]).json() == {"flagged": 1}
+    assert client.post(url, headers=h["supervisor"]).json() == {"flagged": 0}
+    assert client.get("/api/tasks/board", headers=h["officer"]).json()["counts"]["overdue"] == 1
+
+
+def test_both_demo_scenarios_end_to_end(env):
+    from scripts import demo_ext03
+
+    client, _h = env
+    demo_ext03.seed()
+    tokens = {}
+
+    def call(method, path, who, body=None):
+        if who not in tokens:
+            login = client.post("/api/auth/login", json={"email": f"{who}@demo.example.com", "password": demo_ext03.PASSWORD})
+            tokens[who] = {"Authorization": "Bearer " + login.json()["access_token"]}
+        res = client.request(method, path, headers=tokens[who], json=body)
+        return res.status_code, res.json()
+
+    lines = []
+    demo_ext03.walk(call, lines.append)
+    assert any("HAND-OFF LOOP DETECTED" in line for line in lines)
+    with session_scope() as db:
+        assert db.get(Ticket, demo_ext03.PIPE).status == "RESOLVED_PENDING_CITIZEN"
+        assert db.get(Ticket, demo_ext03.LOOPED).status == "ASSIGNED"
+
+
+def test_no_completion_while_a_transfer_is_waiting(env):
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    _request(client, h, water, ROAD)
+    assert _set(client, h, "water", water, "COMPLETED").status_code == 409
+
+
+def test_a_loop_locked_by_the_first_version_can_still_be_decided(env):
+    from app.services import tasks
+
+    client, h = env
+    water = _task(_create(client, h), WATER)["task_id"]
+    doc = tasks._flows().find_one({"_id": T})
+    doc.pop("escalations")
+    doc["tasks"][0].update(status="HANDOFF_LOOP_DETECTED", loop={
+        "detected_at": "2026-01-01T00:00:00+00:00", "why": "Returned.", "sequence": ["A", "B", "A"],
+        "departments": ["A", "B"], "status_before": "READY", "alert_id": "LOOP-old"})
+    tasks._flows().replace_one({"_id": T}, doc)
+    res = client.post(f"/api/tasks/{water}/intervention", headers=h["supervisor"], json={"department_id": WATER, "note": "Water owns it"})
+    assert res.status_code == 200, res.text
+    assert res.json()["tasks"][0]["status"] == "READY"

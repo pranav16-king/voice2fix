@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db
 from app.core.mongo_orm import Session
-from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, get_current_user, require_department_or_staff, require_staff
+from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, get_current_user, require_department_or_staff, require_sensitive_access, require_staff
 from app.db.models import Ticket, User
 from app.services import tasks as service
 
@@ -25,17 +26,58 @@ class TaskSpec(BaseModel):
     owner_user_id: str | None = Field(default=None, max_length=64)
     sla_days: int | None = Field(default=None, ge=1, le=365)
     priority: str | None = Field(default=None, pattern="^(LOW|MEDIUM|HIGH|CRITICAL)$")
+    requires_evidence: bool = False
     depends_on: list[str] = Field(default_factory=list, max_length=20)
 
 
 class CreateTasks(BaseModel):
     tasks: list[TaskSpec] = Field(min_length=1, max_length=20)
+    draft: bool = False
 
 
 class StatusChange(BaseModel):
     status: str = Field(min_length=2, max_length=32)
     note: str = Field(default="", max_length=500)
+    evidence_url: str = Field(default="", max_length=500)
     expected_version: int | None = None
+
+
+class Completion(BaseModel):
+    note: str = Field(min_length=5, max_length=500)
+    evidence_url: str = Field(default="", max_length=500, pattern=r"^($|https?://|/)")
+
+
+class Verification(BaseModel):
+    approve: bool
+    note: str = Field(default="", max_length=500)
+
+
+class Progress(BaseModel):
+    note: str = Field(min_length=10, max_length=500)
+    evidence_url: str = Field(default="", max_length=500, pattern=r"^($|https?://|/)")
+
+
+class TaskUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=160)
+    description: str | None = Field(default=None, max_length=1000)
+    priority: str | None = Field(default=None, pattern="^(LOW|MEDIUM|HIGH|CRITICAL)$")
+    deadline: datetime | None = None
+    owner_user_id: str | None = Field(default=None, max_length=64)
+    requires_evidence: bool | None = None
+
+
+class Cancellation(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class Answer(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+class Decision(BaseModel):
+    remarks: str = Field(default="", max_length=500)
+    department_id: str | None = Field(default=None, max_length=32)
+    owner_user_id: str | None = Field(default=None, max_length=64)
 
 
 class Dependencies(BaseModel):
@@ -48,6 +90,7 @@ class Transfer(BaseModel):
     reason: str = Field(min_length=5, max_length=500)
     owner_user_id: str | None = Field(default=None, max_length=64)
     request_id: str | None = Field(default=None, max_length=64)
+    description: str = Field(default="", max_length=1000)
 
 
 class Intervention(BaseModel):
@@ -122,7 +165,7 @@ def create(ticket_id: str, body: CreateTasks, user: User = Depends(require_depar
     ticket = _ticket(db, ticket_id, user)
     if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
         raise _forbid("Only the department that owns the grievance, or staff, can create tasks.")
-    _run(lambda: service.create_tasks(db, ticket, [s.model_dump() for s in body.tasks], actor=user))
+    _run(lambda: service.create_tasks(db, ticket, [s.model_dump() for s in body.tasks], actor=user, draft=body.draft))
     return _view(db, ticket, user)
 
 
@@ -130,7 +173,7 @@ def create(ticket_id: str, body: CreateTasks, user: User = Depends(require_depar
 def my_tasks(user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
     """The officer's work list: open tasks for their department (staff: loops needing attention)."""
     items = []
-    for doc in service._flows().find({}):
+    for doc in service.all_workflows():
         for task in doc["tasks"]:
             mine = (
                 bool(user.department_id) and task["department_id"] == user.department_id
@@ -161,6 +204,107 @@ def loop_alerts(user: User = Depends(require_staff), db: Session = Depends(get_d
     return {"loops": items}
 
 
+_FILTERS = {
+    "ready": lambda t: t["status"] in {service.READY, service.ASSIGNED},
+    "blocked": lambda t: t["status"] == service.BLOCKED,
+    "in_progress": lambda t: t["status"] in {service.IN_PROGRESS, service.UNDER_REVIEW},
+    "completed": lambda t: t["status"] == service.COMPLETED,
+    "overdue": lambda t: t["overdue"],
+}
+
+
+@router.get("/tasks/board")
+def board(filter: str = "all", q: str = "", department_id: str = "", user: User = Depends(require_department_or_staff),
+          db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Department Coordination: every linked task the caller may see, with counts, filters and search."""
+    rows = []
+    for doc in service.all_workflows():
+        ticket = db.get(Ticket, doc["_id"])
+        if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+            continue
+        overall = service.overall_status(ticket, doc)
+        for task in doc["tasks"]:
+            incoming = any(t.get("transfer_id") == task["pending_transfer"] and t["to_department_id"] == user.department_id
+                           for t in task["transfers"]) if task["pending_transfer"] else False
+            if user.role == "department" and task["department_id"] != user.department_id and not incoming:
+                continue
+            if department_id and task["department_id"] != department_id:
+                continue
+            pending = service.waiting_on(doc, task)
+            rows.append({
+                **{k: task[k] for k in ("task_id", "ticket_id", "title", "description", "department", "department_id",
+                                        "owner_label", "priority", "status", "deadline", "depends_on")},
+                "grievance_title": (ticket.summary_en or ticket.category or "")[:120],
+                "grievance_status": overall,
+                "blocked_reason": service.blocked_reason(pending),
+                "overdue": service.is_overdue(task),
+                "transfer_pending": bool(task["pending_transfer"]),
+            })
+    counts = {"total": len(rows), **{name: sum(map(test, rows)) for name, test in _FILTERS.items()}}
+    if filter in _FILTERS:
+        rows = [r for r in rows if _FILTERS[filter](r)]
+    needle = q.strip().casefold()
+    if needle:
+        rows = [r for r in rows if any(needle in str(r[k]).casefold() for k in ("task_id", "ticket_id", "department", "owner_label"))]
+    return {"counts": counts, "tasks": sorted(rows, key=lambda r: (not r["overdue"], r["deadline"]))}
+
+
+@router.get("/tasks/officers")
+def officers(department_id: str, _user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    members = db.query(User).filter(User.role == "department").all()
+    return {"officers": sorted(({"user_id": u.user_id, "name": u.full_name} for u in members
+                                if u.is_active and u.department_id == department_id), key=lambda o: o["name"])}
+
+
+@router.post("/tasks/process-overdue")
+def process_overdue_tasks(_user: User = Depends(require_sensitive_access), db: Session = Depends(get_db)) -> dict[str, Any]:
+    return {"flagged": service.process_overdue(db)}
+
+
+@router.get("/grievances/{ticket_id}/tasks/graph")
+def graph(ticket_id: str, user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    _ticket(db, ticket_id, user)
+    return service.dependency_graph(service.load(ticket_id))
+
+
+@router.post("/grievances/{ticket_id}/tasks/recalculate")
+def recalculate(ticket_id: str, user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket = _ticket(db, ticket_id, user)
+    if service.load(ticket_id):
+        _run(lambda: service._mutate(db, ticket, lambda _doc, _events: None, actor=user))
+        service.resolve_if_complete(db, ticket, actor=user)
+    return _view(db, ticket, user)
+
+
+@router.get("/task-escalations")
+def escalations(open_only: bool = False, user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    items = []
+    for doc in service.all_workflows():
+        ticket = db.get(Ticket, doc["_id"])
+        if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+            continue
+        items += [e for e in doc["escalations"] if not open_only or e["status"] in service.OPEN_ESCALATIONS]
+    return {"escalations": sorted(items, key=lambda e: e["created_at"], reverse=True)}
+
+
+@router.post("/task-escalations/{escalation_id}/{action}")
+def decide(escalation_id: str, action: Literal["review", "approve", "reject", "resolve"], body: Decision,
+           user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket = _ticket(db, _run(lambda: service.ticket_id_for_escalation(escalation_id)), user)
+    _run(lambda: service.decide_escalation(db, ticket, escalation_id, action, remarks=body.remarks, actor=user,
+                                           department_id=body.department_id, owner_user_id=body.owner_user_id))
+    return _view(db, ticket, user)
+
+
+@router.post("/transfers/{transfer_id}/{action}")
+def answer(transfer_id: str, action: Literal["accept", "reject"], body: Answer,
+           user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    task_id = _run(lambda: service.task_id_for_transfer(transfer_id))
+    ticket, _task = _run(lambda: _task_context(db, task_id, user))
+    _run(lambda: service.answer_transfer(db, ticket, task_id, transfer_id, accept=action == "accept", note=body.note, actor=user))
+    return _view(db, ticket, user)
+
+
 @router.get("/tasks/{task_id}")
 def task_detail(task_id: str, user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
     ticket, task = _run(lambda: _task_context(db, task_id, user))
@@ -179,9 +323,70 @@ def change_status(task_id: str, body: StatusChange, user: User = Depends(require
                   db: Session = Depends(get_db)) -> dict[str, Any]:
     ticket, task = _run(lambda: _task_context(db, task_id, user))
     _own_task(user, task)
-    _run(lambda: service.set_status(db, ticket, task_id, body.status, actor=user, note=body.note,
-                                    expected_version=body.expected_version))
+    note = body.note
+    if body.status.strip().upper() == service.COMPLETED and not note.strip():
+        note = "Marked complete by the department."  # older callers send only the status
+    _run(lambda: service.set_status(db, ticket, task_id, body.status, actor=user, note=note,
+                                    evidence_url=body.evidence_url, expected_version=body.expected_version))
     return _view(db, ticket, user)
+
+
+@router.post("/tasks/{task_id}/complete")
+def complete(task_id: str, body: Completion, user: User = Depends(require_department_or_staff),
+             db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, task = _run(lambda: _task_context(db, task_id, user))
+    _own_task(user, task)
+    _run(lambda: service.set_status(db, ticket, task_id, service.COMPLETED, actor=user, note=body.note,
+                                    evidence_url=body.evidence_url))
+    return _view(db, ticket, user)
+
+
+@router.post("/tasks/{task_id}/verify")
+def verify(task_id: str, body: Verification, user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, _task = _run(lambda: _task_context(db, task_id, user))
+    _run(lambda: service.verify(db, ticket, task_id, approve=body.approve, note=body.note, actor=user))
+    return _view(db, ticket, user)
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel(task_id: str, body: Cancellation, user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, _task = _run(lambda: _task_context(db, task_id, user))
+    _run(lambda: service.set_status(db, ticket, task_id, service.CANCELLED, actor=user, note=body.reason))
+    return _view(db, ticket, user)
+
+
+@router.post("/tasks/{task_id}/progress")
+def progress(task_id: str, body: Progress, user: User = Depends(require_department_or_staff),
+             db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, task = _run(lambda: _task_context(db, task_id, user))
+    _own_task(user, task)
+    _run(lambda: service.add_progress(db, ticket, task_id, note=body.note, evidence_url=body.evidence_url, actor=user))
+    return _view(db, ticket, user)
+
+
+@router.post("/tasks/{task_id}/activate")
+def activate(task_id: str, user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, _task = _run(lambda: _task_context(db, task_id, user))
+    _run(lambda: service.activate(db, ticket, task_id, actor=user))
+    return _view(db, ticket, user)
+
+
+@router.patch("/tasks/{task_id}")
+def update(task_id: str, body: TaskUpdate, user: User = Depends(require_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, _task = _run(lambda: _task_context(db, task_id, user))
+    changes = body.model_dump()
+    if body.deadline:
+        changes["deadline"] = (body.deadline if body.deadline.tzinfo else body.deadline.replace(tzinfo=timezone.utc)).isoformat()
+    _run(lambda: service.update_details(db, ticket, task_id, changes, actor=user))
+    return _view(db, ticket, user)
+
+
+@router.get("/tasks/{task_id}/eligibility")
+def eligibility(task_id: str, user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket, task = _run(lambda: _task_context(db, task_id, user))
+    pending = service.waiting_on(service.load(ticket.ticket_id), task)
+    return {"task_id": task_id, "can_start": not pending and task["status"] in {service.READY, service.ASSIGNED},
+            "message": service.blocked_reason(pending) or "All dependencies completed."}
 
 
 @router.put("/tasks/{task_id}/dependencies")

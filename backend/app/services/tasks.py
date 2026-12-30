@@ -1,5 +1,9 @@
 """Extension 03: linked departmental tasks under one grievance.
 
+Lifecycle: DRAFT -> BLOCKED/READY -> ASSIGNED -> IN_PROGRESS -> UNDER_REVIEW -> COMPLETED
+(or REJECTED and reworked). Only a verified (COMPLETED) task releases its dependants.
+A transfer is a request: the current department stays accountable until it is accepted.
+
 One document per grievance (`grievance_workflows`) holds its tasks and append-only history.
 Every change is a compare-and-set on `version`, so readiness recalculation, loop detection
 and concurrent edits are each a single atomic write. Side effects (timeline, audit,
@@ -19,25 +23,28 @@ from typing import Any
 from pymongo.errors import DuplicateKeyError
 
 from app.core.audit import log_human_audit
+from app.core.config import get_settings
 from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import Session
 from app.db.models import Alert, CategoryMaster, Department, Ticket, TicketTimeline, User
 
 BLOCKED, READY, IN_PROGRESS = "BLOCKED", "READY", "IN_PROGRESS"
 COMPLETED, ON_HOLD, CANCELLED = "COMPLETED", "ON_HOLD", "CANCELLED"
-LOOP = "HANDOFF_LOOP_DETECTED"
-STATUSES = (BLOCKED, READY, IN_PROGRESS, COMPLETED, ON_HOLD, CANCELLED, LOOP)
+DRAFT, ASSIGNED, UNDER_REVIEW, REJECTED = "DRAFT", "ASSIGNED", "UNDER_REVIEW", "REJECTED"
+LOOP = "HANDOFF_LOOP_DETECTED"  # escalated: transfers are locked until a senior officer decides
+STATUSES = (DRAFT, BLOCKED, READY, ASSIGNED, IN_PROGRESS, UNDER_REVIEW, COMPLETED, REJECTED, ON_HOLD, CANCELLED, LOOP)
 _DONE = {COMPLETED, CANCELLED}
-# What an officer may request. BLOCKED <-> READY is only ever decided by the dependencies.
+_SENIOR = {"supervisor", "admin"}
+# What an officer may request. BLOCKED <-> READY is only ever decided by the dependencies,
+# and COMPLETED is only ever reached through verification.
 _TRANSITIONS = {
-    BLOCKED: set(),
-    READY: {IN_PROGRESS, COMPLETED, ON_HOLD},
-    IN_PROGRESS: {COMPLETED, ON_HOLD},
+    READY: {ASSIGNED, IN_PROGRESS, UNDER_REVIEW, ON_HOLD},
+    ASSIGNED: {IN_PROGRESS, UNDER_REVIEW, ON_HOLD},
+    IN_PROGRESS: {UNDER_REVIEW, ON_HOLD},
+    REJECTED: {IN_PROGRESS, UNDER_REVIEW, ON_HOLD},
     ON_HOLD: {READY, IN_PROGRESS},
-    COMPLETED: set(),
-    CANCELLED: set(),
-    LOOP: set(),
 }
+OPEN_ESCALATIONS = {"PENDING_REVIEW", "UNDER_INVESTIGATION"}
 RESOLVED_STATUSES = {"RESOLVED", "RESOLVED_PENDING_CITIZEN", "CLOSED", "CLOSED_AUTO", "COMPLETED"}
 
 # --- Domain rules -------------------------------------------------------------------------
@@ -67,12 +74,49 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_indexed: set[int] = set()
+
+
 def _flows():
-    return get_mongo_database()["grievance_workflows"]
+    database = get_mongo_database()
+    collection = database["grievance_workflows"]
+    if id(database) not in _indexed:
+        _indexed.add(id(database))
+        for keys in ("tasks.task_id", "tasks.department_id", "tasks.status", "tasks.transfers.transfer_id"):
+            collection.create_index(keys)
+    return collection
+
+
+def _normalize(doc: dict[str, Any]) -> dict[str, Any]:
+    """Fill fields that workflows written by the first version do not have."""
+    doc.setdefault("escalations", [])
+    for task in doc.get("tasks", []):
+        for key, value in (("progress", []), ("completion", None), ("pending_transfer", None), ("requires_evidence", False),
+                           ("ready_at", None), ("verified_by", None), ("loop_reset_at", None), ("overdue_flagged", None),
+                           ("sla_days", None)):
+            task.setdefault(key, value)
+        loop = task.get("loop")
+        if loop and "escalation_id" not in loop:  # locked by the first version: give seniors a record to decide
+            loop["escalation_id"] = f"ESC-{task['task_id']}"
+            doc["escalations"].append({
+                "escalation_id": loop["escalation_id"], "task_id": task["task_id"], "ticket_id": task["ticket_id"],
+                "title": task["title"], "departments": loop["departments"], "transfer_count": len(task["transfers"]),
+                "pattern": " -> ".join(loop["sequence"]), "why": loop["why"],
+                "last_transfer_reason": task["transfers"][-1]["reason"] if task["transfers"] else "",
+                "current_department": task["department"], "accountable_officer": task["owner_label"],
+                "accountable_officer_id": task["owner_user_id"], "created_at": loop["detected_at"],
+                "status": "PENDING_REVIEW", "interventions": [],
+            })
+    return doc
 
 
 def load(ticket_id: str) -> dict[str, Any] | None:
-    return _flows().find_one({"_id": ticket_id})
+    doc = _flows().find_one({"_id": ticket_id})
+    return _normalize(doc) if doc else None
+
+
+def all_workflows() -> list[dict[str, Any]]:
+    return [_normalize(d) for d in _flows().find({})]
 
 
 def ticket_id_for_task(task_id: str) -> str:
@@ -115,17 +159,25 @@ def waiting_on(doc: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]
 
 def _recalculate(doc: dict[str, Any], events: list[dict], actor: User | None) -> None:
     for task in doc["tasks"]:
-        if task["status"] not in {BLOCKED, READY}:
+        if task["status"] not in {BLOCKED, READY, ASSIGNED}:
             continue
         pending = waiting_on(doc, task)
-        wanted = BLOCKED if pending else READY
+        if pending:
+            wanted = BLOCKED
+        else:
+            wanted = READY if task["status"] == BLOCKED else task["status"]
         if wanted == task["status"]:
             continue
         previous, task["status"], task["updated_at"] = task["status"], wanted, _now().isoformat()
+        released = wanted == READY
+        if released and task["ready_at"] is None:
+            task["ready_at"] = _now().isoformat()  # the clock of a waiting task starts when it can start
+            if task["sla_days"]:
+                task["deadline"] = (_now() + timedelta(days=task["sla_days"])).isoformat()
         names = ", ".join(p["title"] for p in pending)
         _event(events, "TASK_STATUS_CHANGED", actor,
                f"{task['title']}: {previous} -> {wanted}" + (f" (waiting for {names})" if pending else " (dependencies completed)"),
-               task, status_from=previous, status_to=wanted, became_ready=wanted == READY)
+               task, status_from=previous, status_to=wanted, became_ready=released)
 
 
 def _check_dependencies(doc: dict[str, Any], task_id: str, depends_on: list[str]) -> None:
@@ -159,7 +211,7 @@ def _mutate(
 ) -> dict[str, Any]:
     for _attempt in range(6):
         stored = load(ticket.ticket_id)
-        doc = copy.deepcopy(stored) if stored else {"_id": ticket.ticket_id, "version": 0, "tasks": [], "events": []}
+        doc = _normalize(copy.deepcopy(stored) if stored else {"_id": ticket.ticket_id, "version": 0, "tasks": [], "events": []})
         if expected_version is not None and doc["version"] != expected_version:
             raise TaskError("Someone else updated these tasks. Reload and try again.")
         events: list[dict] = []
@@ -229,19 +281,30 @@ def _publish(db: Session, ticket: Ticket, doc: dict[str, Any], events: list[dict
         task = by_id.get(event["task_id"])
         if task is None:
             continue
+        kind, text = event["type"], event["message"]
         owner = db.get(User, task["owner_user_id"]) if task["owner_user_id"] else None
-        if event["type"] in {"TASK_ASSIGNED", "TASK_TRANSFERRED"} or event.get("became_ready"):
-            notify(owner, event, event["message"])
-        elif event["type"] == "HANDOFF_LOOP_DETECTED":
+        if kind in {"TASK_ASSIGNED", "TASK_TRANSFERRED", "TASK_COMPLETED", "TASK_REJECTED"} or event.get("became_ready"):
+            notify(owner, event, text)
+        elif kind == "TRANSFER_REQUESTED":
+            to = db.get(User, event["to_owner_user_id"]) if event.get("to_owner_user_id") else None
+            notify(to, event, text)
+        elif kind == "TRANSFER_REJECTED":
+            notify(db.get(User, event["requested_by"]), event, text)
+        elif kind == "TASK_SUBMITTED":
+            notify(_senior(db, task["department_id"]), event, f"Verification needed. {text}")
+        elif kind == "TASK_OVERDUE":
+            notify(owner, event, text)
+            notify(_senior(db, task["department_id"]), event, text)
+        elif kind == "HANDOFF_LOOP_DETECTED":
             db.add(Alert(alert_id=event["alert_id"], ticket_id=ticket.ticket_id, incident_id=ticket.incident_id,
                          alert_type="HANDOFF_LOOP", level="L2", state="OPEN",
-                         title=f"Hand-off loop on {task['title']}", message=event["message"]))
-            notify(_senior(db, task["department_id"]), event, f"Senior officer decision needed. {event['message']}")
-        elif event["type"] == "SENIOR_INTERVENTION":
+                         title=f"Hand-off loop on {task['title']}", message=text))
+            notify(_senior(db, task["department_id"]), event, f"Senior officer decision needed. {text}")
+        elif kind == "SENIOR_INTERVENTION":
             alert = db.get(Alert, event.get("alert_id") or "")
             if alert is not None:
                 alert.state = "RESOLVED"
-            notify(owner, event, event["message"])
+            notify(owner, event, text)
     db.commit()
     if notices:
         _flows().update_one({"_id": ticket.ticket_id}, {"$push": {"notifications": {"$each": notices}}})
@@ -272,7 +335,7 @@ def suggest(db: Session, ticket: Ticket) -> list[dict[str, Any]]:
     return proposals
 
 
-def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, actor: User) -> dict[str, Any]:
+def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, actor: User, draft: bool = False) -> dict[str, Any]:
     """Add tasks. `depends_on` may name existing task ids or another spec's `key`."""
     if ticket.status in RESOLVED_STATUSES:
         raise TaskError("Reopen the grievance before adding tasks.")
@@ -319,6 +382,15 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
                 "transfers": [],
                 "trail": [department.department_id],
                 "loop": None,
+                "sla_days": days,
+                "requires_evidence": bool(spec.get("requires_evidence")),
+                "progress": [],
+                "completion": None,
+                "pending_transfer": None,
+                "ready_at": None,
+                "verified_by": None,
+                "loop_reset_at": None,
+                "overdue_flagged": None,
             }
             doc["tasks"].append(task)
             keys[spec.get("key") or title] = task["task_id"]
@@ -328,7 +400,8 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
             _check_dependencies(doc, task["task_id"], depends_on)
             task["depends_on"] = depends_on
         for task, _wanted in created:
-            task["status"] = BLOCKED if waiting_on(doc, task) else READY
+            task["status"] = DRAFT if draft else BLOCKED if waiting_on(doc, task) else READY
+            task["ready_at"] = task["created_at"] if task["status"] == READY else None
             _event(events, "TASK_CREATED", actor, f"Task created: {task['title']} for {task['department']} ({task['status']}).", task)
             for dependency in task["depends_on"]:
                 _event(events, "DEPENDENCY_ADDED", actor, f"{task['title']} waits for {find_task(doc, dependency)['title']}.", task, depends_on=dependency)
@@ -341,7 +414,7 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
 def set_dependencies(db: Session, ticket: Ticket, task_id: str, depends_on: list[str], *, actor: User, reason: str) -> dict[str, Any]:
     def change(doc: dict[str, Any], events: list[dict]) -> None:
         task = find_task(doc, task_id)
-        if task["status"] not in {BLOCKED, READY}:
+        if task["status"] not in {DRAFT, BLOCKED, READY, ASSIGNED}:
             raise TaskError("Dependencies can only change before work starts.")
         _check_dependencies(doc, task_id, depends_on)
         if depends_on == task["depends_on"]:
@@ -355,8 +428,11 @@ def set_dependencies(db: Session, ticket: Ticket, task_id: str, depends_on: list
 
 # --- Status -------------------------------------------------------------------------------
 def set_status(db: Session, ticket: Ticket, task_id: str, status: str, *, actor: User, note: str = "",
-               expected_version: int | None = None) -> dict[str, Any]:
+               evidence_url: str = "", expected_version: int | None = None) -> dict[str, Any]:
+    """Officer actions. Asking for COMPLETED submits the work for verification."""
     status = status.strip().upper()
+    if status == COMPLETED:
+        status = UNDER_REVIEW
 
     def change(doc: dict[str, Any], events: list[dict]) -> None:
         task = find_task(doc, task_id)
@@ -364,7 +440,7 @@ def set_status(db: Session, ticket: Ticket, task_id: str, status: str, *, actor:
         if status == current:
             return
         if status == CANCELLED:
-            if actor.role not in {"supervisor", "admin"}:
+            if actor.role not in _SENIOR:
                 raise TaskError("Only a supervisor or administrator can remove a task from the required scope.", 403)
             if current in _DONE:
                 raise TaskError(f"A {current} task cannot be cancelled.")
@@ -373,24 +449,119 @@ def set_status(db: Session, ticket: Ticket, task_id: str, status: str, *, actor:
         elif status not in _TRANSITIONS.get(current, set()):
             pending = waiting_on(doc, task)
             if pending:
-                raise TaskError(f"Blocked: waiting for {', '.join(p['title'] for p in pending)}.")
+                raise TaskError("Task cannot start. Waiting for " + ", ".join(
+                    f"{p['department']} to complete {p['task_id']}" for p in pending) + ".")
             raise TaskError(f"A task cannot move from {current} to {status}.")
-        if status in {IN_PROGRESS, COMPLETED, READY} and waiting_on(doc, task):
+        if status in {READY, ASSIGNED, IN_PROGRESS, UNDER_REVIEW} and waiting_on(doc, task):
             raise TaskError("Blocked: its dependencies are not completed.")
         now = _now().isoformat()
+        if status == UNDER_REVIEW and task["pending_transfer"]:
+            raise TaskError("Answer the pending transfer before submitting completion.")
+        if status == CANCELLED:
+            for record in task["transfers"]:
+                if record.get("status") == "PENDING":
+                    record["status"] = "REJECTED"
+            task["pending_transfer"] = None
+        if status == UNDER_REVIEW:
+            if len(note.strip()) < 5:
+                raise TaskError("Describe the work that was done.", 422)
+            if task["requires_evidence"] and not evidence_url.strip():
+                raise TaskError("This task needs completion evidence.", 422)
+            task["completion"] = {"note": note.strip(), "evidence_url": evidence_url.strip() or None,
+                                  "submitted_by": actor.user_id, "submitted_by_name": actor.full_name, "at": now}
+            task["progress"].append({"at": now, "by": actor.user_id, "note": note.strip(), "evidence_url": evidence_url or None})
         task["status"], task["updated_at"] = status, now
         if status == IN_PROGRESS:
             task["started_at"] = task["started_at"] or now
-        if status == COMPLETED:
-            task["completed_at"] = now
-        kind = {COMPLETED: "TASK_COMPLETED", CANCELLED: "TASK_SCOPE_CHANGED"}.get(status, "TASK_STATUS_CHANGED")
+        kind = {UNDER_REVIEW: "TASK_SUBMITTED", CANCELLED: "TASK_SCOPE_CHANGED"}.get(status, "TASK_STATUS_CHANGED")
         _event(events, kind, actor, f"{task['title']}: {current} -> {status}. {note}".strip(), task,
                status_from=current, status_to=status)
 
     doc = _mutate(db, ticket, change, actor=actor, expected_version=expected_version)
-    if status in {COMPLETED, CANCELLED}:
+    if status == CANCELLED:
         resolve_if_complete(db, ticket, actor=actor)
     return doc
+
+
+def verify(db: Session, ticket: Ticket, task_id: str, *, approve: bool, note: str, actor: User) -> dict[str, Any]:
+    if actor.role == "department":
+        raise TaskError("Completion is verified by an officer outside the department.", 403)
+
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        task = find_task(doc, task_id)
+        if task["status"] != UNDER_REVIEW:
+            raise TaskError("This task is not waiting for verification.")
+        if task["completion"]["submitted_by"] == actor.user_id:
+            raise TaskError("Someone other than the submitter must verify the work.", 403)
+        if not approve and len(note.strip()) < 5:
+            raise TaskError("Say what still needs to be done.", 422)
+        now = _now().isoformat()
+        task["updated_at"] = now
+        if approve:
+            task.update(status=COMPLETED, completed_at=now, verified_by=actor.full_name)
+            for item in doc["escalations"]:
+                if item["task_id"] == task_id and item["status"] not in OPEN_ESCALATIONS:
+                    item["status"] = "RESOLVED"
+        else:
+            task["status"] = REJECTED
+        _event(events, "TASK_COMPLETED" if approve else "TASK_REJECTED", actor,
+               f"{task['title']}: {'verified as completed' if approve else 'sent back'}. {note}".strip(), task,
+               status_from=UNDER_REVIEW, status_to=task["status"])
+
+    doc = _mutate(db, ticket, change, actor=actor)
+    if approve:
+        resolve_if_complete(db, ticket, actor=actor)
+    return doc
+
+
+def add_progress(db: Session, ticket: Ticket, task_id: str, *, note: str, evidence_url: str = "", actor: User) -> dict[str, Any]:
+    if len(note.strip()) < 10:
+        raise TaskError("Describe the progress in at least 10 characters.", 422)
+
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        task = find_task(doc, task_id)
+        if task["status"] in _DONE | {DRAFT, BLOCKED, LOOP}:
+            raise TaskError(f"Progress cannot be recorded on a {task['status']} task.")
+        task["progress"].append({"at": _now().isoformat(), "by": actor.user_id, "note": note.strip(),
+                                 "evidence_url": evidence_url.strip() or None})
+        _event(events, "TASK_PROGRESS", actor, f"{task['title']}: {note.strip()}", task)
+
+    return _mutate(db, ticket, change, actor=actor)
+
+
+def activate(db: Session, ticket: Ticket, task_id: str, *, actor: User) -> dict[str, Any]:
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        task = find_task(doc, task_id)
+        if task["status"] != DRAFT:
+            return
+        task["status"] = BLOCKED if waiting_on(doc, task) else READY
+        task["ready_at"] = _now().isoformat() if task["status"] == READY else None
+        _event(events, "TASK_ACTIVATED", actor, f"{task['title']} published as {task['status']}.", task,
+               became_ready=task["status"] == READY)
+
+    return _mutate(db, ticket, change, actor=actor)
+
+
+def update_details(db: Session, ticket: Ticket, task_id: str, changes: dict[str, Any], *, actor: User) -> dict[str, Any]:
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        task = find_task(doc, task_id)
+        if task["status"] in _DONE:
+            raise TaskError(f"A {task['status']} task cannot be edited.")
+        wanted = {k: v for k, v in changes.items() if v is not None}
+        if "owner_user_id" in wanted:
+            owner = _owner_for(db, task["department_id"], wanted["owner_user_id"])
+            wanted["owner_label"] = owner.full_name
+        if "deadline" in wanted:
+            wanted["sla_days"] = None  # an explicit date is not recalculated later
+        previous = {k: task.get(k) for k, v in wanted.items() if task.get(k) != v}
+        if not previous:
+            return
+        task.update(wanted)
+        task["updated_at"] = _now().isoformat()
+        _event(events, "TASK_ASSIGNED" if "owner_user_id" in previous else "TASK_UPDATED", actor,
+               f"{task['title']} updated: {', '.join(previous)}.", task, previous=previous)
+
+    return _mutate(db, ticket, change, actor=actor)
 
 
 # --- Hand-offs ----------------------------------------------------------------------------
@@ -403,81 +574,236 @@ def capable_departments(db: Session, task: dict[str, Any]) -> list[Department]:
     return sorted(found, key=lambda d: d.department_name)
 
 
+def _has_progress_since(task: dict[str, Any], since: str) -> bool:
+    """Documented work after `since`. Such hand-offs are legitimate and do not count as a loop."""
+    return any(entry["at"] > since for entry in task["progress"])
+
+
+def _lock_for_loop(doc: dict[str, Any], events: list[dict], task: dict[str, Any], actor: User, why: str) -> None:
+    moves = [t for t in task["transfers"] if t.get("status", "ACCEPTED") == "ACCEPTED"]
+    names = {t["from_department_id"]: t["from_department"] for t in moves}
+    names.update({t["to_department_id"]: t["to_department"] for t in moves})
+    sequence = [names.get(d, d) for d in task["trail"]] or [task["department"]]
+    now = _now().isoformat()
+    why = f"{why} Sequence: {' -> '.join(sequence)}."
+    escalation_id = f"ESC-{uuid.uuid4().hex[:8].upper()}"
+    task["loop"] = {"detected_at": now, "why": why, "sequence": sequence, "alert_id": f"LOOP-{escalation_id}",
+                    "departments": sorted(set(sequence)), "status_before": task["status"], "escalation_id": escalation_id}
+    task["status"], task["updated_at"] = LOOP, now
+    doc["escalations"].append({
+        "escalation_id": escalation_id, "task_id": task["task_id"], "ticket_id": task["ticket_id"], "title": task["title"],
+        "departments": sorted(set(sequence)), "transfer_count": len(moves), "pattern": " -> ".join(sequence),
+        "why": why, "last_transfer_reason": task["transfers"][-1]["reason"] if task["transfers"] else "",
+        "current_department": task["department"], "accountable_officer": task["owner_label"],
+        "accountable_officer_id": task["owner_user_id"], "created_at": now, "status": "PENDING_REVIEW", "interventions": [],
+    })
+    _event(events, "HANDOFF_LOOP_DETECTED", actor, f"Hand-off loop on {task['title']}. {why}", task,
+           alert_id=f"LOOP-{escalation_id}", escalation_id=escalation_id)
+
+
+LOCKED_MESSAGE = "HAND-OFF LOOP DETECTED: a senior officer must decide before any further transfer."
+
+
 def transfer(db: Session, ticket: Ticket, task_id: str, *, to_department_id: str, reason: str, actor: User,
-             owner_user_id: str | None = None, request_id: str | None = None) -> dict[str, Any]:
+             owner_user_id: str | None = None, request_id: str | None = None, description: str = "") -> dict[str, Any]:
+    """Ask another department to take the task. Nothing moves until it accepts."""
     reason = reason.strip()
     if len(reason) < 5:
         raise TaskError("Give the reason for the transfer.", 422)
+    locked_now = False
 
     def change(doc: dict[str, Any], events: list[dict]) -> None:
+        nonlocal locked_now
+        locked_now = False
         task = find_task(doc, task_id)
         if request_id and any(t.get("request_id") == request_id for t in task["transfers"]):
             return  # the same request processed again
         if task["status"] == LOOP:
-            raise TaskError("Hand-off loop detected: a senior officer must decide before any further transfer.", 423)
-        if task["status"] in _DONE:
+            raise TaskError(LOCKED_MESSAGE, 423)
+        if task["status"] in _DONE | {UNDER_REVIEW}:
             raise TaskError(f"A {task['status']} task cannot be transferred.")
+        if task["pending_transfer"]:
+            raise TaskError("A transfer of this task is already waiting for an answer.")
         if to_department_id == task["department_id"]:
             raise TaskError("The task already belongs to that department.")
         target = next((d for d in capable_departments(db, task) if d.department_id == to_department_id), None)
         if target is None:
             raise TaskError("That department does not exist, is inactive, or does not handle this kind of work.", 422)
+        settings = get_settings()
+        window = (_now() - timedelta(days=settings.task_loop_window_days)).isoformat()
+        since = max(window, task["loop_reset_at"] or "")
+        recent = [t for t in task["transfers"] if t["at"] > since]
+        if len(recent) >= settings.task_loop_max_transfers and not _has_progress_since(task, recent[0]["at"]):
+            locked_now = True
+            _lock_for_loop(doc, events, task, actor, f"More than {settings.task_loop_max_transfers} transfers were requested "
+                           f"within {settings.task_loop_window_days} days with no recorded progress.")
+            return
         owner = _owner_for(db, target.department_id, owner_user_id)
         record = {
-            "request_id": request_id,
-            "from_department_id": task["department_id"], "from_department": task["department"], "from_owner": task["owner_label"],
+            "transfer_id": f"TRF-{uuid.uuid4().hex[:10].upper()}", "task_id": task_id, "ticket_id": ticket.ticket_id,
+            "status": "PENDING", "request_id": request_id, "description": description.strip(),
+            "from_department_id": task["department_id"], "from_department": task["department"],
+            "from_owner": task["owner_label"], "from_owner_id": task["owner_user_id"],
             "to_department_id": target.department_id, "to_department": target.department_name,
             "to_owner": owner.full_name if owner else f"{target.department_name} - Duty Officer",
+            "to_owner_id": owner.user_id if owner else None,
             "reason": reason, "initiated_by": actor.full_name, "initiated_by_id": actor.user_id, "at": _now().isoformat(),
         }
-        returning = target.department_id in task["trail"]
         task["transfers"].append(record)
-        task["trail"].append(target.department_id)
-        task.update(department_id=target.department_id, department=target.department_name,
-                    owner_user_id=owner.user_id if owner else None, owner_label=record["to_owner"], updated_at=record["at"])
-        _event(events, "TASK_TRANSFERRED", actor,
-               f"{task['title']} transferred {record['from_department']} -> {record['to_department']}. Reason: {reason}", task)
-        if not returning:
+        task["pending_transfer"] = record["transfer_id"]
+        _event(events, "TRANSFER_REQUESTED", actor,
+               f"{task['title']}: transfer {record['from_department']} -> {record['to_department']} requested. Reason: {reason}",
+               task, transfer_id=record["transfer_id"], to_owner_user_id=record["to_owner_id"])
+
+    doc = _mutate(db, ticket, change, actor=actor)
+    if locked_now:
+        raise TaskError(LOCKED_MESSAGE, 423)
+    return doc
+
+
+def task_id_for_transfer(transfer_id: str) -> str:
+    for doc in _flows().find({"tasks.transfers.transfer_id": transfer_id}):
+        for task in doc["tasks"]:
+            if any(t.get("transfer_id") == transfer_id for t in task["transfers"]):
+                return task["task_id"]
+    raise TaskError("Transfer not found.", 404)
+
+
+def answer_transfer(db: Session, ticket: Ticket, task_id: str, transfer_id: str, *, accept: bool, note: str,
+                    actor: User) -> dict[str, Any]:
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        task = find_task(doc, task_id)
+        record = next(t for t in task["transfers"] if t.get("transfer_id") == transfer_id)
+        if actor.role == "department" and actor.department_id != record["to_department_id"]:
+            raise TaskError("Only the receiving department can answer this transfer.", 403)
+        if actor.role != "department" and actor.role not in _SENIOR:
+            raise TaskError("Only the receiving department or a senior officer can answer this transfer.", 403)
+        wanted = "ACCEPTED" if accept else "REJECTED"
+        if record["status"] == wanted:
             return
-        names = {t["from_department_id"]: t["from_department"] for t in task["transfers"]}
-        names.update({t["to_department_id"]: t["to_department"] for t in task["transfers"]})
-        sequence = [names.get(d, d) for d in task["trail"]]
-        why = (f"{target.department_name} had already held this task and transferred it away. "
-               f"Sequence: {' -> '.join(sequence)}.")
-        alert_id = f"LOOP-{task_id}-{len(task['transfers'])}"
-        task["loop"] = {"detected_at": record["at"], "why": why, "sequence": sequence, "alert_id": alert_id,
-                        "departments": sorted(set(sequence)), "status_before": task["status"]}
-        task["status"] = LOOP
-        _event(events, "HANDOFF_LOOP_DETECTED", actor, f"Hand-off loop on {task['title']}. {why}", task, alert_id=alert_id)
+        if record["status"] != "PENDING" or task["pending_transfer"] != transfer_id:
+            raise TaskError("This transfer is no longer waiting for an answer.")
+        if not accept and len(note.strip()) < 5:
+            raise TaskError("Give the reason for rejecting the transfer.", 422)
+        record.update(status=wanted, answered_by=actor.full_name, answered_at=_now().isoformat(), answer_note=note.strip())
+        task["pending_transfer"] = None
+        task["updated_at"] = record["answered_at"]
+        if not accept:
+            _event(events, "TRANSFER_REJECTED", actor, f"{task['title']}: {record['to_department']} rejected the transfer. {note}",
+                   task, transfer_id=transfer_id, requested_by=record["initiated_by_id"])
+            return
+        target = record["to_department_id"]
+        returning = target in task["trail"]
+        # when did this department last hand the task away?
+        left = max((t["at"] for t in task["transfers"][:-1]
+                    if t.get("status", "ACCEPTED") == "ACCEPTED" and t["from_department_id"] == target), default="")
+        task["trail"].append(target)
+        task.update(department_id=target, department=record["to_department"], owner_user_id=record["to_owner_id"],
+                    owner_label=record["to_owner"])
+        _event(events, "TASK_TRANSFERRED", actor,
+               f"{task['title']} transferred {record['from_department']} -> {record['to_department']}.", task,
+               transfer_id=transfer_id)
+        if returning and not _has_progress_since(task, left):
+            _lock_for_loop(doc, events, task, actor,
+                           f"{record['to_department']} had already held this task and no progress was recorded since.")
+
+    return _mutate(db, ticket, change, actor=actor)
+
+
+# --- Escalations --------------------------------------------------------------------------
+def ticket_id_for_escalation(escalation_id: str) -> str:
+    for doc in all_workflows():
+        if any(e["escalation_id"] == escalation_id for e in doc["escalations"]):
+            return doc["_id"]
+    raise TaskError("Escalation not found.", 404)
+
+
+def decide_escalation(db: Session, ticket: Ticket, escalation_id: str, action: str, *, remarks: str, actor: User,
+                      department_id: str | None = None, owner_user_id: str | None = None) -> dict[str, Any]:
+    """review | approve (reassign) | reject (stay) | resolve. Senior officers only."""
+    if actor.role not in _SENIOR:
+        raise TaskError("Only a senior officer can decide an escalation.", 403)
+    if action != "review" and len(remarks.strip()) < 5:
+        raise TaskError("Record your intervention remarks.", 422)
+
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        item = next((e for e in doc["escalations"] if e["escalation_id"] == escalation_id), None)
+        if item is None:
+            raise TaskError("Escalation not found.", 404)
+        task = find_task(doc, item["task_id"])
+        entry = {"action": action, "by": actor.full_name, "by_id": actor.user_id, "remarks": remarks.strip(), "at": _now().isoformat()}
+        if action == "review":
+            if item["status"] != "PENDING_REVIEW":
+                return
+            item["status"] = "UNDER_INVESTIGATION"
+        elif action == "resolve":
+            if item["status"] in OPEN_ESCALATIONS:
+                raise TaskError("Approve or reject the reassignment first.")
+            if item["status"] == "RESOLVED":
+                return
+            item["status"] = "RESOLVED"
+        else:
+            if item["status"] not in OPEN_ESCALATIONS or task["status"] != LOOP:
+                raise TaskError("This escalation has already been decided.")
+            loop = task["loop"]
+            if action == "approve":
+                department = db.get(Department, department_id or "")
+                allowed = {d.department_id for d in capable_departments(db, task)} | {task["department_id"]}
+                if department is None or not department.is_active or department.department_id not in allowed:
+                    raise TaskError("That department cannot take this task.", 422)
+                owner = _owner_for(db, department.department_id, owner_user_id)
+                task.update(department_id=department.department_id, department=department.department_name,
+                            owner_user_id=owner.user_id if owner else None,
+                            owner_label=owner.full_name if owner else f"{department.department_name} - Duty Officer")
+                item["status"] = "REASSIGNMENT_APPROVED"
+                entry["assigned_to"] = department.department_name
+            else:
+                item["status"] = "TRANSFER_REJECTED"
+            task.update(status=loop["status_before"], loop=None, trail=[task["department_id"]],
+                        loop_reset_at=_now().isoformat(), updated_at=_now().isoformat())
+        item["interventions"].append(entry)
+        kind = "SENIOR_INTERVENTION" if action in {"approve", "reject"} else "ESCALATION_UPDATED"
+        _event(events, kind, actor, f"{task['title']}: escalation {item['status']} ({task['department']}). {remarks}".strip(),
+               task, alert_id=f"LOOP-{escalation_id}", escalation_id=escalation_id)
 
     return _mutate(db, ticket, change, actor=actor)
 
 
 def resolve_loop(db: Session, ticket: Ticket, task_id: str, *, department_id: str, note: str, actor: User,
                  owner_user_id: str | None = None) -> dict[str, Any]:
-    if actor.role not in {"supervisor", "admin"}:
-        raise TaskError("Only a senior officer can resolve a hand-off loop.", 403)
-    if len(note.strip()) < 5:
-        raise TaskError("Record why this department must take the task.", 422)
+    """Shortcut: approve the open escalation of a locked task."""
+    task = find_task(load(ticket.ticket_id), task_id)
+    if task["status"] != LOOP:
+        raise TaskError("This task is not waiting for a loop decision.")
+    return decide_escalation(db, ticket, task["loop"]["escalation_id"], "approve", remarks=note, actor=actor,
+                             department_id=department_id, owner_user_id=owner_user_id)
 
-    def change(doc: dict[str, Any], events: list[dict]) -> None:
-        task = find_task(doc, task_id)
-        if task["status"] != LOOP:
-            raise TaskError("This task is not waiting for a loop decision.")
-        department = db.get(Department, department_id)
-        allowed = {d.department_id for d in capable_departments(db, task)} | {task["department_id"]}
-        if department is None or not department.is_active or department_id not in allowed:
-            raise TaskError("That department cannot take this task.", 422)
-        owner = _owner_for(db, department_id, owner_user_id)
-        loop = task["loop"]
-        task.update(department_id=department_id, department=department.department_name,
-                    owner_user_id=owner.user_id if owner else None,
-                    owner_label=owner.full_name if owner else f"{department.department_name} - Duty Officer",
-                    status=loop["status_before"], loop=None, trail=[department_id], updated_at=_now().isoformat())
-        _event(events, "SENIOR_INTERVENTION", actor, f"{task['title']} assigned to {department.department_name}. {note}",
-               task, alert_id=loop["alert_id"], resolved_loop=loop)
 
-    return _mutate(db, ticket, change, actor=actor)
+# --- Overdue ------------------------------------------------------------------------------
+def is_overdue(task: dict[str, Any], now: datetime | None = None) -> bool:
+    if task["status"] in _DONE | {DRAFT, BLOCKED}:
+        return False
+    return datetime.fromisoformat(task["deadline"]) < (now or _now())
+
+
+def process_overdue(db: Session, *, now: datetime | None = None) -> int:
+    """Flag each missed deadline once and tell the owner and a senior officer."""
+    flagged = 0
+    for doc in all_workflows():
+        due = [t["task_id"] for t in doc["tasks"] if is_overdue(t, now) and t["overdue_flagged"] != t["deadline"]]
+        ticket = db.get(Ticket, doc["_id"]) if due else None
+        if ticket is None:
+            continue
+
+        def change(current: dict[str, Any], events: list[dict], due: list[str] = due) -> None:
+            for task in current["tasks"]:
+                if task["task_id"] in due and is_overdue(task, now) and task["overdue_flagged"] != task["deadline"]:
+                    task["overdue_flagged"] = task["deadline"]
+                    _event(events, "TASK_OVERDUE", None, f"{task['title']} ({task['department']}) missed its deadline.", task)
+
+        _mutate(db, ticket, change, actor=None)
+        flagged += len(due)
+    return flagged
 
 
 # --- Parent grievance ---------------------------------------------------------------------
@@ -486,11 +812,20 @@ def required_tasks(doc: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def has_incomplete_tasks(ticket_id: str) -> bool:
-    return any(t["status"] != COMPLETED for t in required_tasks(load(ticket_id)))
+    doc = load(ticket_id)
+    open_escalation = any(e["status"] in OPEN_ESCALATIONS for e in (doc or {}).get("escalations", []))
+    return open_escalation or any(t["status"] != COMPLETED for t in required_tasks(doc))
 
 
 def has_department(ticket_id: str, department_id: str | None) -> bool:
-    return any(t["department_id"] == department_id for t in (load(ticket_id) or {}).get("tasks", []))
+    """Holds a task, or has been asked to take one."""
+    for task in (load(ticket_id) or {}).get("tasks", []):
+        if task["department_id"] == department_id:
+            return True
+        if any(t.get("transfer_id") == task["pending_transfer"] and t["to_department_id"] == department_id
+               for t in task["transfers"] if task["pending_transfer"]):
+            return True
+    return False
 
 
 def overall_status(ticket: Ticket, doc: dict[str, Any] | None) -> str:
@@ -499,7 +834,7 @@ def overall_status(ticket: Ticket, doc: dict[str, Any] | None) -> str:
         return "RESOLVED"
     if any(t["status"] == LOOP for t in tasks):
         return "AWAITING_SENIOR_REVIEW"
-    if any(t["status"] == IN_PROGRESS for t in tasks):
+    if any(t["status"] in {IN_PROGRESS, UNDER_REVIEW} for t in tasks):
         return "IN_PROGRESS"
     if any(t["status"] == COMPLETED for t in tasks):
         return "PARTIALLY_COMPLETED"
@@ -532,6 +867,18 @@ def resolve_if_complete(db: Session, ticket: Ticket, *, actor: User) -> bool:
 
 
 # --- Views --------------------------------------------------------------------------------
+def blocked_reason(pending: list[dict[str, Any]]) -> str | None:
+    if not pending:
+        return None
+    return "Waiting for " + ", ".join(f"{p['department']} to complete {p['task_id']}" for p in pending) + "."
+
+
+def dependency_graph(doc: dict[str, Any] | None) -> dict[str, Any]:
+    tasks = (doc or {}).get("tasks", [])
+    return {"nodes": [{k: t[k] for k in ("task_id", "title", "department", "status")} for t in tasks],
+            "edges": [{"from": d, "to": t["task_id"]} for t in tasks for d in t["depends_on"]]}
+
+
 def staff_view(db: Session, ticket: Ticket) -> dict[str, Any]:
     doc = load(ticket.ticket_id) or {"version": 0, "tasks": [], "events": []}
     tasks = []
@@ -539,7 +886,8 @@ def staff_view(db: Session, ticket: Ticket) -> dict[str, Any]:
         pending = waiting_on(doc, task)
         tasks.append({
             **task,
-            "blocked_reason": "Waiting for " + ", ".join(f"{p['title']} ({p['department']})" for p in pending) if pending else None,
+            "blocked_reason": blocked_reason(pending),
+            "overdue": is_overdue(task),
             "transfer_options": [{"department_id": d.department_id, "department": d.department_name} for d in capable_departments(db, task)],
         })
     return {
@@ -549,6 +897,7 @@ def staff_view(db: Session, ticket: Ticket) -> dict[str, Any]:
         "version": doc["version"],
         "tasks": tasks,
         "events": doc["events"],
+        "escalations": doc.get("escalations", []),
         "notifications": doc.get("notifications", []),
     }
 
@@ -556,7 +905,7 @@ def staff_view(db: Session, ticket: Ticket) -> dict[str, Any]:
 def citizen_view(ticket: Ticket) -> dict[str, Any]:
     """Departments and progress only: no officers, notes, reasons or transfer history."""
     doc = load(ticket.ticket_id)
-    tasks = required_tasks(doc)
+    tasks = [t for t in required_tasks(doc) if t["status"] != DRAFT]
     return {
         "ticket_id": ticket.ticket_id,
         "overall_status": overall_status(ticket, doc),
@@ -566,7 +915,7 @@ def citizen_view(ticket: Ticket) -> dict[str, Any]:
             {
                 "title": t["title"],
                 "department": t["department"],
-                "status": {COMPLETED: "COMPLETED", IN_PROGRESS: "IN_PROGRESS", BLOCKED: "WAITING"}.get(t["status"], "PENDING"),
+                "status": {COMPLETED: "COMPLETED", IN_PROGRESS: "IN_PROGRESS", UNDER_REVIEW: "IN_PROGRESS", BLOCKED: "WAITING"}.get(t["status"], "PENDING"),
                 "waiting_for": [p["department"] for p in waiting_on(doc, t)],
             }
             for t in tasks

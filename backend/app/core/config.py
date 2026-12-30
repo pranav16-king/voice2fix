@@ -143,6 +143,38 @@ class Settings(BaseSettings):
     escalation_supervisor_hours: int = Field(default=48, ge=1)
     escalation_senior_hours: int = Field(default=24, ge=1)
     escalation_demo_enabled: bool = Field(default=False)
+    # Extension 03: a task is locked after more transfers than this, inside the window, with no progress.
+    # Extension 04: field verification
+    evidence_location_match_m: int = Field(default=100, ge=1)
+    evidence_location_approx_m: int = Field(default=300, ge=1)
+    evidence_phash_max_distance: int = Field(default=6, ge=0, le=32)
+    evidence_copy_correlation: float = Field(default=0.9, ge=0.5, le=1.0)
+    evidence_response_hours: int = Field(default=24, ge=1)
+    evidence_reminder_hours: int = Field(default=6, ge=1)
+    evidence_max_reminders: int = Field(default=2, ge=0)
+    evidence_demo_enabled: bool = Field(default=False)
+    recurrence_radius_m: int = Field(default=150, ge=1)
+    recurrence_text_similarity: int = Field(default=70, ge=0, le=100)
+
+    # Civic Impact Intelligence: demonstration weights and bands, not official standards
+    civic_weight_severity: float = Field(default=0.30, ge=0)
+    civic_weight_urgency: float = Field(default=0.25, ge=0)
+    civic_weight_population: float = Field(default=0.20, ge=0)
+    civic_weight_vulnerability: float = Field(default=0.15, ge=0)
+    civic_weight_recurrence: float = Field(default=0.10, ge=0)
+    civic_band_critical: float = Field(default=80, ge=0, le=100)
+    civic_band_high: float = Field(default=60, ge=0, le=100)
+    civic_band_medium: float = Field(default=40, ge=0, le=100)
+    civic_sla_warning_hours: int = Field(default=24, ge=1)
+    civic_synthetic_history_enabled: bool = Field(default=True)
+
+    @property
+    def civic_uses_synthetic_history(self) -> bool:
+        """The synthetic archive never informs a production score."""
+        return self.civic_synthetic_history_enabled and self.app_env.strip().lower() != "production"
+
+    task_loop_max_transfers: int = Field(default=3, ge=1)
+    task_loop_window_days: int = Field(default=7, ge=1)
     sla_tz: str = Field(default="Asia/Kolkata")
     webhook_signing_default_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     whatsapp_mode: str = Field(default="SIMULATED")

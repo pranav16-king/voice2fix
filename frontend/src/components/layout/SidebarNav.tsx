@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  Camera,
+  Gauge,
   ChartColumn,
   ChartPie,
   ClipboardCheck,
+  Clock,
   Database,
   FolderSearch,
   Inbox,
   LayoutDashboard,
   MapPin,
+  Network,
+  Repeat,
   Scale,
   ShieldCheck,
   SlidersHorizontal,
@@ -25,9 +30,14 @@ export interface NavItem {
 export const COMMAND_CENTRE_NAV: NavItem[] = [
   { to: '/cmd/overview', label: 'Overview', icon: LayoutDashboard },
   { to: '/cmd/queue', label: 'Grievances', icon: Inbox },
+  { to: '/cmd/coordination', label: 'Department Coordination', icon: Network },
   { to: '/cmd/cases', label: 'Cases & Evidence', icon: FolderSearch },
+  { to: '/cmd/verification', label: 'Field Verification', icon: Camera },
+  { to: '/cmd/recurring', label: 'Recurring Issues', icon: Repeat },
+  { to: '/cmd/replies', label: 'Pending Replies', icon: Clock },
   { to: '/cmd/duplicates', label: 'Map & duplicates', icon: MapPin },
   { to: '/cmd/assets', label: 'Departments & Assets', icon: Database },
+  { to: '/cmd/civic-impact', label: 'Civic Impact', icon: Gauge },
   { to: '/cmd/accountability', label: 'Impact & Accountability', icon: Scale },
   { to: '/cmd/reports', label: 'Reports', icon: ChartPie },
   { to: '/cmd/security', label: 'AI Security Center', icon: ShieldCheck },
@@ -38,8 +48,13 @@ export const COMMAND_CENTRE_NAV: NavItem[] = [
 export const DEPARTMENT_NAV: NavItem[] = [
   { to: '/dept', label: 'Department Overview', icon: LayoutDashboard },
   { to: '/dept/work-orders', label: 'Grievance Management', icon: ClipboardCheck },
+  { to: '/dept/coordination', label: 'Department Coordination', icon: Network },
+  { to: '/dept/verification', label: 'Field Verification', icon: Camera },
+  { to: '/dept/recurring', label: 'Recurring Issues', icon: Repeat },
+  { to: '/dept/replies', label: 'Pending Replies', icon: Clock },
   { to: '/dept/geo', label: 'Geo Intelligence & Operations', icon: MapPin },
   { to: '/dept/analytics', label: 'Analytics, SLA & Reports', icon: ChartColumn },
+  { to: '/dept/civic-impact', label: 'Civic Impact', icon: Gauge },
   { to: '/dept/accountability', label: 'Impact & Accountability', icon: Scale },
 ];
 

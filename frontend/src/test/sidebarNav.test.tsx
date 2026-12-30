@@ -57,17 +57,22 @@ describe('Simple flat AppShell sidebar', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows all 10 command centre links directly without category accordions', () => {
+  it('shows all 15 command centre links directly without category accordions', () => {
     renderShell('/cmd/queue');
     const nav = screen.getByRole('navigation');
     expect(within(nav).queryAllByRole('button')).toHaveLength(0);
     const links = within(nav).getAllByRole('link');
-    expect(links).toHaveLength(10);
+    expect(links).toHaveLength(15);
     expect(within(nav).getByRole('link', { name: 'Overview' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Grievances' })).toHaveAttribute('aria-current', 'page');
+    expect(within(nav).getByRole('link', { name: 'Department Coordination' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Cases & Evidence' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Field Verification' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Recurring Issues' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Pending Replies' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Map & duplicates' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Departments & Assets' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Civic Impact' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Impact & Accountability' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'Reports' })).toBeInTheDocument();
     expect(within(nav).getByRole('link', { name: 'AI Security Center' })).toBeInTheDocument();
