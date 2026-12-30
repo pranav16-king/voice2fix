@@ -728,3 +728,275 @@ flowchart TD
 
 ---
 
+### Extension 05 — Silent citizens and poor connectivity
+
+**Status: Implemented** (not yet verified on a physical phone losing signal)
+
+#### Diagram 28 — Offline-to-online submission
+
+```mermaid
+sequenceDiagram
+    participant C as Citizen
+    participant A as App storage
+    participant S as Backend
+    participant D as submission_records
+    C->>A: Submit without signal
+    A->>A: Save draft with idempotency key
+    loop Retry with backoff 2s to 5 min
+        A->>S: Submit with same key
+    end
+    S->>D: Reserve key and payload hash
+    D-->>S: New, or already done
+    S-->>A: One reference number
+    A->>A: Remove from pending queue
+```
+
+#### Diagram 29 — Duplicate prevention
+
+```mermaid
+flowchart TD
+    R["Submission arrives"] --> K{"Key seen?"}
+    K -- No --> CR["Reserve key, create grievance"]
+    K -- "Yes, same content and owner" --> SM["Return the original reference"]
+    K -- "Yes, different content or owner" --> CF["Conflict, nothing created"]
+```
+
+#### Diagram 30 — Submission state and citizen silence
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> RETRYING: send fails
+    RETRYING --> PENDING: backoff
+    RETRYING --> FAILED: needs citizen action
+    PENDING --> SYNCED
+    RETRYING --> SYNCED
+    PENDING --> CONFLICT: key reused
+    SYNCED --> AWAITING_REPLY: question asked
+    AWAITING_REPLY --> REMINDER_SENT
+    REMINDER_SENT --> ANSWERED
+    REMINDER_SENT --> ESCALATED: urgent and overdue
+    ESCALATED --> [*]: a person decides
+```
+
+**Rules.** Silence never confirms, resolves or closes anything. An unsubmitted draft is never presented as a ticket. A background worker sends reminders (drafts idle 30 minutes; default maximum age 7 days) and flags urgent silence to staff. Delivery is recorded as queued, sent or failed, never assumed.
+
+**APIs.** `GET /api/reliability/drafts/saved`, `POST /api/reliability/followups/answer`, `GET /api/admin/connectivity/overview`, `/followups`, `/escalations`, `POST /api/admin/connectivity/outbox/{outbox_id}/retry`.
+
+**Source.** [`reliability.py`](../01_Source_Code/Backend/app/services/reliability.py), [`connectivity.py`](../01_Source_Code/Backend/app/api/connectivity.py), [`submission_sync_service.dart`](../01_Source_Code/Frontend/mobile/lib/core/network/submission_sync_service.dart), [`pending_submission_retrier.dart`](../01_Source_Code/Frontend/mobile/lib/core/network/pending_submission_retrier.dart).
+
+**Demo.** Turn off the network, submit, restore it. Expect exactly one grievance in the staff queue.
+
+---
+
+### Extension 06 — Recurring hotspots and root-cause intelligence
+
+**Status: Implemented** (root causes are rule-based hypotheses, and history is synthetic)
+
+**Key distinction.** Ten neighbours reporting one leak is **one incident**. A leak returning three times over months, after repairs, is a **pattern**.
+
+#### Diagram 31 — Spatial and temporal separation
+
+```mermaid
+flowchart TD
+    C["Cases in a normalised locality"] --> CAT["Compare only within the same category"]
+    CAT --> I{"Same incident ID, or within 7 days?"}
+    I -- Yes --> ONE["One episode, many reports"]
+    I -- No --> G{"Separated by time, or returned after repair?"}
+    G -- Yes --> NEW["New episode"]
+    G -- Unclear --> AM["Marked ambiguous"]
+    NEW --> P{"Several independent episodes?"}
+    P -- Yes --> HOT["Recurring hotspot"]
+```
+
+#### Diagram 32 — Hypothesis to officer review
+
+```mermaid
+flowchart LR
+    HOT["Hotspot"] --> X["Cross-category signals, e.g. water leaks with road damage"]
+    X --> HY["Possible cause, labelled a hypothesis"]
+    HY --> EV["Cites grievance IDs, dates, locality"]
+    EV --> PI["Proposed preventive inspection"]
+    PI --> OF{"Officer"}
+    OF --> AP["Approve"]
+    OF --> RJ["Reject or dismiss"]
+```
+
+Example: repeated road damage and water leaks in one locality *may* indicate a damaged underground pipeline. It is never presented as a confirmed fact, and no crew is dispatched automatically.
+
+**Configuration.** `HOTSPOT_BURST_WINDOW_DAYS` (7), `HOTSPOT_DISTINCT_GAP_DAYS` (30), `RECURRENCE_RADIUS_M` (150), `RECURRENCE_TEXT_SIMILARITY` (70).
+
+**APIs.** `GET /api/hotspots/recurring`, `POST /api/hotspots/compare`, `POST /api/hotspots/inspections/{hotspot_id}/review`, `GET /api/recurring-issues`.
+
+**Source.** [`hotspots.py`](../01_Source_Code/Backend/app/agents/predictive/hotspots.py), [`recurrence.py`](../01_Source_Code/Backend/app/services/recurrence.py), [`RecurringIssuesPage.tsx`](../01_Source_Code/Frontend/web/src/pages/RecurringIssuesPage.tsx), [`PredictiveIntelligencePanel.tsx`](../01_Source_Code/Frontend/web/src/pages/dept/PredictiveIntelligencePanel.tsx).
+
+**Demo.** Compare a burst of reports with a returning problem and show that only the second is a hotspot.
+
+---
+
+### Extension 07 — Reopening and escalating missed deadlines
+
+**Status: Implemented**
+
+**Objective.** A disputed or overdue grievance must climb to someone with more authority, keep its identity and history, and finally reach a human who must decide.
+
+| Level | Owner | Default window |
+|---|---|---|
+| 1 | Duty Officer | 72 hours (`ESCALATION_DUTY_HOURS`) |
+| 2 | Supervisor | 48 hours (`ESCALATION_SUPERVISOR_HOURS`) |
+| 3 | Senior Officer | 24 hours (`ESCALATION_SENIOR_HOURS`) |
+| — | Human intervention | A recorded human decision |
+
+#### The three triggers are different
+
+| Trigger | Caused by | Ticket status | Escalation key |
+|---|---|---|---|
+| Reopen after dispute | Citizen rejects a resolution | Reopened, **same ID** | `ticket:DISPUTE:reopen_count` |
+| SLA breach | Deadline passes while open | Stays open | `ticket:SLA:deadline` |
+| Missed escalation deadline | The new owner also misses | Stays open | A new SLA key for the new deadline |
+
+At level 3 a further miss does not invent a level 4: the case is flagged for human intervention.
+
+#### Diagram 33 — Reopening and escalation architecture
+
+```mermaid
+flowchart TD
+    D["Citizen dispute"] --> CL["Claim dispute key"]
+    MON["Background monitor or staff scan"] --> CHK{"Open, deadline passed, not paused?"}
+    CL --> ESC["Escalate one level"]
+    CHK -- Yes --> ESC
+    ESC --> EV[("escalation_events: append only")]
+    ESC --> STT[("escalation_state: current level")]
+    ESC --> OWN["Find new owner and set new deadline"]
+    OWN --> NT["Notify and record delivery result"]
+    ESC --> AUD[("Audit and timeline")]
+    ESC --> HI{"Already at level 3?"}
+    HI -- Yes --> Q["Human intervention queue"]
+```
+
+#### Diagram 34 — Citizen dispute sequence
+
+```mermaid
+sequenceDiagram
+    participant C as Citizen
+    participant API as Backend
+    participant E as escalation_events
+    participant T as Ticket
+    participant S as Supervisor
+    C->>API: POST /api/grievances/id/dispute with reason
+    API->>E: Insert claim for this resolution cycle
+    alt Already claimed
+        E-->>API: Duplicate key
+        API-->>C: Already recorded
+    else First time
+        API->>T: Reopen the same ticket
+        API->>E: Store old deadline, resolution text, reason
+        API->>T: Level 2, new owner, new deadline
+        API->>S: Notify
+        API-->>C: Same reference number, reopened
+    end
+```
+
+#### Diagram 35 — Deadline monitoring
+
+```mermaid
+flowchart TD
+    SC["Scan open tickets"] --> R["Re-read the ticket"]
+    R --> Q1{"Resolved, rejected, cancelled or waiting for citizen?"}
+    Q1 -- Yes --> SK["Skip"]
+    Q1 -- No --> Q2{"SLA paused or deadline in future?"}
+    Q2 -- Yes --> SK
+    Q2 -- No --> Q3{"Already waiting for a human?"}
+    Q3 -- Yes --> SK
+    Q3 -- No --> ES["Escalate with trigger key"]
+    ES --> F["A failure on one ticket does not stop the scan"]
+```
+
+#### Diagram 36 — Escalation state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> DutyOfficer
+    DutyOfficer --> Supervisor: missed SLA or dispute
+    Supervisor --> SeniorOfficer: missed deadline or dispute
+    SeniorOfficer --> HumanIntervention: missed again or dispute
+    HumanIntervention --> SeniorOfficer: authorised decision recorded
+    DutyOfficer --> Resolved
+    Supervisor --> Resolved
+    SeniorOfficer --> Resolved
+    Resolved --> Supervisor: citizen dispute from level 1
+```
+
+#### Diagram 37 — Duplicate trigger prevention
+
+```mermaid
+flowchart LR
+    W1["Worker 1"] --> K["Insert event with _id = trigger key"]
+    W2["Worker 2, same trigger"] --> K
+    K --> U{"MongoDB unique _id"}
+    U -- First --> GO["Compare-and-set level, continue"]
+    U -- Second --> STOP["DuplicateKeyError: do nothing"]
+```
+
+#### Diagram 38 — Full grievance timeline
+
+```mermaid
+flowchart LR
+    A["Submitted: duty officer"] --> B["Marked resolved"]
+    B --> C["Citizen disputes"]
+    C --> D["Same ID reopened: supervisor"]
+    D --> E["Supervisor misses deadline"]
+    E --> F["Senior officer"]
+    F --> G["Senior officer misses deadline"]
+    G --> H["Human intervention flag"]
+    H --> I["Human decision recorded"]
+```
+
+#### Diagram 39 — AI_SYSTEM versus human actions
+
+```mermaid
+flowchart LR
+    subgraph Automatic
+        S["SYSTEM: escalation monitor"]
+        AI["AI_SYSTEM: routing and notifications"]
+    end
+    subgraph People
+        CIT["CITIZEN: dispute"]
+        HUM["HUMAN: resolution and decision"]
+    end
+    S --> LOG[("Audit log and timeline")]
+    AI --> LOG
+    CIT --> LOG
+    HUM --> LOG
+```
+
+**Owner selection.** Level 2 prefers the department's named supervisor. Otherwise an active user with the right role is chosen, preferring the ticket's department. If nobody is appointed, the record says so instead of inventing a name.
+
+**Preserved.** Grievance ID, original submission time and age, evidence, earlier deadlines, earlier resolution text, every owner and every reason.
+
+**Safeguards.** Sensitive cases are visible only to authorised roles. The demo clock needs an admin, `ESCALATION_DEMO_ENABLED=true` and a non-production environment, and its events are marked `simulated`.
+
+**APIs.** `POST /api/grievances/{ticket_id}/dispute`, `POST /api/grievances/{ticket_id}/confirm-resolution`, `GET /api/grievances/{ticket_id}/escalations`, `POST /api/escalations/process`, `GET /api/escalations/human-intervention`, `POST /api/grievances/{ticket_id}/human-decision`, `POST /api/escalations/demo/{ticket_id}/miss-deadline`.
+
+**Source.** [`escalation.py`](../01_Source_Code/Backend/app/services/escalation.py), [`escalations.py`](../01_Source_Code/Backend/app/api/escalations.py), [`Escalation.tsx`](../01_Source_Code/Frontend/web/src/components/escalation/Escalation.tsx), [`complaint_detail_screen.dart`](../01_Source_Code/Frontend/mobile/lib/features/complaint/complaint_detail_screen.dart).
+
+#### Judge walkthrough for Extension 07
+
+| Step | Action | What to observe |
+|---|---|---|
+| 1 | Citizen submits | Reference number, duty officer level, deadline |
+| 2 | Officer marks resolved | Citizen is asked to confirm |
+| 3 | Citizen disputes in the mobile app | Same number, reopened, supervisor, new 48-hour deadline, old deadline kept |
+| 4 | Admin uses demo "miss deadline" | Senior officer, new 24-hour deadline, event marked simulated |
+| 5 | Miss again | Human intervention flag, no fourth level |
+| 6 | Repeat the same scan | No new event |
+| 7 | Senior officer records a decision | Flag cleared, decision and name in the timeline |
+
+---
+
+### Civic Impact Intelligence
+
+Beyond the seven extensions, an explainable 0–100 score ranks open incidents: severity 30%, urgency 25%, population 20%, vulnerability 15%, recurrence 10%. Unsupported factors stay `UNKNOWN` and the score is labelled provisional. It never replaces ticket priority or SLA. Status: Implemented. Source: [`civic_impact.py`](../01_Source_Code/Backend/app/agents/predictive/civic_impact.py), `/api/civic/*`.
+
+---
+
