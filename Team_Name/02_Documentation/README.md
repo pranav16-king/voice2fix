@@ -75,3 +75,126 @@ A traditional portal is *submit and wait*. The citizen fills a rigid form in an 
 
 ---
 
+## 3. System architecture
+
+### Diagram 1 — Complete system architecture
+
+```mermaid
+flowchart TD
+    subgraph Citizens
+        M["Flutter mobile app"]
+        W["WhatsApp via Green API"]
+    end
+    subgraph Staff
+        CC["React command centre"]
+        DP["React department portal"]
+        OM["Flutter officer screens"]
+    end
+    API["FastAPI application"]
+    subgraph Agents["Agent layer"]
+        IN["Intake"] --> PO["Policy"] --> RG["Case memory"] --> DU["Duplicate"] --> PR["Predictive"] --> AC["Action gateway"]
+    end
+    subgraph Extensions["Extension services"]
+        X["Policy versions, AI guard, tasks, evidence, reliability, hotspots, escalation"]
+    end
+    subgraph Stores
+        DB[("MongoDB")]
+        VS[("Qdrant vector store")]
+        RD[("Redis, optional")]
+    end
+    OUT["Webhooks, email, WhatsApp, in-app notifications"]
+    LF["Langfuse traces"]
+
+    M --> API
+    W --> API
+    CC --> API
+    DP --> API
+    OM --> API
+    API --> Agents
+    API --> Extensions
+    Agents --> DB
+    Agents --> VS
+    Extensions --> DB
+    API --> RD
+    AC --> OUT
+    Agents --> LF
+```
+
+Citizens use the mobile app or WhatsApp. The web application is for staff only; its `/citizen` routes redirect to sign-in.
+
+### Diagram 2 — Agent orchestration and control
+
+```mermaid
+flowchart LR
+    T["Citizen text or speech"] --> G["AI guard: separate data from instructions"]
+    G --> I["Intake agent: structured draft"]
+    I --> C{"Citizen confirms?"}
+    C -- No --> I
+    C -- Yes --> P["Policy agent: Category Master rules"]
+    P --> R["Case memory: precedents"]
+    R --> D["Duplicate agent: incident grouping"]
+    D --> K["Predictive agent: delay risk"]
+    K --> E{"Action gateway: allowlist, role, guardrail"}
+    E -- Allowed --> S["State change and notification"]
+    E -- Blocked or sensitive --> H["Human review queue"]
+    S --> A[("Audit log")]
+    H --> A
+```
+
+### Diagram 3 — Backend request lifecycle
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as FastAPI router
+    participant R as RBAC
+    participant S as Service or agent
+    participant D as MongoDB
+    participant L as Audit log
+    C->>A: HTTPS request with bearer token
+    A->>R: Verify token, token version and role
+    R-->>A: User or 401 or 403
+    A->>S: Validated input (Pydantic)
+    S->>D: Read and compare-and-set write
+    S->>L: Record actor, action, reasoning
+    S-->>A: Result
+    A-->>C: JSON response with safe error messages
+```
+
+### Diagram 4 — Database interaction
+
+```mermaid
+flowchart LR
+    subgraph Core
+        T[("tickets")]
+        TL[("ticket_timeline")]
+        AU[("audit_log")]
+    end
+    subgraph Workflow
+        GW[("grievance_workflows: tasks")]
+        ES[("escalation_state")]
+        EV[("escalation_events")]
+        PC[("policy_configs")]
+    end
+    subgraph Reliability
+        SR[("submission_records")]
+        CF[("citizen_followups")]
+        OB[("whatsapp_outbox")]
+    end
+    SVC["Services"] --> Core
+    SVC --> Workflow
+    SVC --> Reliability
+```
+
+### Component communication
+
+| From | To | How |
+|---|---|---|
+| Mobile and web | Backend | REST over HTTPS; chat streaming; WebSocket for live voice |
+| WhatsApp | Backend | `POST /api/whatsapp/webhook` or polling |
+| Agents | Models | Groq by default, with OpenRouter and Gemini configurable |
+| Agents | Records | MongoDB documents and Qdrant vectors |
+| Backend | Departments | Webhook targets (mock or HTTP) through an outbox |
+
+---
+
