@@ -2858,7 +2858,7 @@ def confirm_draft_and_run_pipeline(
     with _get_draft_confirm_lock(draft_id):
         draft = db.get(Draft, draft_id) or draft
         db.refresh(draft)
-        return _confirm_draft_locked(
+        result = _confirm_draft_locked(
             db,
             user=user,
             draft=draft,
@@ -2867,6 +2867,11 @@ def confirm_draft_and_run_pipeline(
             expected_version=expected_version,
             serialize_ticket=_serialize_ticket_for_caller,
         )
+    if result.get("ticket_id") and not result.get("already_submitted"):
+        from app.services import parent_case
+
+        parent_case.on_submitted(db, result["ticket_id"])
+    return result
 
 
 def _confirm_draft_locked(
