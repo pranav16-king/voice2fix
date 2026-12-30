@@ -25,8 +25,56 @@ _TRACE_PII_EXACT_KEYS = frozenset(
         "exact_location",
         "transcript",
         "raw_text",
+        "email",
+        "mobile",
+        "phone",
+        "description",
+        "description_scrubbed",
+        "system_prompt",
+        "prompt",
+        "password",
+        "token",
+        "secret",
+        "api_key",
     }
 )
+
+# Strict allowlist: ONLY the 6 core agents, the grievance pipeline root, and
+# allowlisted Agent 6 tool calls may be exported to Langfuse.
+ALLOWED_LANGFUSE_OBSERVATIONS = frozenset(
+    {
+        "grievance_pipeline",
+        "agent_1.intake",
+        "agent_2.policy_gate",
+        "agent_3.rag_case_memory",
+        "agent_4.duplicate_group",
+        "agent_5.predictive_sla",
+        "agent_6.action_gateway",
+        "agent_6.tool",
+    }
+)
+
+_MAX_TRACE_STR_LEN = 400
+
+
+def _compact_trace_value(obj: Any, *, depth: int = 0) -> Any:
+    """Drop empty noise and cap string/list sizes so Langfuse stores compact agent facts only."""
+    if depth > 4:
+        return "[TRUNCATED]"
+    if isinstance(obj, str):
+        return obj if len(obj) <= _MAX_TRACE_STR_LEN else f"{obj[:_MAX_TRACE_STR_LEN]}..."
+    if isinstance(obj, list):
+        return [_compact_trace_value(item, depth=depth + 1) for item in obj[:15]]
+    if isinstance(obj, tuple):
+        return [_compact_trace_value(item, depth=depth + 1) for item in obj[:15]]
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            if v is None or v == "" or v == [] or v == {}:
+                continue
+            out[str(k)] = _compact_trace_value(v, depth=depth + 1)
+        return out
+    return obj
 
 
 def _hash_user_ref(raw_user_id: str | None) -> str | None:
@@ -82,37 +130,16 @@ def observe_agent(
     *,
     as_type: str = "agent",
 ) -> Any:
-    """Decorator wrapping Langfuse v5 @observe with PII-safe IO capture disabled by default."""
+    """No-op decorator retained for backwards compatibility.
+
+    Langfuse observations are emitted exclusively via explicit ``trace_span(...)``
+    blocks with allowlisted agent names and PII-redacted structured input/output,
+    preventing empty duplicate outer wrappers and non-agent utility trace noise.
+    """
+    del name, as_type
+
     def _decorator(fn: Any) -> Any:
-        try:
-            from langfuse import observe as _lf_observe
-
-            wrapped = _lf_observe(
-                name=name or fn.__name__,
-                as_type=as_type,  # type: ignore[arg-type]
-                capture_input=False,
-                capture_output=False,
-            )(fn)
-        except Exception:
-            wrapped = fn
-
-        import functools
-
-        @functools.wraps(fn)
-        def _sync_guard(*args: Any, **kwargs: Any) -> Any:
-            settings = get_settings()
-            if not settings.langfuse_configured:
-                return fn(*args, **kwargs)
-            try:
-                return wrapped(*args, **kwargs)
-            except Exception as exc:
-                # Propagate genuine domain/app exceptions; only fall back if Langfuse wrapper itself fails
-                if "langfuse" in type(exc).__module__.lower():
-                    logger.debug("Langfuse @observe fallback for %s: %s", name or fn.__name__, exc)
-                    return fn(*args, **kwargs)
-                raise
-
-        return _sync_guard
+        return fn
 
     return _decorator
 
@@ -267,6 +294,35 @@ def get_trace_url(trace_id: str | None) -> str | None:
     return None
 
 
+class _SafeObservation:
+    """Thin wrapper enforcing PII redaction and compact payloads on span.update()."""
+
+    def __init__(self, inner: Any, trace_id: str) -> None:
+        self._inner = inner
+        self.trace_id = trace_id
+
+    def update(self, **kwargs: Any) -> None:
+        if self._inner is None:
+            return
+        cleaned: dict[str, Any] = {}
+        for key in ("input", "output", "metadata"):
+            if key in kwargs and kwargs[key] is not None:
+                cleaned[key] = _compact_trace_value(redact_dict(kwargs[key]))
+        if "level" in kwargs and kwargs["level"] in {"DEBUG", "DEFAULT", "WARNING", "ERROR"}:
+            cleaned["level"] = kwargs["level"]
+        if "status_message" in kwargs and kwargs["status_message"] is not None:
+            cleaned["status_message"] = _compact_trace_value(str(kwargs["status_message"]))
+        if not cleaned:
+            return
+        try:
+            self._inner.update(**cleaned)
+        except Exception as exc:
+            logger.debug("Langfuse span update skipped: %s", exc)
+
+    def set_trace_as_public(self) -> None:
+        return None
+
+
 @contextmanager
 def trace_span(
     name: str,
@@ -280,16 +336,20 @@ def trace_span(
     metadata: dict[str, Any] | None = None,
     model: str | None = None,
     make_public: bool = False,
+    emit: bool = True,
 ) -> Iterator[Any]:
-    """Context manager opening a PII-redacted Langfuse v5 observation with safe offline fallback."""
+    """Context manager opening a strictly allowlisted, PII-redacted Langfuse v5 observation."""
     resolved_trace_id = trace_id or create_trace_id()
+    if not emit or name not in ALLOWED_LANGFUSE_OBSERVATIONS:
+        yield _NoOpSpan(resolved_trace_id)
+        return
     client = get_langfuse_client()
     if client is None:
         yield _NoOpSpan(resolved_trace_id)
         return
 
-    safe_input = redact_dict(input_data) if input_data is not None else None
-    safe_meta = redact_dict(metadata) if metadata is not None else None
+    safe_input = _compact_trace_value(redact_dict(input_data)) if input_data is not None else None
+    safe_meta = _compact_trace_value(redact_dict(metadata)) if metadata is not None else None
     safe_user_id = _hash_user_ref(user_id)
     should_publish_public = bool(make_public and get_settings().publish_demo_traces)
 
@@ -310,6 +370,7 @@ def trace_span(
             obs_kwargs["model"] = model
 
         with client.start_as_current_observation(**obs_kwargs) as span:
+            safe_span = _SafeObservation(span, resolved_trace_id)
             prop_kwargs: dict[str, Any] = {}
             if session_id:
                 prop_kwargs["session_id"] = session_id
@@ -317,8 +378,6 @@ def trace_span(
                 prop_kwargs["user_id"] = safe_user_id
             if tags:
                 prop_kwargs["tags"] = tags
-            if safe_meta:
-                prop_kwargs["metadata"] = safe_meta
 
             if prop_kwargs:
                 with propagate_attributes(**prop_kwargs):
@@ -328,7 +387,7 @@ def trace_span(
                         except Exception:
                             pass
                     in_body = True
-                    yield span
+                    yield safe_span
             else:
                 if should_publish_public:
                     try:
@@ -336,7 +395,7 @@ def trace_span(
                     except Exception:
                         pass
                 in_body = True
-                yield span
+                yield safe_span
     except Exception as exc:
         if in_body:
             raise

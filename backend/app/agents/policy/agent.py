@@ -219,11 +219,12 @@ def evaluate_policy(
     rag_missing_evidence = sup_cases == 0 and top_sim == 0.0
 
     with trace_span(
-        "policy_evaluate",
+        "agent_2.policy_gate",
         as_type="guardrail",
         trace_id=resolved_trace,
-        input_data={"ticket_id": ticket.ticket_id, "category_id": ticket.category_id},
-    ):
+        tags=["agent:2", "policy"],
+        input_data={"ticket_id": ticket.ticket_id, "category_id": ticket.category_id, "urgency": ticket.urgency},
+    ) as _lf_span:
         decision_str = "HUMAN_REVIEW"
         rule_applied = "R-08"
         reasoning = ""
@@ -598,6 +599,20 @@ def evaluate_policy(
                 ticket_id=ticket.ticket_id,
                 incident_id=ticket.incident_id,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
+            )
+            _lf_span.update(
+                output={
+                    "decision": decision_str,
+                    "rule_applied": rule_applied,
+                    "policy_version": current_policy_ver,
+                    "sensitive": sensitive_flag,
+                    "identity_hiding": identity_flag,
+                    "restricted": restricted_flag,
+                    "confidence_final": final_conf,
+                    "priority_score": priority_info.get("score") if isinstance(priority_info, dict) else None,
+                    "priority_band": priority_info.get("band") if isinstance(priority_info, dict) else None,
+                    "model": model_used,
+                }
             )
 
         return {

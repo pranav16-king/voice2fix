@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.core.audit import log_ai_audit, log_human_audit
+from app.core.config import get_settings
 from app.core.mongo_orm import Session, desc
 from app.core.ai_guard import ATTACK_RULES, scan
 from app.core.nlp import match_category_master
@@ -104,13 +105,26 @@ def _denial_reason(db: Session, tool: str, role: str, actor_id: str, ticket: Tic
     return None
 
 
+_policy_ver_cache: dict[int, tuple[float, str]] = {}
+
+
 def _active_policy_version(db: Session) -> str:
+    use_cache = get_settings().app_env != "test"
+    cache_key = id(getattr(db, "client", db))
+    now_mono = time.monotonic()
+    if use_cache:
+        cached = _policy_ver_cache.get(cache_key)
+        if cached is not None and cached[0] > now_mono:
+            return cached[1]
     try:
         from app.db.models import PolicyConfig
 
         cfg = db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).first()
         if cfg is not None and cfg.version:
-            return f"v{cfg.version}"
+            ver = f"v{cfg.version}"
+            if use_cache:
+                _policy_ver_cache[cache_key] = (now_mono + 30.0, ver)
+            return ver
     except Exception as exc:
         logger.warning("Failed to resolve active PolicyConfig version (%s)", type(exc).__name__)
     return _ACTIVE_POLICY_DEFAULT
@@ -214,6 +228,7 @@ def analyze_and_guard_input(
     persist: bool = True,
     persist_clean: bool = False,
     trace_id: str | None = None,
+    include_category: bool = True,
 ) -> dict[str, Any]:
     """Scan untrusted text, neutralize injections, mask PII, classify genuine complaint, and log event."""
     t0 = time.perf_counter()
@@ -249,7 +264,7 @@ def analyze_and_guard_input(
     # 3. Classify genuine grievance using real CategoryMaster (never raw injected commands alone)
     cat_row = None
     cat_conf = 0.0
-    if genuine_sanitized:
+    if genuine_sanitized and (include_category or prompt_detected or is_sandbox or persist_clean):
         try:
             cat_row, cat_conf, _ = match_category_master(db, genuine_sanitized, genuine_sanitized)
         except Exception:

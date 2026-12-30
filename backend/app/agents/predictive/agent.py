@@ -204,6 +204,7 @@ def assess_ticket_risk(
     trace_id: str | None = None,
     include_ai_explanation: bool = False,
     actor_role: str = "officer",
+    emit_trace: bool = True,
 ) -> dict[str, Any]:
     """Compute right-censored Kaplan-Meier SLA risk, conditional resolution estimate, contextual signals, and alerts."""
     t0 = time.perf_counter()
@@ -361,11 +362,13 @@ def assess_ticket_risk(
     created_alert_id: str | None = None
 
     with trace_span(
-        "predictive_assess_ticket",
+        "agent_5.predictive_sla",
         as_type="evaluator",
         trace_id=resolved_trace,
+        tags=["agent:5", "predictive"],
         input_data={"ticket_id": ticket.ticket_id, "pct_elapsed": round(pct_elapsed, 3)},
-    ):
+        emit=emit_trace,
+    ) as _lf_span:
         if persist:
             db.add(
                 RiskAssessment(
@@ -480,6 +483,17 @@ def assess_ticket_risk(
                     incident_id=ticket.incident_id,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
                 )
+        _lf_span.update(
+            output={
+                "risk": round(float(risk), 4),
+                "band": band,
+                "sample_size_n": n_t,
+                "low_data": low_data,
+                "alert_level": alert_level,
+                "alert_id": created_alert_id,
+                "model": model_used,
+            }
+        )
 
     return {
         "assessment_id": assessment_id,
@@ -601,6 +615,7 @@ def run_predictive_scan(
             persist=True,
             create_alerts=create_alerts,
             trace_id=trace_id or ticket.trace_id,
+            emit_trace=False,
         )
         risks.append(res)
         if res.get("alert_id"):

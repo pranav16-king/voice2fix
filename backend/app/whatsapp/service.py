@@ -7,6 +7,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -111,13 +112,22 @@ class GreenApiPoller:
 
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        has_lease = False
+        lease_renew_at = 0.0
+        last_repo: MongoOperationalRepository | None = None
         try:
             while not self._stop.is_set():
                 mongo_db = get_mongo_database()
                 repo = MongoOperationalRepository(mongo_db) if mongo_db is not None else None
-                if repo is not None and not repo.acquire_job_lease("whatsapp_poller", self.owner_id, ttl_seconds=60):
-                    self._stop.wait(5.0)
-                    continue
+                last_repo = repo
+                now_mono = time.monotonic()
+                if repo is not None and (not has_lease or now_mono >= lease_renew_at):
+                    if not repo.acquire_job_lease("whatsapp_poller", self.owner_id, ttl_seconds=60):
+                        has_lease = False
+                        self._stop.wait(5.0)
+                        continue
+                    has_lease = True
+                    lease_renew_at = now_mono + 20.0
                 try:
                     notif = client.receive_notification(receive_timeout_s=self.receive_timeout_s)
                     with self._lock:
@@ -141,14 +151,14 @@ class GreenApiPoller:
                     logger.warning("Green API poll tick failed (%s)", type(exc).__name__)
                     with self._lock:
                         self._state["last_error"] = type(exc).__name__
+                    has_lease = False
                     self._stop.wait(3.0)
-                finally:
-                    if repo is not None:
-                        try:
-                            repo.release_job_lease("whatsapp_poller", self.owner_id, status="IDLE", last_error=None)
-                        except Exception:
-                            pass
         finally:
+            if has_lease and last_repo is not None:
+                try:
+                    last_repo.release_job_lease("whatsapp_poller", self.owner_id, status="IDLE", last_error=None)
+                except Exception:
+                    pass
             loop.close()
 
 

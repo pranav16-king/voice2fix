@@ -424,11 +424,12 @@ def evaluate_duplicates(
     auto_th, sugg_th = _get_dedup_thresholds(db)
 
     with trace_span(
-        "duplicate_evaluate",
+        "agent_4.duplicate_group",
         as_type="agent",
         trace_id=resolved_trace,
+        tags=["agent:4", "duplicate"],
         input_data={"ticket_id": ticket.ticket_id, "category_id": ticket.category_id},
-    ):
+    ) as _lf_span:
         is_restricted = bool(
             ticket.restricted
             or ticket.sensitive
@@ -472,6 +473,14 @@ def evaluate_duplicates(
                 ticket_id=ticket.ticket_id,
                 incident_id=inc.incident_id,
                 duration_ms=int((time.perf_counter() - t0) * 1000),
+            )
+            _lf_span.update(
+                output={
+                    "action": "ISOLATED",
+                    "incident_id": inc.incident_id,
+                    "rule_applied": "D-05",
+                    "restricted_isolated": True,
+                }
             )
             return {
                 "action": "ISOLATED",
@@ -624,6 +633,16 @@ def evaluate_duplicates(
                     incident_id=target_inc.incident_id,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
                 )
+                _lf_span.update(
+                    output={
+                        "action": "AUTO_LINK",
+                        "incident_id": target_inc.incident_id,
+                        "link_type": link_type,
+                        "dup_score": best_score,
+                        "rule_applied": "D-02",
+                        "member_count": target_inc.member_count,
+                    }
+                )
                 return {
                     "action": "AUTO_LINK",
                     "incident_id": target_inc.incident_id,
@@ -723,6 +742,14 @@ def evaluate_duplicates(
             ticket_id=ticket.ticket_id,
             incident_id=inc.incident_id,
             duration_ms=int((time.perf_counter() - t0) * 1000),
+        )
+        _lf_span.update(
+            output={
+                "action": "SUGGEST" if suggestion_out else "SINGLETON",
+                "incident_id": inc.incident_id,
+                "dup_score": best_score,
+                "rule_applied": "D-01",
+            }
         )
         return {
             "action": "SUGGEST" if suggestion_out else "SINGLETON",

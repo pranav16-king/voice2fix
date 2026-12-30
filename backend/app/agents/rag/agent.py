@@ -416,11 +416,16 @@ def retrieve_evidence(
     )
 
     with trace_span(
-        "rag_retrieve_evidence",
+        "agent_3.rag_case_memory",
         as_type="retriever",
         trace_id=resolved_trace,
-        input_data={"ticket_id": ticket.ticket_id if ticket else None, "category": eff_cat},
-    ):
+        tags=["agent:3", "rag"],
+        input_data={
+            "ticket_id": ticket.ticket_id if ticket else None,
+            "category": eff_cat,
+            "subcategory": eff_sub,
+        },
+    ) as _lf_span:
         vs = get_vector_store()
         try:
             raw_hits = vs.search(canonical_q, limit=24)
@@ -619,6 +624,15 @@ def retrieve_evidence(
                 reasoning=f"Top {len(visible_precedents)} precedents ({', '.join(cited_ids)})",
                 ticket_id=ticket.ticket_id if ticket else None,
                 duration_ms=duration_ms,
+            )
+            _lf_span.update(
+                output={
+                    "supporting_cases_count": supporting_cases,
+                    "top_similarity": round(float(top_similarity or 0.0), 4),
+                    "median_resolution_days": median_days,
+                    "precedent_ids": cited_ids[:10],
+                    "model": model_used,
+                }
             )
 
         return evidence_pack

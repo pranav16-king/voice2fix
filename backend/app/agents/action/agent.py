@@ -527,11 +527,12 @@ def execute_tool(
     now = datetime.now(timezone.utc)
 
     with trace_span(
-        f"tool:{tool}",
+        "agent_6.tool",
         as_type="tool",
         trace_id=resolved_trace,
-        input_data=redact_dict({"tool": tool, "ticket_id": eff_ticket_id, "actor": actor_type}),
-    ):
+        tags=["agent:6", "tool", f"tool:{tool}"],
+        input_data={"tool": tool, "ticket_id": eff_ticket_id, "actor": actor_type},
+    ) as _tool_span:
         if tool == "ticket.add_timeline":
             if ticket is None:
                 raise ToolGatewayError("Ticket not found.", 404)
@@ -1185,6 +1186,14 @@ def execute_tool(
             ticket_id=eff_ticket_id,
             duration_ms=int((time.perf_counter() - t0) * 1000),
         )
+        _tool_span.update(
+            output={
+                "tool": tool,
+                "status": "EXECUTED",
+                "work_order_id": result.get("work_order_id") if isinstance(result, dict) else None,
+                "approval_id": result.get("approval_id") if isinstance(result, dict) else None,
+            }
+        )
 
         if ticket is not None:
             # Broadcast internal tool execution events to Command Centre / Department
@@ -1225,11 +1234,12 @@ def execute_policy_plan(
     inc = incident or (db.get(Incident, ticket.incident_id) if ticket.incident_id else None)
 
     with trace_span(
-        "action_execute_policy_plan",
+        "agent_6.action_gateway",
         as_type="agent",
         trace_id=resolved_trace,
+        tags=["agent:6", "action"],
         input_data={"ticket_id": ticket.ticket_id, "decision": decision},
-    ):
+    ) as _lf_span:
         # 1. Assign responsible department from Category Master
         assign_res = execute_tool(
             db,
@@ -1508,6 +1518,19 @@ def execute_policy_plan(
                 skip_external_email=skip_external_email,
             )
             actions_taken.append({"tool": "notify.inapp", **notif_res})
+
+        _lf_span.update(
+            output={
+                "decision": decision,
+                "actions_count": len(actions_taken),
+                "tools": [a.get("tool") for a in actions_taken if isinstance(a, dict)],
+                "work_order_id": next(
+                    (a.get("work_order_id") for a in actions_taken if isinstance(a, dict) and a.get("work_order_id")),
+                    None,
+                ),
+                "model": model,
+            }
+        )
 
     return {"decision": decision, "actions": actions_taken}
 

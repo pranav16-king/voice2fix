@@ -64,37 +64,15 @@ _disabled_keys: set[str] = set()
 
 
 def _run_openinference_init() -> None:
+    """Disabled: OpenInference auto-instrumentation captures raw unredacted prompts and duplicate LLM spans."""
     global _otel_instrumented, _otel_starting
-    try:
-        settings = get_settings()
-        if not settings.langfuse_configured or get_langfuse_client() is None:
-            return
-        from openinference.instrumentation.google_genai import GoogleGenAIInstrumentor
-        from openinference.instrumentation.groq import GroqInstrumentor
-
-        GroqInstrumentor().instrument()
-        GoogleGenAIInstrumentor().instrument()
-        _otel_instrumented = True
-    except Exception as exc:
-        logger.debug("OpenInference instrumentation skipped: %s", exc)
-    finally:
-        _otel_starting = False
+    _otel_instrumented = True
+    _otel_starting = False
 
 
 def _ensure_openinference() -> None:
-    """Trigger OpenInference instrumentation in the background without blocking user requests."""
-    global _otel_starting
-    if _otel_instrumented or _otel_starting:
-        return
-    settings = get_settings()
-    if not settings.langfuse_configured:
-        return
-    _otel_starting = True
-    threading.Thread(
-        target=_run_openinference_init,
-        daemon=True,
-        name="openinference-init",
-    ).start()
+    """No-op: Langfuse receives only sanitized, allowlisted 6-agent spans (no raw prompts)."""
+    return None
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:

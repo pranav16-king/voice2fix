@@ -1064,13 +1064,14 @@ def process_intake_message(
     publish(user.user_id, progress_id, "extract", intent=router_ms)
     t_extract = time.perf_counter()
     with trace_span(
-        "intake_extract_draft",
+        "agent_1.intake",
         as_type="agent",
         trace_id=trace_id,
         session_id=sess_id,
         user_id=user.user_id,
+        tags=["agent:1", "intake"],
         input_data={"text_len": len(raw_text), "lang": lang, "source_mode": source_mode},
-    ):
+    ) as _lf_span:
         from app.services.dataset_rag import (
             ensure_reference_sql_seeded,
             retrieve_category_candidates,
@@ -1734,6 +1735,20 @@ def process_intake_message(
             confidence=conf,
             reasoning=f"Prepared {draft.draft_id} v{draft.version}: {draft.category} > {draft.subcategory}",
             duration_ms=int((time.perf_counter() - t0) * 1000),
+        )
+        _lf_span.update(
+            output={
+                "draft_id": draft.draft_id,
+                "version": draft.version,
+                "category_id": draft.category_id,
+                "category": draft.category,
+                "subcategory": draft.subcategory,
+                "department": (draft.payload_json or {}).get("department"),
+                "urgency": draft.urgency,
+                "missing_details": list(draft.missing_details_json or []),
+                "confidence": conf,
+                "model": model_used,
+            }
         )
         db.commit()
         db.refresh(draft)
@@ -2972,9 +2987,10 @@ def _confirm_draft_locked(
         trace_id=trace_id,
         session_id=draft.session_id,
         user_id=user.user_id,
+        tags=["pipeline", "voice2fix"],
         input_data={"draft_id": draft.draft_id, "ticket_id": ticket_id},
         make_public=allow_public_trace,
-    ):
+    ) as _pipeline_span:
         ticket = None
         for attempt in range(3):
             ticket_id = _next_ticket_id(db) if attempt > 0 else ticket_id
@@ -3141,6 +3157,18 @@ def _confirm_draft_locked(
             trace_id=trace_id,
         )
         predictive.detect_recurrence_hotspots(db)
+        _pipeline_span.update(
+            output={
+                "ticket_id": ticket.ticket_id,
+                "incident_id": ticket.incident_id,
+                "status": ticket.status,
+                "department_id": ticket.department_id,
+                "decision": pol_result.get("decision"),
+                "rule_applied": pol_result.get("rule_applied"),
+                "priority_band": ticket.priority_band,
+                "risk_band": risk_result.get("band") if isinstance(risk_result, dict) else None,
+            }
+        )
 
         # Enrich the authoritative ticket snapshot strictly without mutating issue severity/priority.
         final_snap = dict(reviewed_snap)

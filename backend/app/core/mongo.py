@@ -221,6 +221,7 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
         "drafts": [
             ([("draft_id", ASCENDING)], {"name": "uq_drafts_draft_id", "unique": True}),
             ([("user_id", ASCENDING), ("updated_at", DESCENDING)], {"name": "ix_drafts_user_updated"}),
+            ([("user_id", ASCENDING), ("status", ASCENDING), ("updated_at", DESCENDING)], {"name": "ix_drafts_user_status_updated"}),
             ([("session_id", ASCENDING)], {"name": "ix_drafts_session_id"}),
             ([("status", ASCENDING)], {"name": "ix_drafts_status"}),
         ],

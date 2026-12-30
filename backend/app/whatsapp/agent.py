@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -30,6 +31,7 @@ from app.agents.intake.agent import (
 from app.agents.intake.draft_commands import is_new_grievance_command
 from app.agents.rag import index_attachment
 from app.core.audit import log_ai_audit, log_human_audit
+from app.core.config import get_settings
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.core.mongo import get_mongo_database
@@ -54,6 +56,7 @@ from app.whatsapp.config import (
     mask_chat_id,
     nearest_nanded_taluka,
     normalize_phone_digits,
+    phone_variants,
     to_chat_id,
 )
 from app.whatsapp.formatter import (
@@ -118,6 +121,10 @@ _BARE_YES_RE = re.compile(r"^(yes|yep|yeah|ok|okay|sure|confirm|हो|होय
 _BARE_NO_RE = re.compile(r"^(no|nope|not\s+now|नाही|नको|नहीं)[!.?\s]*$", re.IGNORECASE)
 
 
+_dedupe_indexed_clients: set[int] = set()
+_wa_user_cache: dict[tuple[int, str], tuple[float, str, bool]] = {}
+
+
 def _mark_message_seen(id_message: str) -> bool:
     """Atomically claim idMessage in MongoDB; returns False if already processed."""
     clean = (id_message or "").strip()
@@ -127,10 +134,13 @@ def _mark_message_seen(id_message: str) -> bool:
     if mongo_db is None:
         return True
     coll = mongo_db[_DEDUPE_COLLECTION]
-    try:
-        coll.create_index("expires_at", expireAfterSeconds=0)
-    except Exception:
-        pass
+    client_key = id(getattr(mongo_db, "client", mongo_db))
+    if client_key not in _dedupe_indexed_clients:
+        try:
+            coll.create_index("expires_at", expireAfterSeconds=0)
+            _dedupe_indexed_clients.add(client_key)
+        except Exception:
+            pass
     try:
         coll.insert_one({
             "_id": clean,
@@ -160,21 +170,42 @@ def resolve_or_create_whatsapp_user(
     """Resolve incoming WhatsApp number to the real saved citizen account when available."""
     digits = normalize_phone_digits(chat_id)
     last10 = digits[-10:] if len(digits) >= 10 else digits
+    use_cache = get_settings().app_env != "test"
+    cache_key = (id(getattr(db, "client", db)), digits)
+    now_mono = time.monotonic()
+    if use_cache and digits:
+        cached = _wa_user_cache.get(cache_key)
+        if cached is not None and cached[0] > now_mono:
+            cached_user = db.get(User, cached[1])
+            if cached_user is not None and bool(getattr(cached_user, "is_active", True)) and cached_user.role == "citizen":
+                return cached_user, cached[2]
+            _wa_user_cache.pop(cache_key, None)
 
-    citizens = db.query(User).filter(User.role == "citizen").all()
+    variants = phone_variants(chat_id)
+    citizens = db.query(User).filter(User.role == "citizen", User.mobile_number.in_(variants)).all() if variants else []
     exact_registered: list[User] = []
     exact_wa: list[User] = []
     for u in citizens:
         if not bool(getattr(u, "is_active", True)):
             continue
-        u_digits = normalize_phone_digits(u.mobile_number)
-        if not u_digits:
-            continue
-        if u_digits == digits or (len(last10) == 10 and u_digits[-10:] == last10):
-            if str(u.user_id).startswith("USR-WA-") or str(u.email).endswith(".voice2fix.local"):
-                exact_wa.append(u)
-            else:
-                exact_registered.append(u)
+        if str(u.user_id).startswith("USR-WA-") or str(u.email).endswith(".voice2fix.local"):
+            exact_wa.append(u)
+        else:
+            exact_registered.append(u)
+
+    if not exact_registered and not exact_wa:
+        # Fallback for irregularly formatted numbers (spaces/dashes) stored in Atlas.
+        for u in db.query(User).filter(User.role == "citizen").all():
+            if not bool(getattr(u, "is_active", True)):
+                continue
+            u_digits = normalize_phone_digits(u.mobile_number)
+            if not u_digits:
+                continue
+            if u_digits == digits or (len(last10) == 10 and u_digits[-10:] == last10):
+                if str(u.user_id).startswith("USR-WA-") or str(u.email).endswith(".voice2fix.local"):
+                    exact_wa.append(u)
+                else:
+                    exact_registered.append(u)
 
     if exact_registered:
         chosen = exact_registered[0]
@@ -183,6 +214,8 @@ def resolve_or_create_whatsapp_user(
             ch["whatsapp"] = True
             chosen.channels_json = ch
             db.commit()
+        if use_cache and digits:
+            _wa_user_cache[cache_key] = (now_mono + 60.0, chosen.user_id, True)
         return chosen, True
 
     if exact_wa:
@@ -191,6 +224,8 @@ def resolve_or_create_whatsapp_user(
         if clean_name and str(chosen.full_name).startswith("WhatsApp Citizen"):
             chosen.full_name = clean_name
             db.commit()
+        if use_cache and digits:
+            _wa_user_cache[cache_key] = (now_mono + 60.0, chosen.user_id, False)
         return chosen, False
 
     synth_email = f"wa.{digits}@whatsapp.voice2fix.local"
@@ -253,19 +288,27 @@ def _ensure_wa_session(db: Session, user: User, chat_id: str) -> ChatSession:
 
 
 def _open_drafts_for_user(db: Session, user_id: str) -> list[Draft]:
-    rows = db.query(Draft).filter(Draft.user_id == user_id).order_by(Draft.updated_at.desc()).all()
+    rows = (
+        db.query(Draft)
+        .filter(Draft.user_id == user_id, Draft.status.notin_(tuple(_CLOSED_DRAFT_STATUSES)))
+        .order_by(Draft.updated_at.desc())
+        .all()
+    )
     return [d for d in rows if str(d.status or "").strip().upper() not in _CLOSED_DRAFT_STATUSES]
 
 
-def _latest_open_draft(db: Session, user_id: str, wa_session_id: str) -> tuple[Draft | None, str | None]:
-    """Return (draft, source) checking WhatsApp session first, then synced mobile-app drafts."""
-    open_drafts = _open_drafts_for_user(db, user_id)
+def _pick_latest_open_draft(open_drafts: list[Draft], wa_session_id: str) -> tuple[Draft | None, str | None]:
     for d in open_drafts:
         if d.session_id == wa_session_id:
             return d, "whatsapp"
     if open_drafts:
         return open_drafts[0], "mobile"
     return None, None
+
+
+def _latest_open_draft(db: Session, user_id: str, wa_session_id: str) -> tuple[Draft | None, str | None]:
+    """Return (draft, source) checking WhatsApp session first, then synced mobile-app drafts."""
+    return _pick_latest_open_draft(_open_drafts_for_user(db, user_id), wa_session_id)
 
 
 def _get_pending_action(draft: Draft | None) -> str | None:
@@ -285,17 +328,24 @@ def _set_pending_action(db: Session, draft: Draft, action: str | None) -> None:
     db.commit()
 
 
-def _profile_summary(db: Session, user: User, chat_id: str, is_registered: bool) -> dict[str, Any]:
+def _profile_summary(
+    db: Session,
+    user: User,
+    chat_id: str,
+    is_registered: bool,
+    *,
+    open_draft_count: int | None = None,
+) -> dict[str, Any]:
     digits = normalize_phone_digits(chat_id or user.mobile_number)
     ticket_count = db.query(Ticket).filter(Ticket.user_id == user.user_id).count()
-    open_draft_count = len(_open_drafts_for_user(db, user.user_id))
+    draft_cnt = open_draft_count if open_draft_count is not None else len(_open_drafts_for_user(db, user.user_id))
     return {
         "is_registered_profile": is_registered,
         "full_name": user.full_name,
         "phone_display": _format_phone_display(digits),
         "email": user.email,
         "ticket_count": ticket_count,
-        "open_draft_count": open_draft_count,
+        "open_draft_count": draft_cnt,
     }
 
 
@@ -716,7 +766,9 @@ async def handle_whatsapp_webhook(
     chat_id = incoming["chat_id"]
     user, is_registered = resolve_or_create_whatsapp_user(db, chat_id=chat_id, sender_name=incoming.get("sender_name"))
     session = _ensure_wa_session(db, user, chat_id)
-    draft, draft_source = _latest_open_draft(db, user.user_id, session.session_id)
+    open_drafts = _open_drafts_for_user(db, user.user_id)
+    draft, draft_source = _pick_latest_open_draft(open_drafts, session.session_id)
+    open_draft_count = len(open_drafts)
     source_mode = "TEXT"
     lang_hint: str | None = None
     msg_type = incoming["type"]
@@ -785,7 +837,26 @@ async def handle_whatsapp_webhook(
         pending = _get_pending_action(draft)
         security_notice = ""
         sec_res = None
-        if text:
+        is_exact_nav = bool(text) and pending is None and any(
+            pat.match(text)
+            for pat in (
+                _GREETING_RE,
+                _HISTORY_RE,
+                _SHOW_DRAFT_RE,
+                _NEW_SHORT_RE,
+                _CANCEL_ANY_RE,
+                _SUBMIT_RE,
+                _EDIT_RE,
+                _LOCATION_RE,
+                _POLISH_RE,
+                _CANCEL_RE,
+                _BARE_YES_RE,
+                _BARE_NO_RE,
+                _SHORT_TAIL_RE,
+                _HISTORY_INDEX_RE,
+            )
+        )
+        if text and not is_exact_nav:
             sec_res = analyze_and_guard_input(
                 db,
                 text=text,
@@ -798,6 +869,7 @@ async def handle_whatsapp_webhook(
                 is_sandbox=False,
                 persist=True,
                 persist_clean=False,
+                include_category=False,
             )
             if sec_res.get("prompt_injection_detected"):
                 meta["security_event_id"] = sec_res.get("event_id")
@@ -809,10 +881,10 @@ async def handle_whatsapp_webhook(
                         f"{voice_prefix}{security_notice or 'I cannot process unauthorized instructions.'}\n\n"
                         f"{_ask_what_grievance(reply_lang)}"
                     ).strip()
-                    _persist_turn(db, session=session, user_text=text, bot_text=reply_text, source_mode=source_mode, meta=meta)
                     send_res: dict[str, Any] = {"ok": False}
                     if send_reply and reply_text:
                         send_res = wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
+                    _persist_turn(db, session=session, user_text=text, bot_text=reply_text, source_mode=source_mode, meta=meta)
                     return {
                         "handled": True,
                         "reply_sent": bool(send_res.get("ok")),
@@ -837,16 +909,18 @@ async def handle_whatsapp_webhook(
         normalized_for_civic = _normalize_grv_mentions(text) if text else text
         ticket_lookup_match, ticket_lookup_ref = (
             _resolve_ticket_lookup(db, user_id=user.user_id, session_id=session.session_id, text=text)
-            if (text and pending is None and not draft_control and not _CIVIC_ACTION_VERB_RE.search(text) and not _HISTORY_RE.match(text))
+            if (text and pending is None and not draft_control and not _CIVIC_ACTION_VERB_RE.search(text) and not _HISTORY_RE.match(text) and not _GREETING_RE.match(text))
             else (None, None)
         )
-        # Existing draft controls and explicit ticket detail lookups retain precedence.
+        # Existing draft controls, greetings, and explicit ticket detail lookups retain precedence.
         civic_reply = None
         if (
             text
             and pending is None
             and not draft_control
+            and not _GREETING_RE.match(text)
             and not _HISTORY_RE.match(text)
+            and not _SHOW_DRAFT_RE.match(text)
             and ticket_lookup_ref is None
             and not _NEW_SHORT_RE.match(text)
             and not _CANCEL_ANY_RE.match(text)
@@ -859,7 +933,7 @@ async def handle_whatsapp_webhook(
                 reply_text = f"{voice_prefix}{reply_text}".strip()
             meta.update(civic_meta)
         elif not text or _GREETING_RE.match(text):
-            prof = _profile_summary(db, user, chat_id, is_registered)
+            prof = _profile_summary(db, user, chat_id, is_registered, open_draft_count=open_draft_count)
             reply_text = format_welcome(
                 reply_lang,
                 profile=prof,
@@ -1100,9 +1174,22 @@ async def handle_whatsapp_webhook(
                     open_draft_source=updated_src,
                 )
 
+        send_res = {"ok": False}
+        if send_reply and reply_text:
+            send_res = wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
         _persist_turn(db, session=session, user_text=text, bot_text=reply_text, source_mode=source_mode, meta=meta)
+        return {
+            "handled": True,
+            "reply_sent": bool(send_res.get("ok")),
+            "chat_id_masked": mask_chat_id(chat_id),
+            "user_id": user.user_id,
+            "linked_profile": is_registered,
+            "security_event_id": meta.get("security_event_id"),
+            "blocked_actions": list(meta.get("blocked_actions") or []),
+            "reply": reply_text,
+        }
 
-    send_res: dict[str, Any] = {"ok": False}
+    send_res = {"ok": False}
     if send_reply and reply_text:
         send_res = wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
     return {
