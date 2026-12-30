@@ -1103,7 +1103,7 @@ flowchart LR
 ## 8. Project folder structure
 
 ```text
-Team_Name/
+Voice2Fix/
 ├── 01_Source_Code/
 │   ├── Backend/            FastAPI app, seed scripts, tests
 │   │   ├── app/agents/     intake, policy, rag, duplicate, predictive, action
@@ -1238,7 +1238,7 @@ Full instructions: [Installation Guide](../06_Setup_Instructions/Installation_Gu
 
 ```powershell
 git clone https://github.com/pranav16-king/voice2fix.git
-cd voice2fix/Team_Name
+cd voice2fix/Voice2Fix
 
 # Backend
 cd 01_Source_Code/Backend
@@ -1249,12 +1249,12 @@ Copy-Item .env.example .env      # then set your own values
 python -m seed.run --reference-data-only
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-# Web (new terminal, from Team_Name)
+# Web (new terminal, from Voice2Fix)
 cd 01_Source_Code/Frontend/web
 npm install
 npm run dev                      # http://127.0.0.1:5173
 
-# Mobile (new terminal, from Team_Name)
+# Mobile (new terminal, from Voice2Fix)
 cd 01_Source_Code/Frontend/mobile
 flutter pub get
 flutter run --dart-define=API_BASE_URL=http://<computer-ip>:8000
@@ -1276,7 +1276,7 @@ Do not use `--reset` on a database with records you need. API documentation is a
 | Web | `npm test -- --run` | 71 of 71 passed; production build succeeds |
 | Mobile analysis | `flutter analyze` | 0 errors |
 | Mobile tests | `flutter test` | 125 passed, 1 skipped, 2 failed (both in `all_pages_flows_test.dart`) |
-| Backend | `python -m pytest tests -q` | Full run still in progress when this was written. Two failures in `test_platform_audit_integrity.py` are already known |
+| Backend | `python -m pytest tests -q` | 523 passed, 4 failed: two in `test_platform_audit_integrity.py`, one in `test_extension03_tasks.py` (citizens now see task deadlines) and one in `test_classification.py`, which passes when run alone |
 
 ### Diagram 47 — Testing layers
 

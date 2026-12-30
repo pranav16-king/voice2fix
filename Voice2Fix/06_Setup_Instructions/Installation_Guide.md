@@ -1,6 +1,6 @@
 # Voice2Fix installation guide
 
-Commands are PowerShell and start from the `Team_Name` folder. Use a separate terminal for each app.
+Commands are PowerShell and start from the `Voice2Fix` folder. Use a separate terminal for each app.
 
 ## Prerequisites
 Python 3.11+, Node.js 20+, and Flutter 3.22+ (mobile app only). See [Requirements.txt](Requirements.txt).
@@ -45,11 +45,11 @@ flutter test
 ```
 
 ## Docker (backend)
-Build from the repository root, the folder that contains `Team_Name`:
+Build from the repository root, the folder that contains `Voice2Fix`:
 ```powershell
-docker build -f Team_Name/01_Source_Code/Backend/Dockerfile -t voice2fix-backend .
+docker build -f Voice2Fix/01_Source_Code/Backend/Dockerfile -t voice2fix-backend .
 ```
 
 ## Hosting
 If a hosting service builds from a folder of this repository, set its root directory to the new path:
-web `Team_Name/01_Source_Code/Frontend/web`, backend Dockerfile `Team_Name/01_Source_Code/Backend/Dockerfile` with the repository root as build context.
+web `Voice2Fix/01_Source_Code/Frontend/web`, backend Dockerfile `Voice2Fix/01_Source_Code/Backend/Dockerfile` with the repository root as build context.
