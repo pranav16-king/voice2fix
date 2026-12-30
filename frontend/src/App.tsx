@@ -11,6 +11,10 @@ const DepartmentPortalPage = lazy(() =>
 );
 
 const InsightsPage = lazy(() => import('./pages/cmd/InsightsPage'));
+const TaskCoordinationPage = lazy(() => import('./pages/TaskCoordinationPage'));
+const FieldVerificationPage = lazy(() => import('./pages/FieldVerificationPage'));
+const RecurringIssuesPage = lazy(() => import('./pages/RecurringIssuesPage'));
+const PendingRepliesPage = lazy(() => import('./pages/PendingRepliesPage'));
 const OverviewPage = lazy(() =>
   import('./pages/cmd/OverviewPage').then((m) => ({ default: m.OverviewPage })),
 );
@@ -98,6 +102,10 @@ export const App: React.FC = () => {
         <Route element={<ProtectedShell allowedRoles={['department']} />}>
           <Route path="/dept" element={<DepartmentPortalPage view="workspace" />} />
           <Route path="/dept/work-orders" element={<DepartmentPortalPage view="work-orders" />} />
+          <Route path="/dept/coordination" element={<TaskCoordinationPage />} />
+          <Route path="/dept/verification" element={<FieldVerificationPage />} />
+          <Route path="/dept/recurring" element={<RecurringIssuesPage />} />
+          <Route path="/dept/replies" element={<PendingRepliesPage />} />
           <Route path="/dept/geo" element={<DepartmentPortalPage view="geo" />} />
           <Route path="/dept/analytics" element={<DepartmentPortalPage view="analytics" />} />
           <Route path="/dept/account" element={<DepartmentPortalPage view="account" />} />
@@ -108,6 +116,10 @@ export const App: React.FC = () => {
           <Route path="/cmd" element={<Navigate to="/cmd/overview" replace />} />
           <Route path="/cmd/overview" element={<OverviewPage />} />
           <Route path="/cmd/reports" element={<InsightsPage view="reports" />} />
+          <Route path="/cmd/coordination" element={<TaskCoordinationPage />} />
+          <Route path="/cmd/verification" element={<FieldVerificationPage />} />
+          <Route path="/cmd/recurring" element={<RecurringIssuesPage />} />
+          <Route path="/cmd/replies" element={<PendingRepliesPage />} />
           <Route path="/cmd/queue" element={<ReviewQueuePage />} />
           <Route path="/cmd/cases" element={<CaseDetailPage />} />
           <Route path="/cmd/cases/:ticketId/*" element={<CaseDetailPage />} />

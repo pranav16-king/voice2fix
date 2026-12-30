@@ -88,7 +88,7 @@ describe('Modern collapsible AppShell sidebar', () => {
     groupButtons.forEach((btn) => {
       expect(btn).toHaveAttribute('aria-expanded', 'true');
     });
-    expect(within(nav).getAllByRole('link').length).toBe(9);
+    expect(within(nav).getAllByRole('link').length).toBe(13);
 
     // Collapse all closes every category again
     fireEvent.click(screen.getByRole('button', { name: 'Collapse all categories' }));

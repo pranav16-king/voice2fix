@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.agents.predictive.agent import run_predictive_scan
 from app.agents.action.agent import ToolGatewayError
 from app.api import (
+    evidence,
     escalations,
     tasks,
     assets,
@@ -59,6 +60,9 @@ from app.core.tracing import langfuse_health
 from app.db.models import CategoryMaster, Incident, Ticket
 from app.repositories.mongo_repos import MongoOperationalRepository
 from app.services.escalation import process_overdue
+from app.services.tasks import process_overdue as process_overdue_tasks
+from app.services.response_requests import process_due as process_due_requests
+from app.services.recurrence import detect as detect_recurring
 from app.services.grievance_index import IndexWorker
 from app.services.vector import get_vector_store
 
@@ -152,6 +156,12 @@ class _SlaScanWorker:
             if get_settings().escalation_auto_enabled:
                 with session_scope() as db:
                     process_overdue(db)
+            with session_scope() as db:
+                process_overdue_tasks(db)
+            with session_scope() as db:
+                process_due_requests(db)
+            with session_scope() as db:
+                detect_recurring(db)
             with self._status_lock:
                 self._state["last_run_at"] = now_iso
                 self._state["last_status"] = "OK"
@@ -324,6 +334,7 @@ def create_app() -> FastAPI:
         application.include_router(r)
     application.include_router(escalations.router)
     application.include_router(tasks.router)
+    application.include_router(evidence.router)
 
     @application.exception_handler(ToolGatewayError)
     async def _gateway_refusal(_request, exc: ToolGatewayError):

@@ -1,17 +1,21 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  Camera,
   ChartColumn,
   ChartPie,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   ClipboardCheck,
+  Clock,
   Database,
   FolderSearch,
   Inbox,
   LayoutDashboard,
   MapPin,
+  Network,
+  Repeat,
   ShieldCheck,
   SlidersHorizontal,
   Wifi,
@@ -39,13 +43,19 @@ export const COMMAND_CENTRE_GROUPS: NavGroup[] = [
     items: [
       { to: '/cmd/overview', label: 'Overview', icon: LayoutDashboard },
       { to: '/cmd/queue', label: 'Grievances', icon: Inbox },
+      { to: '/cmd/coordination', label: 'Department Coordination', icon: Network },
     ],
   },
   {
     id: 'cases-evidence',
     label: 'Cases & Evidence',
     icon: FolderSearch,
-    items: [{ to: '/cmd/cases', label: 'Cases & Evidence', icon: FolderSearch }],
+    items: [
+      { to: '/cmd/cases', label: 'Cases & Evidence', icon: FolderSearch },
+      { to: '/cmd/verification', label: 'Field Verification', icon: Camera },
+      { to: '/cmd/recurring', label: 'Recurring Issues', icon: Repeat },
+      { to: '/cmd/replies', label: 'Pending Replies', icon: Clock },
+    ],
   },
   {
     id: 'maps-intelligence',
@@ -87,6 +97,10 @@ export const DEPARTMENT_NAV: NavItem[] = [
   { to: '/dept/work-orders', label: 'Grievance Management', icon: ClipboardCheck },
   { to: '/dept/geo', label: 'Geo Intelligence & Operations', icon: MapPin },
   { to: '/dept/analytics', label: 'Analytics, SLA & Reports', icon: ChartColumn },
+  { to: '/dept/coordination', label: 'Department Coordination', icon: Network },
+  { to: '/dept/verification', label: 'Field Verification', icon: Camera },
+  { to: '/dept/recurring', label: 'Recurring Issues', icon: Repeat },
+  { to: '/dept/replies', label: 'Pending Replies', icon: Clock },
 ];
 
 export function formatRoleLabel(role: string, departmentId?: string | null): string {

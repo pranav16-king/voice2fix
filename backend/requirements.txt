@@ -23,6 +23,8 @@ groq==1.7.0
 openai==3.64.0
 google-genai==3.7.0
 pillow==13.0.0
+opencv-python-headless>=4.10
+numpy>=1.26
 deep-translator==1.11.4
 langdetect==1.0.9
 cloudinary==1.47.0
