@@ -428,6 +428,8 @@ class AppStrings {
   String get noComplaintsYet => _t('No grievances reported yet');
   String get startComplaintCta => _t('File New Report');
 
+  String get helpTitle => _t('Help: how to report a problem');
+
   String get speakYourIssue => _t('Speak Your Issue');
 
   String get channelVoice => _t('Voice');
@@ -805,6 +807,7 @@ class AppStrings {
   String get completedStageLabel => _t('Completed');
 
   static const List<String> translatableCatalog = <String>[
+    'Help: how to report a problem',
     'Speak Your Issue',
     'Voice',
     'Photo',

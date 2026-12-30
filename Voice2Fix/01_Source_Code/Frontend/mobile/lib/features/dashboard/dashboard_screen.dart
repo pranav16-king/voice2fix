@@ -359,6 +359,29 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ),
             const SizedBox(height: AppSpacing.s12),
           ],
+        const SizedBox(height: AppSpacing.s12),
+
+        // 4. Help: the same plain-language guide as the reports tab
+        HealthOsCard(
+          radius: AppRadius.md,
+          onTap: () => _openLearnGuide(
+            icon: LucideIcons.info,
+            overline: strings.aiVoiceAssistantLabel,
+            title: strings.learnVoiceTitle,
+            body: strings.learnVoiceBody,
+            ctaLabel: strings.speakYourIssue,
+          ),
+          child: Row(
+            children: [
+              const Icon(LucideIcons.info, size: 20, color: HealthOsTokens.ink600),
+              const SizedBox(width: AppSpacing.s12),
+              Expanded(
+                child: Text(strings.helpTitle, style: context.appText.titleSmall),
+              ),
+              const Icon(LucideIcons.chevronRight, size: 18, color: HealthOsTokens.ink500),
+            ],
+          ),
+        ),
             ],
           ),
         ),
