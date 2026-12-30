@@ -161,7 +161,7 @@ class _SlaScanWorker:
                 with session_scope() as db:
                     process_overdue(db)
             with session_scope() as db:
-                process_overdue_tasks(db)
+                process_overdue_tasks(db, escalate=get_settings().escalation_auto_enabled)
             with session_scope() as db:
                 process_due_requests(db)
             with session_scope() as db:

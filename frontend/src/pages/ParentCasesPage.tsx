@@ -15,6 +15,7 @@ interface Summary {
 interface Task {
   task_id: string; title: string; department: string; owner_label: string; status: string; priority: string;
   deadline: string; depends_on: string[]; blocked_reason: string | null; overdue: boolean;
+  escalation?: { level: number; owner_label: string; needs_human: boolean } | null;
   completion: { note: string; evidence_url: string | null; submitted_by_name: string } | null;
   verified_by: string | null;
 }
@@ -46,6 +47,9 @@ const TaskCard: React.FC<{
         <strong>{task.title}</strong>
         <span className={`text-sm font-medium ${task.overdue ? 'text-block' : ''}`}>
           {label(task.status)}{task.overdue ? ' · Overdue' : ''}
+          {task.escalation?.needs_human
+            ? ' · Needs a person to decide'
+            : task.escalation && task.escalation.level > 1 ? ` · Escalated to ${task.escalation.owner_label}` : ''}
         </span>
       </div>
       <p className="text-sm opacity-80">

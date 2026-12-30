@@ -222,6 +222,7 @@ def my_tasks(user: User = Depends(require_department_or_staff), db: Session = De
                 bool(user.department_id) and task["department_id"] == user.department_id
                 if user.role == "department"
                 else task["status"] == service.LOOP
+                or (task.get("escalation") or {}).get("owner_user_id") == user.user_id
             )
             if not mine or task["status"] in {service.COMPLETED, service.CANCELLED}:
                 continue
@@ -231,7 +232,9 @@ def my_tasks(user: User = Depends(require_department_or_staff), db: Session = De
             pending = service.waiting_on(doc, task)
             items.append({"task_id": task["task_id"], "ticket_id": doc["_id"], "title": task["title"],
                           "department": task["department"], "status": task["status"], "deadline": task["deadline"],
-                          "waiting_for": [p["department"] for p in pending]})
+                          "waiting_for": [p["department"] for p in pending],
+                          "escalation_level": (task.get("escalation") or {}).get("level", 0),
+                          "needs_human": bool((task.get("escalation") or {}).get("needs_human"))})
     return {"tasks": sorted(items, key=lambda i: i["deadline"])}
 
 

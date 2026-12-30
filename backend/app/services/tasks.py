@@ -18,6 +18,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 from pymongo.errors import DuplicateKeyError
@@ -291,7 +292,7 @@ def _publish(db: Session, ticket: Ticket, doc: dict[str, Any], events: list[dict
             continue
         kind, text = event["type"], event["message"]
         if kind in {"TASK_COMPLETED", "TASK_REJECTED", "TASK_TRANSFERRED", "TASK_OVERDUE", "HANDOFF_LOOP_DETECTED",
-                    "TASK_REOPENED"} and lead and lead.user_id != task["owner_user_id"]:
+                    "TASK_REOPENED", "TASK_ESCALATED", "TASK_NEEDS_HUMAN"} and lead and lead.user_id != task["owner_user_id"]:
             notify(lead, {**event, "event_id": f"{event['event_id']}-P"}, f"Parent case update. {text}")
         if kind == "TASK_COMPLETED" and parent:
             tasks = required_tasks(doc)
@@ -311,6 +312,8 @@ def _publish(db: Session, ticket: Ticket, doc: dict[str, Any], events: list[dict
         elif kind == "TASK_OVERDUE":
             notify(owner, event, text)
             notify(_senior(db, task["department_id"]), event, text)
+        elif kind in {"TASK_ESCALATED", "TASK_NEEDS_HUMAN"}:
+            notify(db.get(User, event.get("new_owner_id") or ""), event, text)
         elif kind == "HANDOFF_LOOP_DETECTED":
             db.add(Alert(alert_id=event["alert_id"], ticket_id=ticket.ticket_id, incident_id=ticket.incident_id,
                          alert_type="HANDOFF_LOOP", level="L2", state="OPEN",
@@ -836,24 +839,66 @@ def reopen(db: Session, ticket: Ticket, task_id: str, *, reason: str, actor: Use
     return _mutate(db, ticket, change, actor=actor)
 
 
-def process_overdue(db: Session, *, now: datetime | None = None) -> int:
-    """Flag each missed deadline once and tell the owner and a senior officer."""
+def _escalation_due(task: dict[str, Any], now: datetime) -> str | None:
+    """The deadline that has just been missed at the task's current level, if any."""
+    record = task.get("escalation") or {}
+    if record.get("needs_human") or not is_overdue(task, now):
+        return None
+    due = record.get("due_at") or task["deadline"]
+    return due if datetime.fromisoformat(due) < now else None
+
+
+def _escalate_task(db: Session, events: list[dict], task: dict[str, Any], due: str, now: datetime) -> None:
+    """Duty Officer -> Supervisor -> Senior Officer -> a person. One step per missed deadline."""
+    from app.services import escalation as ladder
+
+    record = task.get("escalation") or {"level": 1, "history": [], "needs_human": False,
+                                        "owner_user_id": task["owner_user_id"], "owner_label": task["owner_label"]}
+    level = record["level"]
+    previous = {"level": level, "owner_label": record["owner_label"], "deadline": due}
+    if level >= ladder.TOP_LEVEL:
+        record.update(needs_human=True, history=[*record["history"], {**previous, "at": now.isoformat(), "outcome": "HUMAN"}])
+        task["escalation"] = record
+        _event(events, "TASK_NEEDS_HUMAN", None,
+               f"{task['title']}: the Senior Officer deadline was missed. A person must decide what happens next.",
+               task, previous=previous, new_owner_id=record["owner_user_id"])
+        return
+    owner = ladder._find_owner(db, SimpleNamespace(department_id=task["department_id"]), level + 1)
+    label = f"{ladder.LEVEL_NAMES[level + 1]}: {owner.full_name if owner else 'not yet appointed'}"
+    deadline = (now + ladder._level_window(level + 1)).isoformat()
+    record.update(level=level + 1, owner_user_id=owner.user_id if owner else None, owner_label=label, due_at=deadline,
+                  history=[*record["history"], {**previous, "at": now.isoformat(), "outcome": label}])
+    task["escalation"] = record
+    _event(events, "TASK_ESCALATED", None,
+           f"{task['title']} escalated to {label}. Previous owner: {previous['owner_label']}. New deadline {deadline[:16]}.",
+           task, previous=previous, new_owner_id=record["owner_user_id"], new_deadline=deadline)
+
+
+def process_overdue(db: Session, *, now: datetime | None = None, escalate: bool = True) -> int:
+    """Flag each missed deadline once, escalate it one level, and tell the people concerned."""
+    now = now or _now()
     flagged = 0
     for doc in all_workflows():
-        due = [t["task_id"] for t in doc["tasks"] if is_overdue(t, now) and t["overdue_flagged"] != t["deadline"]]
+        due = [t["task_id"] for t in doc["tasks"]
+               if (is_overdue(t, now) and t["overdue_flagged"] != t["deadline"]) or (escalate and _escalation_due(t, now))]
         ticket = db.get(Ticket, doc["_id"]) if due else None
         if ticket is None:
             continue
 
         def change(current: dict[str, Any], events: list[dict], due: list[str] = due) -> None:
             for task in current["tasks"]:
-                if task["task_id"] in due and is_overdue(task, now) and task["overdue_flagged"] != task["deadline"]:
+                if task["task_id"] not in due:
+                    continue
+                if is_overdue(task, now) and task["overdue_flagged"] != task["deadline"]:
                     task["overdue_flagged"] = task["deadline"]
                     _event(events, "TASK_OVERDUE", None, f"{task['title']} ({task['department']}) missed its deadline.", task)
+                missed = _escalation_due(task, now) if escalate else None
+                if missed:
+                    _escalate_task(db, events, task, missed, now)
 
         _mutate(db, ticket, change, actor=None)
         flagged += len(due)
-    _flag_parent_breaches(db, now or _now())
+    _flag_parent_breaches(db, now)
     return flagged
 
 

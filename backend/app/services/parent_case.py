@@ -286,6 +286,7 @@ def summary(ticket: Ticket, doc: dict[str, Any]) -> dict[str, Any]:
         "selection_basis": record.get("basis") or SINGLE, "selection_reason": record.get("reason", ""),
         "parent_case_status": status,
         "coordination_status": ("CLOSED" if not open_case else "ATTENTION" if overdue or status == "AWAITING_SENIOR_REVIEW"
+                                or any((t.get("escalation") or {}).get("needs_human") for t in tasks)
                                 else "READY_FOR_APPROVAL" if status == "AWAITING_PARENT_APPROVAL"
                                 else "WAITING_ON_DEPENDENCY" if blocked else "ON_TRACK"),
         "overall_priority": priority,
@@ -295,6 +296,8 @@ def summary(ticket: Ticket, doc: dict[str, Any]) -> dict[str, Any]:
         "assigned_execution_departments": sorted({t["department"] for t in tasks}),
         "total_tasks": len(tasks), "completed_tasks": done, "blocked_tasks": blocked,
         "pending_tasks": len(tasks) - done - blocked, "overdue_tasks": len(overdue),
+        "escalated_tasks": sum((t.get("escalation") or {}).get("level", 1) > 1 for t in tasks),
+        "needs_human_tasks": sum(bool((t.get("escalation") or {}).get("needs_human")) for t in tasks),
         "completion_percent": round(100 * done / len(tasks)) if tasks else 0,
     }
 
