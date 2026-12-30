@@ -14,6 +14,7 @@ from app.core.mongo_orm import Session
 from app.core.rbac import SENSITIVE_ROLES, get_current_user, require_admin, require_department_or_staff, require_sensitive_access
 from app.db.models import Attachment, Ticket, User
 from app.services import escalation
+from app.services.tasks import has_incomplete_tasks
 
 router = APIRouter(prefix="/api", tags=["escalations"])
 
@@ -99,6 +100,8 @@ def human_decision(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     ticket = _ticket_for(db, ticket_id, user)
+    if body.decision == "RESOLVE" and has_incomplete_tasks(ticket_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Finish or remove the open departmental tasks first.")
     try:
         escalation.record_human_decision(
             db, ticket, user=user, decision=body.decision, note=body.note, extend_hours=body.extend_hours

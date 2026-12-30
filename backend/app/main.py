@@ -19,11 +19,14 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.predictive.agent import run_predictive_scan
+from app.agents.action.agent import ToolGatewayError
 from app.api import (
     escalations,
+    tasks,
     assets,
     assets_3d,
     auth,
@@ -319,6 +322,11 @@ def create_app() -> FastAPI:
     ):
         application.include_router(r)
     application.include_router(escalations.router)
+    application.include_router(tasks.router)
+
+    @application.exception_handler(ToolGatewayError)
+    async def _gateway_refusal(_request, exc: ToolGatewayError):
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code})
 
     _health_lock = threading.Lock()
     _health_cache: dict[str, Any] = {"ts": 0.0, "payload": None}

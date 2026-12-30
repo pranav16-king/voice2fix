@@ -21,6 +21,7 @@ import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
 import '../shell/main_shell_screen.dart';
 import 'escalation_card.dart';
+import 'task_progress_card.dart';
 
 /// Grievance Detail Sheet (`/complaint/:id`) styled after HealthOS lavender sheet
 /// (DESIGN.md Section 2.4 `[data-theme="lavender"]`, Section 7.7–7.10).
@@ -42,6 +43,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
   GrievanceTicket? _ticket;
   Map<String, dynamic>? _escalation;
+  Map<String, dynamic>? _tasks;
   List<TimelineEvent> _timeline = const <TimelineEvent>[];
   bool _isLoading = true;
   bool _isSubmittingAction = false;
@@ -107,6 +109,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
 
     final api = ref.read(apiClientProvider);
     unawaited(_loadEscalation());
+    unawaited(_loadTasks());
     GrievanceTicket? loadedTicket;
     List<TimelineEvent> loadedTimeline = const <TimelineEvent>[];
     String? errMsg;
@@ -171,6 +174,18 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
       final data = res.data;
       if (mounted && data is Map<String, dynamic>) {
         setState(() => _escalation = data);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadTasks() async {
+    try {
+      final res = await ref
+          .read(apiClientProvider)
+          .get<dynamic>('/api/grievances/${widget.ticketId}/tasks');
+      final data = res.data;
+      if (mounted && data is Map<String, dynamic>) {
+        setState(() => _tasks = data);
       }
     } catch (_) {}
   }
@@ -817,6 +832,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
         ],
 
         if (_escalation != null) EscalationCard(data: _escalation!),
+        if (_tasks != null) TaskProgressCard(data: _tasks!),
 
         // Unified White Plan & Audit Timeline Card (24px radius, shadow-1)
         _UnifiedResolutionPlanCard(

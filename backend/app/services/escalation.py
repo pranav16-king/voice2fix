@@ -121,12 +121,13 @@ def _find_owner(db: Session, ticket: Ticket, level: int) -> User | None:
 
 
 def _notify_owner(
-    db: Session, ticket: Ticket, owner: User | None, *, event_key: str, message: str, simulated: bool
+    db: Session, ticket: Ticket, owner: User | None, *, event_key: str, message: str, simulated: bool,
+    subject: str | None = None, event_type: str = "ticket.escalated",
 ) -> dict[str, str]:
     """Notify the new owner. "SENT" is only reported when the provider confirms it."""
     if owner is None:
         return {"in_app": "UNAVAILABLE", "email": "UNAVAILABLE"}
-    subject = f"Escalated grievance {ticket.ticket_id}"
+    subject = subject or f"Escalated grievance {ticket.ticket_id}"
     db.add(
         Notification(
             notification_id=f"NTF-{uuid.uuid4().hex[:12].upper()}",
@@ -152,7 +153,7 @@ def _notify_owner(
                 subject=subject,
                 html_body=f"<p>{escape(message)}</p>",
                 text_body=message,
-                event_type="ticket.escalated",
+                event_type=event_type,
                 ticket_id=ticket.ticket_id,
                 user_id=owner.user_id,
                 restricted_redacted=bool(ticket.restricted),

@@ -49,6 +49,7 @@ import { AccountSecurityModal } from '../auth/AccountSecurityModal';
 import { HumanFollowupSection } from './HumanFollowupSection';
 import { DepartmentOverviewSection } from './DepartmentOverviewSection';
 import { HumanInterventionAlert } from '../../components/escalation/Escalation';
+import { MyTasks } from '../../components/tasks/MyTasks';
 import { DepartmentGeoSection } from './DepartmentGeoSection';
 import { DepartmentAnalyticsSection } from './DepartmentAnalyticsSection';
 import { DepartmentCaseSidePanel } from './DepartmentCaseSidePanel';
@@ -500,6 +501,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       </div>
 
       <HumanInterventionAlert linkToCase={false} />
+      <MyTasks />
 
       {/* Page 1: Department Overview */}
       {view === 'workspace' ? (

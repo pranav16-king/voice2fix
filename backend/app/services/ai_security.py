@@ -89,7 +89,16 @@ def _denial_reason(db: Session, tool: str, role: str, actor_id: str, ticket: Tic
         if work_order:
             holders = holders | {work_order.department_id} if tool.startswith("workorder.") else holders & {work_order.department_id}
         if not own or own not in holders:
-            return "the case is assigned to another department"
+            from app.services.tasks import has_department, has_incomplete_tasks
+
+            finishing = (
+                tool == "ticket.update_status"
+                and str(params.get("status") or "") == "RESOLVED_PENDING_CITIZEN"
+                and has_department(ticket.ticket_id, own)
+                and not has_incomplete_tasks(ticket.ticket_id)
+            )
+            if not finishing:
+                return "the case is assigned to another department"
     if role == "officer" and ticket.sensitive:
         return "sensitive cases need the Sensitive Cell, a supervisor or an administrator"
     return None

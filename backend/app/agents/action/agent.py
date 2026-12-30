@@ -406,6 +406,15 @@ def execute_tool(
                 code="HUMAN_INTERVENTION_REQUIRED",
             )
 
+    # Extension 03: nothing resolves a grievance while a required departmental task is open.
+    if ticket is not None and closing and actor_role != "citizen":
+        from app.services.tasks import has_incomplete_tasks
+
+        if has_incomplete_tasks(ticket.ticket_id):
+            raise PolicyGuardrailError(
+                f"'{ticket.ticket_id}' still has unfinished departmental tasks.", code="TASKS_INCOMPLETE"
+            )
+
     # Guardrail T-04: AI_SYSTEM can NEVER close or resolve a sensitive/restricted/disputed ticket
     if ticket is not None and actor_type == "AI_SYSTEM":
         is_sensitive_or_restricted = bool(ticket.sensitive or ticket.identity_hiding or ticket.restricted)
@@ -837,6 +846,13 @@ def execute_tool(
                         raise ToolGatewayError(
                             f"'{wo.ticket_id}' needs a supervisor or senior officer decision before it can be resolved.",
                             403,
+                        )
+                if new_wo_st in {"RESOLVED", "COMPLETED"}:
+                    from app.services.tasks import has_incomplete_tasks
+
+                    if has_incomplete_tasks(wo.ticket_id):
+                        raise ToolGatewayError(
+                            f"'{wo.ticket_id}' is split into departmental tasks; complete those instead.", 409
                         )
                 wo.status = new_wo_st
                 if params.get("after_photo_url"):
