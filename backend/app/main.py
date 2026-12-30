@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.predictive.agent import run_predictive_scan
 from app.api import (
+    escalations,
     assets,
     assets_3d,
     auth,
@@ -53,6 +54,7 @@ from app.core.mongo import get_mongo_database
 from app.core.tracing import langfuse_health
 from app.db.models import CategoryMaster, Incident, Ticket
 from app.repositories.mongo_repos import MongoOperationalRepository
+from app.services.escalation import process_overdue
 from app.services.grievance_index import IndexWorker
 from app.services.vector import get_vector_store
 
@@ -143,6 +145,9 @@ class _SlaScanWorker:
         try:
             with session_scope() as db:
                 result = run_predictive_scan(db, create_alerts=True)
+            if get_settings().escalation_auto_enabled:
+                with session_scope() as db:
+                    process_overdue(db)
             with self._status_lock:
                 self._state["last_run_at"] = now_iso
                 self._state["last_status"] = "OK"
@@ -313,6 +318,7 @@ def create_app() -> FastAPI:
         whatsapp_router,
     ):
         application.include_router(r)
+    application.include_router(escalations.router)
 
     _health_lock = threading.Lock()
     _health_cache: dict[str, Any] = {"ts": 0.0, "payload": None}

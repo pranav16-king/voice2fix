@@ -31,6 +31,7 @@ import {
 } from './overviewData';
 import type { ReviewQueueItem as Ticket } from '../../api/types';
 import './overview.css';
+import { HumanInterventionAlert } from '../../components/escalation/Escalation';
 import { toast } from 'sonner';
 import {
   fetchAlerts,
@@ -271,6 +272,7 @@ export const OverviewPage: React.FC = () => {
           </button>
         </div>
       </div>
+      <HumanInterventionAlert />
       {anyError && (
         <ErrorBanner
           message={getApiErrorMessage(anyError, 'Unable to load the dashboard')}

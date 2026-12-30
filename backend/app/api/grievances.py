@@ -30,6 +30,7 @@ from app.core.rbac import (
 )
 from app.core.redact import redact_text
 from app.db.models import Attachment, Draft, Notification, Ticket, TicketTimeline, User, WorkOrder
+from app.services.escalation import EscalationError
 
 router = APIRouter(prefix="/api", tags=["grievances"])
 
@@ -548,7 +549,10 @@ def dispute_resolution(
     if ticket.user_id != user.user_id and user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the ticket owner may dispute resolution.")
 
-    res = handle_citizen_dispute(db, ticket=ticket, citizen_user=user, reason=body.reason)
+    try:
+        res = handle_citizen_dispute(db, ticket=ticket, citizen_user=user, reason=body.reason)
+    except EscalationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     db.commit()
     db.refresh(ticket)
     return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}

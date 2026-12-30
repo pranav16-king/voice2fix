@@ -48,6 +48,7 @@ import { formatIstTimestamp, formatSlaCountdown } from '../../utils/formatters';
 import { AccountSecurityModal } from '../auth/AccountSecurityModal';
 import { HumanFollowupSection } from './HumanFollowupSection';
 import { DepartmentOverviewSection } from './DepartmentOverviewSection';
+import { HumanInterventionAlert } from '../../components/escalation/Escalation';
 import { DepartmentGeoSection } from './DepartmentGeoSection';
 import { DepartmentAnalyticsSection } from './DepartmentAnalyticsSection';
 import { DepartmentCaseSidePanel } from './DepartmentCaseSidePanel';
@@ -497,6 +498,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
           </Button>
         </div>
       </div>
+
+      <HumanInterventionAlert linkToCase={false} />
 
       {/* Page 1: Department Overview */}
       {view === 'workspace' ? (

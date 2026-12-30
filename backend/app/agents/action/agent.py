@@ -373,6 +373,19 @@ def execute_tool(
     if prior is not None and prior.status == "EXECUTED":
         return {"idempotent_replay": True, "call_id": prior.call_id, **dict(prior.result_json)}
 
+    # Extension 07: a case awaiting human intervention stays open until that decision is recorded.
+    closing = tool == "ticket.close" or (
+        tool == "ticket.update_status" and str(params.get("status") or "").strip().upper() in _CLOSE_STATUSES
+    )
+    if ticket is not None and closing and actor_role != "citizen":
+        from app.services.escalation import needs_human
+
+        if needs_human(ticket.ticket_id):
+            raise PolicyGuardrailError(
+                f"'{ticket.ticket_id}' needs a supervisor or senior officer decision before it can be resolved.",
+                code="HUMAN_INTERVENTION_REQUIRED",
+            )
+
     # Guardrail T-04: AI_SYSTEM can NEVER close or resolve a sensitive/restricted/disputed ticket
     if ticket is not None and actor_type == "AI_SYSTEM":
         is_sensitive_or_restricted = bool(ticket.sensitive or ticket.identity_hiding or ticket.restricted)
@@ -794,6 +807,14 @@ def execute_tool(
                     409,
                 )
             else:
+                if new_wo_st in {"RESOLVED", "COMPLETED"} and actor_role not in SENSITIVE_ROLES:
+                    from app.services.escalation import needs_human
+
+                    if needs_human(wo.ticket_id):
+                        raise ToolGatewayError(
+                            f"'{wo.ticket_id}' needs a supervisor or senior officer decision before it can be resolved.",
+                            403,
+                        )
                 wo.status = new_wo_st
                 if params.get("after_photo_url"):
                     wo.after_photo_url = str(params["after_photo_url"])
@@ -1455,18 +1476,26 @@ def handle_citizen_dispute(
     skip_external_email: bool = False,
 ) -> dict[str, Any]:
     """Citizen disputes resolution -> auto-reopens ticket into Human Review (Policy R-09) and notifies."""
+    from app.services import escalation
+
     resolved_trace = trace_id or ticket.trace_id
-    reopen_res = execute_tool(
-        db,
-        tool="ticket.reopen",
-        params={"ticket_id": ticket.ticket_id, "reason": reason},
-        actor_type="CITIZEN",
-        actor_id=citizen_user.user_id,
-        actor_role="citizen",
-        ticket_id=ticket.ticket_id,
-        trace_id=resolved_trace,
-        reasoning=f"Citizen disputed resolution: {reason}",
-    )
+    dispute_key = escalation.claim_dispute(ticket, user_id=citizen_user.user_id, reason=reason)
+    try:
+        reopen_res = execute_tool(
+            db,
+            tool="ticket.reopen",
+            params={"ticket_id": ticket.ticket_id, "reason": reason},
+            actor_type="CITIZEN",
+            actor_id=citizen_user.user_id,
+            actor_role="citizen",
+            ticket_id=ticket.ticket_id,
+            trace_id=resolved_trace,
+            reasoning=f"Citizen disputed resolution: {reason}",
+        )
+        escalation.escalate_dispute(db, ticket, key=dispute_key, user_id=citizen_user.user_id, reason=reason)
+    except Exception:
+        escalation.release_dispute(dispute_key)
+        raise
     execute_tool(
         db,
         tool="webhook.dispatch",

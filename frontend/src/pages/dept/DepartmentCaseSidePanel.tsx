@@ -14,6 +14,7 @@ import {
 import type { DepartmentGrievanceDetailResponse } from '../../api/departmentPortal';
 import type { WorkOrder } from '../../api/types';
 import { Tr } from '../../i18n/TranslatorProvider';
+import { EscalationPanel } from '../../components/escalation/Escalation';
 import { Button, Card, SkeletonCard, StatusChip, UnverifiedAiBadge } from '../../components/ui/Primitives';
 
 interface Props {
@@ -121,6 +122,8 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
           <StatusChip label="Protected" tone="warning" icon={<ShieldAlert className="w-3 h-3" />} />
         ) : null}
       </div>
+
+      <EscalationPanel ticketId={selectedOrder.ticket_id} />
 
       {/* Summary & Location */}
       <div className="rounded-[10px] bg-raised border border-line p-3 flex flex-col gap-2">

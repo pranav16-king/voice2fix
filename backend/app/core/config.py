@@ -137,6 +137,12 @@ class Settings(BaseSettings):
 
     # SLA & Action / Channels configuration
     sla_scan_interval_min: int = Field(default=15)
+    # Extension 07: how long each level gets, and the demo clock (never active in production).
+    escalation_auto_enabled: bool = Field(default=True)
+    escalation_duty_hours: int = Field(default=72, ge=1)
+    escalation_supervisor_hours: int = Field(default=48, ge=1)
+    escalation_senior_hours: int = Field(default=24, ge=1)
+    escalation_demo_enabled: bool = Field(default=False)
     sla_tz: str = Field(default="Asia/Kolkata")
     webhook_signing_default_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     whatsapp_mode: str = Field(default="SIMULATED")

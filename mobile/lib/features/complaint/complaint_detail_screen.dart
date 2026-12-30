@@ -20,6 +20,7 @@ import '../chat/voice_hardware_service.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
 import '../shell/main_shell_screen.dart';
+import 'escalation_card.dart';
 
 /// Grievance Detail Sheet (`/complaint/:id`) styled after HealthOS lavender sheet
 /// (DESIGN.md Section 2.4 `[data-theme="lavender"]`, Section 7.7–7.10).
@@ -40,6 +41,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   final ImagePicker _imagePicker = ImagePicker();
 
   GrievanceTicket? _ticket;
+  Map<String, dynamic>? _escalation;
   List<TimelineEvent> _timeline = const <TimelineEvent>[];
   bool _isLoading = true;
   bool _isSubmittingAction = false;
@@ -104,6 +106,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     });
 
     final api = ref.read(apiClientProvider);
+    unawaited(_loadEscalation());
     GrievanceTicket? loadedTicket;
     List<TimelineEvent> loadedTimeline = const <TimelineEvent>[];
     String? errMsg;
@@ -157,6 +160,19 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
         _detailsExpanded = true;
       }
     });
+  }
+
+  /// Optional extra: the screen works without it, so failures are ignored.
+  Future<void> _loadEscalation() async {
+    try {
+      final res = await ref
+          .read(apiClientProvider)
+          .get<dynamic>('/api/grievances/${widget.ticketId}/escalations');
+      final data = res.data;
+      if (mounted && data is Map<String, dynamic>) {
+        setState(() => _escalation = data);
+      }
+    } catch (_) {}
   }
 
   Future<void> _confirmResolution() async {
@@ -799,6 +815,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
           ),
           const SizedBox(height: AppSpacing.s16),
         ],
+
+        if (_escalation != null) EscalationCard(data: _escalation!),
 
         // Unified White Plan & Audit Timeline Card (24px radius, shadow-1)
         _UnifiedResolutionPlanCard(
@@ -1902,18 +1920,6 @@ class _DisputeModalSheetState extends ConsumerState<_DisputeModalSheet> {
 
     try {
       final api = ref.read(apiClientProvider);
-      if (_selectedPhotoBytes != null) {
-        await api.uploadMultipart<dynamic>(
-          '/api/grievances/${widget.ticketId}/attachments',
-          files: <MultipartFileEntry>[
-            MultipartFileEntry(
-              fieldName: 'file',
-              filename: _selectedPhotoName ?? 'dispute.jpg',
-              bytes: _selectedPhotoBytes,
-            ),
-          ],
-        );
-      }
       final dispRes = await api.post<dynamic>(
         '/api/grievances/${widget.ticketId}/dispute',
         data: <String, dynamic>{'reason': reason},
@@ -1926,6 +1932,28 @@ class _DisputeModalSheetState extends ConsumerState<_DisputeModalSheet> {
               as Map<String, dynamic>,
         );
         ref.read(dashboardProvider.notifier).upsertTicket(updated);
+      }
+      // Evidence goes up after the dispute: closed tickets refuse attachments until reopened.
+      if (_selectedPhotoBytes != null) {
+        try {
+          await api.uploadMultipart<dynamic>(
+            '/api/grievances/${widget.ticketId}/attachments',
+            files: <MultipartFileEntry>[
+              MultipartFileEntry(
+                fieldName: 'file',
+                filename: _selectedPhotoName ?? 'dispute.jpg',
+                bytes: _selectedPhotoBytes,
+              ),
+            ],
+          );
+        } catch (_) {
+          // The dispute is already recorded; the photo can be added from the complaint screen.
+          if (mounted) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(content: Text('Dispute sent. The photo could not be uploaded, please add it again.')),
+            );
+          }
+        }
       }
       if (mounted) Navigator.of(context).pop(true);
     } on ApiException catch (e) {
