@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.agents.predictive.agent import run_predictive_scan
 from app.agents.action.agent import ToolGatewayError
 from app.api import (
+    civic_intelligence,
     evidence,
     escalations,
     tasks,
@@ -335,6 +336,7 @@ def create_app() -> FastAPI:
     application.include_router(escalations.router)
     application.include_router(tasks.router)
     application.include_router(evidence.router)
+    application.include_router(civic_intelligence.router)
 
     @application.exception_handler(ToolGatewayError)
     async def _gateway_refusal(_request, exc: ToolGatewayError):
