@@ -10,6 +10,7 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/i18n/locale_provider.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/whatsapp_fab.dart';
 import 'chat_models.dart';
 import 'chat_provider.dart';
 import 'draft_card_widget.dart';
@@ -398,7 +399,9 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
       if (_selectedCategory.isNotEmpty) _selectedCategory,
     }.toList(growable: false);
 
-    return HealthOsScreenBackground(
+    return WhatsAppOverlay(
+      language: ref.watch(localeProvider),
+      child: HealthOsScreenBackground(
       accent: AppScreenAccent.lavender,
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -443,7 +446,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
         ),
         body: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(AppSpacing.s20),
+            padding: const EdgeInsets.fromLTRB(AppSpacing.s20, AppSpacing.s20, AppSpacing.s20, 88),
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(
@@ -533,7 +536,8 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
         ),
       ),
     ),
-  );
+  ),
+    );
   }
 
   Widget _buildChatModifySection(
