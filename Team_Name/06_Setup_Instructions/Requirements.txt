@@ -1,0 +1,8 @@
+# Python packages for the backend. Install from this folder:
+#   pip install -r Requirements.txt
+-r ../01_Source_Code/Backend/requirements.txt
+
+# Other tools, installed separately (not with pip):
+#   Python 3.11 or newer
+#   Node.js 20 or newer   (web packages: 01_Source_Code/Frontend/web/package.json)
+#   Flutter 3.22 or newer (mobile packages: 01_Source_Code/Frontend/mobile/pubspec.yaml)
