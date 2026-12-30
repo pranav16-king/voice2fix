@@ -111,19 +111,66 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
     final tasks = _tasks;
     if (tasks == null) return const Center(child: CircularProgressIndicator());
     if (tasks.isEmpty) return const Center(child: Text('No open tasks for you.'));
+    final now = DateTime.now();
+    final next = pickNextTask(tasks);
+    final overdue = tasks.where((t) => isOverdue(t, now)).length;
+    final dueToday = tasks.where((t) => isDueToday(t, now)).length;
+    Widget card(Map<String, dynamic> task) => OfficerTaskCard(
+          task: task,
+          onStatus: (status) => _setStatus(task, status),
+          onEvidence: () => _capture(task),
+        );
+    final others = tasks.where((t) => !identical(t, next)).toList();
     return RefreshIndicator(
       onRefresh: _load,
-      child: ListView.builder(
+      child: ListView(
         padding: const EdgeInsets.all(12),
-        itemCount: tasks.length,
-        itemBuilder: (_, index) => OfficerTaskCard(
-          task: tasks[index],
-          onStatus: (status) => _setStatus(tasks[index], status),
-          onEvidence: () => _capture(tasks[index]),
-        ),
+        children: <Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              Chip(label: Text('Open: ${tasks.length}')),
+              Chip(label: Text('Due today: $dueToday')),
+              Chip(label: Text('Overdue: $overdue')),
+            ],
+          ),
+          if (next != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Text('Do this next', style: Theme.of(context).textTheme.titleLarge),
+            card(next),
+          ],
+          if (others.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(next == null ? 'Your tasks' : 'Other tasks',
+                style: Theme.of(context).textTheme.titleMedium),
+            ...others.map(card),
+          ],
+        ],
       ),
     );
   }
+}
+
+DateTime? _deadlineOf(Map<String, dynamic> task) =>
+    DateTime.tryParse(task['deadline']?.toString() ?? '')?.toLocal();
+
+bool isOverdue(Map<String, dynamic> task, DateTime now) =>
+    _deadlineOf(task)?.isBefore(now) ?? false;
+
+bool isDueToday(Map<String, dynamic> task, DateTime now) {
+  final due = _deadlineOf(task);
+  return due != null && !due.isBefore(now) && DateUtils.isSameDay(due, now);
+}
+
+/// The task to put on top: the first one the officer can act on now.
+/// The server sends tasks sorted by deadline, so overdue work comes first.
+Map<String, dynamic>? pickNextTask(List<Map<String, dynamic>> tasks) {
+  const actionable = <String>{'READY', 'ASSIGNED', 'REJECTED', 'IN_PROGRESS'};
+  for (final task in tasks) {
+    if (actionable.contains(task['status'])) return task;
+  }
+  return null;
 }
 
 class OfficerTaskCard extends StatelessWidget {
