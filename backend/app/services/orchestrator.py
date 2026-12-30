@@ -1627,10 +1627,29 @@ def create_or_get_orchestrated_grievance(
         )
         created_any_dep = created_any_dep or is_new_dep
 
+    # If upgrading an existing single-dept ticket into orchestrated issue-linked WOs, cleanly supersede
+    # any unlinked legacy WorkOrder created before issue splitting so it never orphans or blocks closure.
+    if existing_ticket is not None and created_any_wo:
+        for legacy_wo in list(wo_by_id.values()):
+            if (
+                legacy_wo.issue_id is None
+                and legacy_wo.ticket_id == ticket.ticket_id
+                and _norm_status(legacy_wo) not in {STATUS_CANCELLED, STATUS_VERIFIED}
+            ):
+                legacy_wo.status = STATUS_CANCELLED
+                legacy_wo.is_mandatory = False
+                legacy_wo.waived_reason = "Superseded by multi-department orchestrated work orders."
+                legacy_wo.notes = _append_note(
+                    legacy_wo.notes,
+                    "Superseded by multi-department orchestrated work orders.",
+                )
+                legacy_wo.updated_at = utc_now()
+        db.flush()
+
     # Recompute DAG statuses and parent status
     recalculate_blocked_ready(db, ticket.ticket_id)
     all_wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
-    all_dept_ids = {w.department_id for w in all_wos if w.department_id}
+    all_dept_ids = {w.department_id for w in all_wos if w.department_id and _norm_status(w) != STATUS_CANCELLED}
     ticket.grievance_type = "MULTI_DEPARTMENT" if len(all_dept_ids) >= 2 else "SINGLE"
     ticket.policy_version = policy_version
     _sync_parent_status(ticket, all_wos)
@@ -2472,8 +2491,8 @@ def reopen_work_order(db: Session, wo: WorkOrder, *, actor: User, reason: str) -
         raise OrchestrationError("Reopening a work order requires a reason of at least 5 characters.", 422)
 
     cur = _norm_status(wo)
-    if cur == STATUS_CANCELLED:
-        raise OrchestrationError("Cannot reopen a CANCELLED work order.", 409)
+    if cur in {STATUS_CANCELLED, STATUS_DRAFT, STATUS_AWAITING_INFORMATION, STATUS_PENDING_APPROVAL, STATUS_BLOCKED}:
+        raise OrchestrationError(f"Cannot reopen a work order in status '{cur}'.", 409)
 
     now = utc_now()
     wo.status = STATUS_REOPENED
@@ -2544,8 +2563,8 @@ def reopen_work_order(db: Session, wo: WorkOrder, *, actor: User, reason: str) -
                 actor_id=actor_id,
                 reason=clean_reason,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to apply reopen penalty for %s / %s: %s", ticket.ticket_id, wo.work_order_id, type(exc).__name__)
     return get_orchestration_bundle(db, ticket, actor_role=actor_role, actor_dept_id=actor_dept)
 
 
@@ -2603,6 +2622,18 @@ def close_parent_grievance(
             409,
             details={"blocking_work_orders": blocking_details},
         )
+
+    from app.services.tasks import has_incomplete_tasks
+    from app.services.field_verification import blocks_resolution
+
+    if has_incomplete_tasks(ticket.ticket_id):
+        raise OrchestrationError(
+            f"Cannot close grievance '{ticket.ticket_id}'; incomplete coordinated departmental tasks remain.",
+            409,
+        )
+    blocked_ev = blocks_resolution(ticket)
+    if blocked_ev:
+        raise OrchestrationError(blocked_ev, 409)
 
     clean_res, _ = redact_text((resolution_text or note or "").strip())
     prev_status = ticket.orchestration_status
@@ -2860,7 +2891,7 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
 
             new_status = wo.status
             status_changed = False
-            if missing_fields and _is_routing_approved(wo) and cur_status not in {STATUS_PENDING_APPROVAL, STATUS_AWAITING_INFORMATION}:
+            if missing_fields and _is_routing_approved(wo) and cur_status in {STATUS_READY, STATUS_ASSIGNED}:
                 new_status = STATUS_AWAITING_INFORMATION
                 status_changed = True
 
@@ -3301,8 +3332,8 @@ def get_orchestration_bundle(
             "issue_code": iss.issue_code,
             "grievance_id": iss.grievance_id,
             "issue_key": iss.issue_key,
-            "category_id": iss.category_id,
-            "category": iss.category,
+            "category_id": _RESTRICTED_PLACEHOLDER if masked else iss.category_id,
+            "category": _RESTRICTED_PLACEHOLDER if masked else iss.category,
             "description": _RESTRICTED_PLACEHOLDER if masked else iss.description,
             "source_text": _RESTRICTED_PLACEHOLDER if masked else iss.source_text,
             "status": iss.status,
@@ -3355,19 +3386,19 @@ def get_orchestration_bundle(
             "ticket_id": w.ticket_id,
             "issue_id": w.issue_id,
             "issue_code": iss.issue_code if iss else None,
-            "category": iss.category if iss else None,
-            "category_id": iss.category_id if iss else None,
+            "category": _RESTRICTED_PLACEHOLDER if masked else (iss.category if iss else None),
+            "category_id": _RESTRICTED_PLACEHOLDER if masked else (iss.category_id if iss else None),
             "department_id": w.department_id,
             "department": w.department,
             "assignee_id": None if role == "citizen" else w.assignee_id,
-            "task_type": w.task_type,
+            "task_type": "RESTRICTED" if masked else w.task_type,
             "status": norm,
             "raw_status": w.status,
             "is_mandatory": _is_mandatory(w),
             "routing_approved": _is_routing_approved(w),
             "source_context": _RESTRICTED_PLACEHOLDER if masked else w.source_context,
             "notes": _RESTRICTED_PLACEHOLDER if masked else w.notes,
-            "waived_reason": w.waived_reason,
+            "waived_reason": _RESTRICTED_PLACEHOLDER if masked else w.waived_reason,
             "before_photo_url": _RESTRICTED_PLACEHOLDER if masked else w.before_photo_url,
             "after_photo_url": _RESTRICTED_PLACEHOLDER if masked else w.after_photo_url,
             "policy_version": w.policy_version,

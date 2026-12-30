@@ -47,7 +47,7 @@ def test_pipeline(env_client, monkeypatch):
     preview = "/api/v1/admin/taxonomy/proposal"
     assert client.get(preview, headers=citizen).status_code == 403
     proposal = client.get(preview, headers=admin).json()
-    assert len(proposal["rules"]) == 30
+    assert len(proposal["rules"]) == 40
     body = {
         "approved": True,
         "rules": proposal["rules"],
@@ -64,12 +64,12 @@ def test_pipeline(env_client, monkeypatch):
     readiness = client.get(status_url, headers=admin).json()
     assert readiness["version"] == version
     assert readiness["outdated_or_invalid_leaves"] == []
-    assert len(readiness["nonoperational_departments"]) == 19
+    assert len(readiness["nonoperational_departments"]) == 26
     assert "D009" not in readiness["nonoperational_departments"]
     with get_session_factory()() as db:
         data = db.query(Publication).one().snapshot
-        assert len(data["leaves"]) == 30
-        assert len({x["main_id"] for x in data["leaves"].values()}) == 19
+        assert len(data["leaves"]) == 40
+        assert len({x["main_id"] for x in data["leaves"].values()}) == 29
         assert all(x["department_id"] != "D009" for x in data["leaves"].values())
         assert all(data["leaves"][k]["sensitive"] for k in knowledge.PROTECTED)
     assert (

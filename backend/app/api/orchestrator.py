@@ -343,16 +343,34 @@ def _adapt_bundle(db: Session, ticket: Ticket, raw: dict[str, Any]) -> dict[str,
     snap = ticket.analysis_snapshot_json if isinstance(ticket.analysis_snapshot_json, dict) else {}
     collected = snap.get("collected_fields") if isinstance(snap.get("collected_fields"), dict) else {}
     active_policy = get_active_orchestration_policy(db)
+    is_restricted_dept_view = bool(
+        (raw.get("sensitive") or raw.get("restricted")) and str(raw.get("actor_role") or "") == "department"
+    )
+    visible_issues = (
+        [
+            i for i in (raw.get("issues") or [])
+            if isinstance(i, dict) and str(i.get("category") or "") not in {"[Restricted]", ""}
+        ]
+        if is_restricted_dept_view
+        else [i for i in (raw.get("issues") or []) if isinstance(i, dict)]
+    )
     issue_refs = [
         {"category": i.get("category"), "category_id": i.get("category_id")}
-        for i in (raw.get("issues") or [])
-        if isinstance(i, dict)
+        for i in visible_issues
     ]
-    combined_missing = combine_required_fields(
-        issue_refs,
-        active_policy.get("rules") or [],
-        existing_fields=collected,
-        text=f"{ticket.description_scrubbed or ''} {ticket.location or ''}".strip(),
+    combined_missing = (
+        {"required_fields": [], "missing_fields": [], "questions": [], "provided_fields": {}}
+        if is_restricted_dept_view and not issue_refs
+        else combine_required_fields(
+            issue_refs,
+            active_policy.get("rules") or [],
+            existing_fields=collected,
+            text=(
+                str(ticket.location or "")
+                if is_restricted_dept_view
+                else f"{ticket.description_scrubbed or ''} {ticket.location or ''}".strip()
+            ),
+        )
     )
     distinct_depts = {str(w.get("department_id") or "") for w in adapted_wos if w.get("department_id")}
 

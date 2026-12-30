@@ -202,14 +202,15 @@ def test_classification_confirm_preserves_locality_and_blocks_parent_conflict(
     )
     assert pub_res.status_code == 200
 
-    # Mark D001 operational so routing_enabled confirm creates a Draft + Ticket
+    # Mark D001 and D021 (C001 Potholes owner) operational so routing_enabled confirm creates a Draft + Ticket
     with get_session_factory()() as db:
-        d001 = db.get(Department, "D001")
-        assert d001 is not None
-        d001.is_real_contact = True
-        d001.contact_email = "pwd-live@nanded.gov.in"
-        d001.mock_webhook_id = ""
-        d001.contact_channel = "Email"
+        for did, email in (("D001", "pwd-live@nanded.gov.in"), ("D021", "roadinsp-live@nanded.gov.in")):
+            d_row = db.get(Department, did)
+            assert d_row is not None
+            d_row.is_real_contact = True
+            d_row.contact_email = email
+            d_row.mock_webhook_id = ""
+            d_row.contact_channel = "Email"
         db.commit()
 
     def _ask(self: Any, stage: str, schema: Any, instruction: str, data: dict[str, Any]) -> Any:

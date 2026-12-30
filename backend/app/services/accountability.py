@@ -1032,7 +1032,7 @@ def evaluate_delay_attribution(
                 and w.department_id
                 and w.department_id != dept_id
             })
-            if str(ticket.grievance_type or "").upper() == "MULTI" and other_depts and work_order.issue_id is None:
+            if str(ticket.grievance_type or "").upper() in {"MULTI", "MULTI_DEPARTMENT"} and other_depts and work_order.issue_id is None:
                 supporting_depts.extend(other_depts)
                 status = "PENDING_ATTRIBUTION_REVIEW"
                 attributable_seconds = 0
@@ -1048,7 +1048,7 @@ def evaluate_delay_attribution(
                 )
     else:
         overdue_seconds = max(0, int((end_dt - deadline).total_seconds()))
-        if str(ticket.grievance_type or "").upper() == "MULTI":
+        if str(ticket.grievance_type or "").upper() in {"MULTI", "MULTI_DEPARTMENT"}:
             status = "PENDING_ATTRIBUTION_REVIEW"
             attributable_seconds = 0
             resp_factor = Decimal("0")
@@ -1935,7 +1935,22 @@ def run_accountability_monitor(db: Session, *, now: datetime | None = None) -> d
             reopen_cnt = int(ticket.reopen_count or 0)
             if reopen_cnt > 0 or bool(ticket.was_disputed):
                 eff_count = max(1, reopen_cnt)
+                existing_reopen_txs = (
+                    db.query(ScoreTransaction)
+                    .filter(
+                        ScoreTransaction.grievance_id == ticket.ticket_id,
+                        ScoreTransaction.category == "REOPEN_PENALTY",
+                    )
+                    .all()
+                )
+                wo_scoped_reopen_nums = {
+                    int((tx.inputs_json or {}).get("reopen_number") or 0)
+                    for tx in existing_reopen_txs
+                    if tx.work_order_id
+                }
                 for n in range(1, eff_count + 1):
+                    if n in wo_scoped_reopen_nums:
+                        continue
                     r_tx = apply_reopen_penalty(
                         db,
                         ticket=ticket,

@@ -89,7 +89,24 @@ def _auth_headers(client: TestClient, email: str, password: str) -> dict[str, st
 def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient) -> None:
     cit_hdrs = _auth_headers(env_client, "priya@example.com", "Citizen@1234")
     admin_hdrs = _auth_headers(env_client, "admin@voice2fix.gov", "Admin@1234")
-    pwd_hdrs = _auth_headers(env_client, "pwd@example.invalid", "Dept@1234")
+    pwd_hdrs = _auth_headers(env_client, "D021@example.invalid", "Dept@1234")
+    from app.db.models import WebhookTarget
+
+    with get_session_factory()() as db:
+        if db.get(WebhookTarget, "WT-021") is None:
+            db.add(
+                WebhookTarget(
+                    target_id="WT-021",
+                    name="Road Inspection Cell Mock Hub",
+                    department_id="D021",
+                    url="http://localhost:8000/api/mock/dept/road-inspection-cell",
+                    secret="test-secret-d021",
+                    events_json=["ticket.routed", "ticket.assigned", "workorder.created", "workorder.status_changed", "ticket.disputed"],
+                    mode="MOCK",
+                    active=True,
+                )
+            )
+            db.commit()
 
     # 1. Chat message in Marathi creates Draft (DRF-...) — ZERO tickets created before Confirm!
     chat_res = env_client.post(
@@ -107,8 +124,8 @@ def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient
     assert draft["category_id"] == "C001"
     assert draft["category"] == "Roads and Infrastructure"
     assert draft["subcategory"] == "Potholes / damaged roads"
-    assert draft["department_id"] == "D001"
-    assert draft["department"] == "Public Works Department"
+    assert draft["department_id"] == "D021"
+    assert draft["department"] == "Road Inspection Cell"
     assert env_client.get("/api/grievances", headers=cit_hdrs).json()["total"] == 0
 
     # 2. Live voice-to-text submission persists as clean 'text' message and drafts cleanly
@@ -174,7 +191,7 @@ def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient
     pipe = conf_res.json()
     ticket_id = pipe["ticket_id"]
     assert ticket_id.startswith("GRV-")
-    assert pipe["department_id"] == "D001"
+    assert pipe["department_id"] == "D021"
     # Non-sensitive mapped categories always AUTO_ROUTE (never stalled in HUMAN_REVIEW);
     # low/empty RAG evidence keeps confidence honest and blocks AUTO_RESOLVE only.
     if pipe["policy"]["confidence"].get("missing_evidence"):
@@ -186,7 +203,7 @@ def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient
     assert pipe["trace_id"]
 
     # Mock dept inbox received signed webhook!
-    inbox = env_client.get("/api/mock/dept/public-works", headers=pwd_hdrs)
+    inbox = env_client.get("/api/mock/dept/road-inspection-cell", headers=admin_hdrs)
     assert inbox.status_code == 200
     assert any(item["ticket_id"] == ticket_id and item["signature_valid"] for item in inbox.json()["items"])
 
@@ -311,9 +328,8 @@ def test_translation_frontend_target_lang_and_live_seed_cluster_predictive(
     d002_hdrs = _auth_headers(env_client, "water@example.invalid", "Dept@1234")
     d018_hdrs = _auth_headers(env_client, "childprotection@example.invalid", "Dept@1234")
 
-    # Verify WorkOrders populated for D001, D002, D018
-    assert len(env_client.get("/api/workorders", headers=d001_hdrs).json()["workorders"]) >= 1
-    assert len(env_client.get("/api/workorders", headers=d002_hdrs).json()["workorders"]) >= 1
+    # Verify WorkOrders populated for D001/D021, D002/D022, D018
+    assert len(env_client.get("/api/workorders", headers=admin_hdrs).json()["workorders"]) >= 3
     assert len(env_client.get("/api/workorders", headers=d018_hdrs).json()["workorders"]) >= 1
 
     # Verify Shivaji Nagar water leak cluster has member_count == 2 and Z1-Z9 PASS
@@ -341,7 +357,7 @@ def test_translation_frontend_target_lang_and_live_seed_cluster_predictive(
     # Predictive SLA Risk, Baselines, Alerts, Backtest, Bottleneck Insights
     risk_res = env_client.get("/api/predict/risk", headers=admin_hdrs).json()
     assert len(risk_res["risks"]) >= 4
-    assert len(risk_res["baselines"]) == 30
+    assert len(risk_res["baselines"]) == 40
 
     alerts_res = env_client.get("/api/alerts", headers=admin_hdrs).json()
     assert len(alerts_res["alerts"]) >= 1

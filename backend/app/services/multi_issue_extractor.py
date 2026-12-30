@@ -1262,7 +1262,7 @@ def extract_multi_issues(
         if i["category_id"] in by_id
     }
     dept_ids.discard("")
-    grievance_type = "MULTI_DEPARTMENT" if (len(dept_ids) >= 2 or (not dept_ids and len(issues) >= 2)) else "SINGLE"
+    grievance_type = "MULTI_DEPARTMENT" if len(dept_ids) >= 2 else "SINGLE"
 
     location = _resolve_location_payload(
         db,

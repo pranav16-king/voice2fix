@@ -45,7 +45,8 @@ import {
 import { useAuthStore } from '../../store/auth';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
-import { Button, SkeletonCard, StatusChip, type StatusTone } from '../ui/Primitives';
+import { ErrorBanner } from '../cmd/CommandPrimitives';
+import { Button, Card, SkeletonCard, StatusChip, type StatusTone } from '../ui/Primitives';
 
 type TabKey = 'work-orders' | 'dependencies' | 'policy' | 'history';
 
@@ -76,22 +77,14 @@ const EVIDENCE_TYPES = [
 const CLOSED_ORCH_STATUSES = new Set(['CLOSED', 'RESOLVED', 'CANCELLED']);
 const STARTABLE_WO_STATUSES = new Set(['READY', 'OPEN', 'REOPENED', 'ASSIGNED']);
 const SUBMITTABLE_WO_STATUSES = new Set(['IN_PROGRESS', 'READY', 'REOPENED']);
-const VERIFIABLE_WO_STATUSES = new Set([
-  'PENDING_VERIFICATION',
-  'AWAITING_VERIFICATION',
-  'SUBMITTED',
-  'COMPLETED',
-]);
-const REOPENABLE_WO_STATUSES = new Set(['VERIFIED', 'COMPLETED', 'CLOSED', 'REJECTED', 'WAIVED']);
+const VERIFIABLE_WO_STATUSES = new Set(['PENDING_VERIFICATION']);
+const REOPENABLE_WO_STATUSES = new Set(['VERIFIED', 'COMPLETED', 'CLOSED', 'REJECTED']);
 const WAIVABLE_WO_STATUSES = new Set([
   'BLOCKED',
   'READY',
-  'OPEN',
   'ASSIGNED',
   'IN_PROGRESS',
   'PENDING_VERIFICATION',
-  'AWAITING_VERIFICATION',
-  'REJECTED',
   'REOPENED',
 ]);
 const SIMULATABLE_STATUSES = new Set(['READY', 'OPEN', 'IN_PROGRESS', 'REOPENED', 'ASSIGNED']);
@@ -104,8 +97,12 @@ function humanize(raw?: string | null): string {
 
 function safeHttpUrl(raw?: string | null): string | null {
   if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('/api/media/') && !trimmed.includes('..')) {
+    return trimmed;
+  }
   try {
-    const u = new URL(raw.trim());
+    const u = new URL(trimmed);
     return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
   } catch {
     return null;
@@ -336,6 +333,16 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
     [data?.work_orders, data?.dependencies],
   );
 
+  if (query.error) {
+    return (
+      <Card>
+        <ErrorBanner
+          message={getApiErrorMessage(query.error, 'Unable to load multi-department orchestration details')}
+          onRetry={() => void query.refetch()}
+        />
+      </Card>
+    );
+  }
   if (!data || (!hasWorkOrders && !isMulti)) return null;
 
   const role = user?.role ?? '';

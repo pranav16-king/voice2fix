@@ -163,7 +163,10 @@ def _serialize_ticket_for_caller(
         "safety_risk": (ticket.analysis_snapshot_json or {}).get("safety_risk"),
         "priority_reasons": list((ticket.analysis_snapshot_json or {}).get("priority_reasons") or []),
         "unknown_factors": list((ticket.analysis_snapshot_json or {}).get("unknown_factors") or []),
-        "policy_version": (ticket.analysis_snapshot_json or {}).get("policy_version"),
+        "policy_version": getattr(ticket, "policy_version", None) or (ticket.analysis_snapshot_json or {}).get("policy_version"),
+        "grievance_type": getattr(ticket, "grievance_type", None) or "SINGLE",
+        "orchestration_status": getattr(ticket, "orchestration_status", None) or "SINGLE",
+        "lead_department_id": getattr(ticket, "lead_department_id", None) or ticket.department_id,
         "complaint_text": desc_val,
         "description": desc_val,
         "description_en": ticket.summary_en,
@@ -542,8 +545,12 @@ def confirm_resolution(
 
         apply_positive_reward_if_eligible(db, ticket=ticket, actor_id=user.user_id)
         db.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("voice2fix.api.grievances").warning(
+            "On-time reward hook skipped for %s: %s", ticket.ticket_id, type(exc).__name__
+        )
     return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}
 
 
@@ -582,8 +589,12 @@ def dispute_resolution(
             actor_id=user.user_id,
             reason=reason,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("voice2fix.api.grievances").warning(
+            "Reopen penalty hook skipped for %s: %s", ticket.ticket_id, type(exc).__name__
+        )
     return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}
 
 

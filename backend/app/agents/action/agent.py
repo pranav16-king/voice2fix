@@ -742,19 +742,31 @@ def execute_tool(
             ticket.closed_at = None
             ticket.last_actor = actor_type
 
+            is_multi_dept = str(getattr(ticket, "grievance_type", "") or "").upper() == "MULTI_DEPARTMENT"
+            if is_multi_dept:
+                ticket.orchestration_status = "REOPENED"
             if ticket.incident_id:
                 inc = db.get(Incident, ticket.incident_id)
                 if inc is not None:
                     inc.status = "REOPENED"
-                    if inc.work_order_id:
+                    if inc.work_order_id and not is_multi_dept:
                         wo = db.get(WorkOrder, inc.work_order_id)
                         if wo is not None:
                             wo.status = "REOPENED"
                             wo.notes = f"{wo.notes} | DISPUTED: {dispute_reason}".strip(" |")
 
-            for wo in db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all():
-                wo.status = "REOPENED"
-                wo.notes = f"{wo.notes} | DISPUTED: {dispute_reason}".strip(" |")
+            ticket_wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
+            if is_multi_dept:
+                # Preserve already-VERIFIED departments when a multi-dept ticket is disputed; reopen only unverified active tasks.
+                for wo in ticket_wos:
+                    cur_wo_u = str(wo.status or "").strip().upper()
+                    if cur_wo_u not in {"VERIFIED", "CANCELLED", "WAIVED"}:
+                        wo.status = "REOPENED"
+                        wo.notes = f"{wo.notes} | DISPUTED: {dispute_reason}".strip(" |")
+            else:
+                for wo in ticket_wos:
+                    wo.status = "REOPENED"
+                    wo.notes = f"{wo.notes} | DISPUTED: {dispute_reason}".strip(" |")
 
             db.add(
                 TicketTimeline(
@@ -925,9 +937,25 @@ def execute_tool(
                         if (linked_ticket.status or "").upper() not in {"CLOSED", "CLOSED_AUTO", "RESOLVED_PENDING_CITIZEN"}:
                             linked_ticket.status = "IN_PROGRESS"
                     elif new_wo_st in {"RESOLVED", "COMPLETED"}:
-                        linked_ticket.status = "RESOLVED_PENDING_CITIZEN"
-                        linked_ticket.resolved_at = now
-                        linked_ticket.resolution_text = wo.notes
+                        if str(getattr(linked_ticket, "grievance_type", "") or "").upper() == "MULTI_DEPARTMENT":
+                            sibling_wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == linked_ticket.ticket_id).all()
+                            open_mandatory = [
+                                sw for sw in sibling_wos
+                                if sw.work_order_id != wo.work_order_id
+                                and bool(getattr(sw, "is_mandatory", True))
+                                and str(sw.status or "").strip().upper() not in {"VERIFIED", "RESOLVED", "COMPLETED", "CANCELLED", "WAIVED"}
+                            ]
+                            if open_mandatory:
+                                linked_ticket.status = "IN_PROGRESS"
+                                linked_ticket.orchestration_status = "IN_PROGRESS"
+                            else:
+                                linked_ticket.status = "RESOLVED_PENDING_CITIZEN"
+                                linked_ticket.resolved_at = now
+                                linked_ticket.resolution_text = wo.notes
+                        else:
+                            linked_ticket.status = "RESOLVED_PENDING_CITIZEN"
+                            linked_ticket.resolved_at = now
+                            linked_ticket.resolution_text = wo.notes
                     linked_ticket.last_actor = actor_type
                     db.add(
                         TicketTimeline(

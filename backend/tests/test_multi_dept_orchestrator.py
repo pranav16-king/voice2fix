@@ -550,9 +550,10 @@ def test_06_sensitive_multi_dept_gated_and_masked(orch_env):
     assert dept_view.status_code == 200
     d_body = dept_view.json()
     water_iss = next(i for i in d_body["issues"] if i["category"] == "WATER_LEAKAGE")
-    elec_iss = next(i for i in d_body["issues"] if i["category"] == "ELECTRICAL_HAZARD")
+    masked_issues = [i for i in d_body["issues"] if i["category"] != "WATER_LEAKAGE"]
+    assert len(masked_issues) >= 1
     assert "RESTRICTED" not in water_iss["description"]
-    assert "RESTRICTED" in elec_iss["description"]
+    assert all("RESTRICTED" in i["description"] and "RESTRICTED" in i["category"] for i in masked_issues)
 
     # Water dept officer and citizen cannot approve routing
     assert client.post(
@@ -1084,3 +1085,63 @@ def test_18_rbac_enforcement_for_citizen_and_department_officer(orch_env):
         json={"resolution_text": "Attempt dept close"},
         headers=h["water"],
     ).status_code == 403
+
+
+# 19. Web/Mobile/Voice confirm_draft_and_run_pipeline runs 6 agents + multi-dept orchestration cleanly
+def test_19_intake_confirm_draft_orchestrates_multi_dept_without_orphan_wo(orch_env):
+    from app.agents.intake.agent import confirm_draft_and_run_pipeline
+    from app.db.models import Draft
+
+    _client, _h = orch_env
+    with get_session_factory()() as db:
+        citizen = db.query(User).filter(User.role == "citizen").first()
+        draft = Draft(
+            draft_id="DRF-MULTIDEPT-19",
+            user_id=citizen.user_id,
+            session_id="SES-MD-19",
+            status="READY_TO_CONFIRM",
+            version=1,
+            category_id="C003",
+            category="Water Supply",
+            subcategory="Pipeline Leakage",
+            location="SGGS College, Vishnupuri, Nanded",
+            broad_location_taluka="Nanded",
+            broad_location_locality="Vishnupuri",
+            urgency="HIGH",
+            confidence=0.85,
+            description=(
+                "Near SGGS College, Vishnupuri, Nanded, burst water pipeline leaking, "
+                "potholes damaging the road, and streetlight not working with water near the pole."
+            ),
+            payload_json={
+                "category_id": "C003",
+                "category": "Water Supply",
+                "subcategory": "Pipeline Leakage",
+                "location": "SGGS College, Vishnupuri, Nanded",
+                "broad_location_taluka": "Nanded",
+                "broad_location_locality": "Vishnupuri",
+                "urgency": "HIGH",
+                "description": (
+                    "Near SGGS College, Vishnupuri, Nanded, burst water pipeline leaking, "
+                    "potholes damaging the road, and streetlight not working with water near the pole."
+                ),
+            },
+        )
+        db.add(draft)
+        db.commit()
+
+        result = confirm_draft_and_run_pipeline(
+            db,
+            user=citizen,
+            draft=draft,
+            skip_external_email=True,
+        )
+        tid = result["ticket_id"]
+        assert result["grievance_type"] == "MULTI_DEPARTMENT"
+        assert "orchestration" in result
+
+        wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == tid).all()
+        active_mandatory = [w for w in wos if w.is_mandatory and w.status != "CANCELLED"]
+        legacy_orphans = [w for w in active_mandatory if w.issue_id is None]
+        assert len(legacy_orphans) == 0
+        assert len({w.department_id for w in active_mandatory}) >= 2

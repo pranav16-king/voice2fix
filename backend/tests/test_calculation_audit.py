@@ -156,12 +156,12 @@ def test_dataset_integrity_30_20_800() -> None:
     with open(ds / "mock_grievance_history.csv", encoding="utf-8-sig") as f:
         hist = list(csv.DictReader(f))
 
-    assert len(cats) == 30
-    assert len(depts) == 20
+    assert len(cats) == 40
+    assert len(depts) == 28
     assert len(hist) == 800
     dept_ids = {d["department_id"].strip() for d in depts}
     cat_ids = {c["category_id"].strip() for c in cats}
-    assert len(dept_ids) == 20 and len(cat_ids) == 30
+    assert len(dept_ids) == 28 and len(cat_ids) == 40
     assert all(c["responsible_department_id"].strip() in dept_ids for c in cats)
     assert all(h["category_id"].strip() in cat_ids for h in hist)
     assert all(h["department_id"].strip() in dept_ids for h in hist)

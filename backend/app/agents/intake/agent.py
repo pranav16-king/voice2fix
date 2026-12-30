@@ -3157,6 +3157,70 @@ def _confirm_draft_locked(
             trace_id=trace_id,
         )
         predictive.detect_recurrence_hotspots(db)
+
+        # Multi-department orchestration hook: runs AFTER the 6-agent pipeline so Web/Mobile/Voice
+        # submissions get full Policy/RAG/Duplicate/Action/Predictive + DAG WorkOrders automatically.
+        orchestration_summary: dict[str, Any] | None = None
+        try:
+            from app.services.multi_issue_extractor import extract_multi_issues
+            from app.services.orchestrator import (
+                create_or_get_orchestrated_grievance,
+                get_active_orchestration_policy,
+            )
+
+            orch_policy = get_active_orchestration_policy(db)
+            if orch_policy.get("multi_department_enabled", True):
+                full_text = str(ticket.description_scrubbed or ticket.description or "").strip()
+                draft_source = str(
+                    getattr(draft, "source_channel", None)
+                    or getattr(draft, "channel", None)
+                    or (draft.payload_json or {}).get("source_mode")
+                    or "mobile"
+                ).strip().lower()
+                if draft_source not in {"mobile", "whatsapp", "web", "voice"}:
+                    draft_source = "mobile"
+                ext = extract_multi_issues(
+                    db,
+                    text=full_text,
+                    source=draft_source,
+                    user_id=user.user_id,
+                    authenticated_role=user.role,
+                    existing_fields={
+                        k: v
+                        for k, v in {
+                            "location": ticket.location,
+                            "district": ticket.broad_location_taluka,
+                            "area": ticket.broad_location_locality,
+                        }.items()
+                        if v
+                    },
+                    use_llm=False,
+                    lang=ticket.language or "en",
+                    security_checked=True,
+                )
+                if ext.get("grievance_type") == "MULTI_DEPARTMENT" and len(ext.get("issues") or []) >= 2:
+                    orchestration_summary = create_or_get_orchestrated_grievance(
+                        db,
+                        user=user,
+                        text=full_text,
+                        extraction=ext,
+                        existing_ticket=ticket,
+                        location=ticket.location,
+                        area=ticket.broad_location_locality,
+                        district=ticket.broad_location_taluka,
+                        source=draft_source,
+                        lang=ticket.language or "en",
+                        use_llm=False,
+                    )
+        except Exception as orch_exc:
+            import logging
+
+            logging.getLogger("voice2fix.agents.intake").warning(
+                "Multi-department orchestration skipped for %s (%s: %s); single-dept ticket preserved.",
+                ticket.ticket_id,
+                type(orch_exc).__name__,
+                orch_exc,
+            )
         _pipeline_span.update(
             output={
                 "ticket_id": ticket.ticket_id,
@@ -3242,6 +3306,9 @@ def _confirm_draft_locked(
         "sla_days": ticket.sla_days,
         "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
         "trace_id": trace_id,
+        "grievance_type": getattr(ticket, "grievance_type", None) or "SINGLE",
+        "orchestration_status": getattr(ticket, "orchestration_status", None) or "SINGLE",
+        **({"orchestration": orchestration_summary} if orchestration_summary is not None else {}),
         "draft": serialized_draft,
         "ticket": serialized_ticket,
         "rag_evidence": rag_evidence,

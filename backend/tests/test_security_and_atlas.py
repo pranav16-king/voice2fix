@@ -346,13 +346,13 @@ def test_tracing_redaction_and_publish_demo_traces_gate(monkeypatch: pytest.Monk
     get_settings.cache_clear()
     monkeypatch.setattr("app.core.tracing.get_langfuse_client", lambda: _FakeClient())
 
-    with trace_span("test_span", make_public=True, user_id="USR-99"):
+    with trace_span("agent_1.intake", make_public=True, user_id="USR-99"):
         pass
     assert public_calls == []
 
     monkeypatch.setenv("PUBLISH_DEMO_TRACES", "true")
     get_settings.cache_clear()
-    with trace_span("test_span", make_public=True, user_id="USR-99"):
+    with trace_span("agent_1.intake", make_public=True, user_id="USR-99"):
         pass
     assert public_calls == [1]
 

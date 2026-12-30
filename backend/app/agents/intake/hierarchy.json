@@ -2,7 +2,7 @@
   "C001": [
     "M001",
     "Roads and Infrastructure",
-    "D001"
+    "D021"
   ],
   "C002": [
     "M001",
@@ -12,7 +12,7 @@
   "C003": [
     "M002",
     "Water Supply",
-    "D002"
+    "D022"
   ],
   "C004": [
     "M002",
@@ -37,7 +37,7 @@
   "C008": [
     "M004",
     "Drainage and Flooding",
-    "D003"
+    "D023"
   ],
   "C009": [
     "M005",
@@ -52,7 +52,7 @@
   "C011": [
     "M006",
     "Public Health Services",
-    "D004"
+    "D026"
   ],
   "C012": [
     "M006",
@@ -102,7 +102,7 @@
   "C021": [
     "M013",
     "Transport",
-    "D012"
+    "D028"
   ],
   "C022": [
     "M014",
@@ -148,5 +148,55 @@
     "M006",
     "Public Health Services",
     "D004"
+  ],
+  "C031": [
+    "M020",
+    "Road Inspection",
+    "D021"
+  ],
+  "C032": [
+    "M021",
+    "Water Operations",
+    "D022"
+  ],
+  "C033": [
+    "M022",
+    "Sewer Maintenance",
+    "D023"
+  ],
+  "C034": [
+    "M023",
+    "Urban Forestry",
+    "D024"
+  ],
+  "C035": [
+    "M024",
+    "Accessibility",
+    "D025"
+  ],
+  "C036": [
+    "M025",
+    "Health Inspection",
+    "D026"
+  ],
+  "C037": [
+    "M026",
+    "Digital Services",
+    "D027"
+  ],
+  "C038": [
+    "M027",
+    "Traffic Engineering",
+    "D028"
+  ],
+  "C039": [
+    "M028",
+    "Agricultural extension services and input-related grievances",
+    "D013"
+  ],
+  "C040": [
+    "M029",
+    "Government school facilities and education services",
+    "D011"
   ]
 }

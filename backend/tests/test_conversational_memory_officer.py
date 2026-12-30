@@ -223,7 +223,7 @@ def test_multiturn_water_pipeline_memory_and_mandatory_location_gate(officer_env
     assert c1.status_code == 200
     tid = c1.json()["ticket_id"]
     assert tid.startswith("GRV-")
-    assert c1.json()["department_id"] == "D002"
+    assert c1.json()["department_id"] == "D022"
 
     c2 = officer_env.post(
         f"/api/drafts/{draft_id}/confirm",

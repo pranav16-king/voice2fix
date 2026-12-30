@@ -731,6 +731,166 @@
         "C011"
       ],
       "question": "Which best describes the issue, Confidential medical-service access concern or Public health centre facility issue?"
+    },
+    "C031": {
+      "description": "Broken bridge railing",
+      "includes": [
+        "Road Inspection: Broken bridge railing"
+      ],
+      "aliases": [
+        "Broken bridge railing"
+      ],
+      "examples": [
+        "Broken bridge railing reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Broken bridge railing (Road Inspection)?"
+    },
+    "C032": {
+      "description": "Tanker delivery missed",
+      "includes": [
+        "Water Operations: Tanker delivery missed"
+      ],
+      "aliases": [
+        "Tanker delivery missed"
+      ],
+      "examples": [
+        "Tanker delivery missed reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Tanker delivery missed (Water Operations)?"
+    },
+    "C033": {
+      "description": "Overflowing sewer",
+      "includes": [
+        "Sewer Maintenance: Overflowing sewer"
+      ],
+      "aliases": [
+        "Overflowing sewer"
+      ],
+      "examples": [
+        "Overflowing sewer reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Overflowing sewer (Sewer Maintenance)?"
+    },
+    "C034": {
+      "description": "Fallen tree",
+      "includes": [
+        "Urban Forestry: Fallen tree"
+      ],
+      "aliases": [
+        "Fallen tree"
+      ],
+      "examples": [
+        "Fallen tree reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Fallen tree (Urban Forestry)?"
+    },
+    "C035": {
+      "description": "Inaccessible public building",
+      "includes": [
+        "Accessibility: Inaccessible public building"
+      ],
+      "aliases": [
+        "Inaccessible public building"
+      ],
+      "examples": [
+        "Inaccessible public building reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Inaccessible public building (Accessibility)?"
+    },
+    "C036": {
+      "description": "Medical waste dumping",
+      "includes": [
+        "Health Inspection: Medical waste dumping"
+      ],
+      "aliases": [
+        "Medical waste dumping"
+      ],
+      "examples": [
+        "Medical waste dumping reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Medical waste dumping (Health Inspection)?"
+    },
+    "C037": {
+      "description": "Portal data exposure",
+      "includes": [
+        "Digital Services: Portal data exposure"
+      ],
+      "aliases": [
+        "Portal data exposure"
+      ],
+      "examples": [
+        "Portal data exposure reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Portal data exposure (Digital Services)?"
+    },
+    "C038": {
+      "description": "Faulty traffic signal",
+      "includes": [
+        "Traffic Engineering: Faulty traffic signal"
+      ],
+      "aliases": [
+        "Faulty traffic signal"
+      ],
+      "examples": [
+        "Faulty traffic signal reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Faulty traffic signal (Traffic Engineering)?"
+    },
+    "C039": {
+      "description": "Crop survey delay",
+      "includes": [
+        "Agricultural extension services and input-related grievances: Crop survey delay"
+      ],
+      "aliases": [
+        "Crop survey delay"
+      ],
+      "examples": [
+        "Crop survey delay reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about Crop survey delay (Agricultural extension services and input-related grievances)?"
+    },
+    "C040": {
+      "description": "School meal supply",
+      "includes": [
+        "Government school facilities and education services: School meal supply"
+      ],
+      "aliases": [
+        "School meal supply"
+      ],
+      "examples": [
+        "School meal supply reported"
+      ],
+      "excludes": [],
+      "hard_negatives": [],
+      "confusable": [],
+      "question": "Is this grievance about School meal supply (Government school facilities and education services)?"
     }
   }
 }

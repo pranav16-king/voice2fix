@@ -469,15 +469,16 @@ def evaluate_policy(
 
         sensitive_flag = bool(master_row.sensitive) if master_row else bool(ticket.sensitive)
         identity_flag = bool(master_row.identity_hiding) if master_row else bool(ticket.identity_hiding)
-        restricted_flag = bool(sensitive_flag or identity_flag or is_possibly_sensitive or ticket.restricted)
+        restricted_flag = bool(sensitive_flag or identity_flag or text_sensitivity_hint or ticket.restricted)
+        computed_band = str((priority_info or {}).get("band") or "").upper()
         if master_row:
             default = master_row.default_priority.upper()
-            if (not master_row.auto_resolution_allowed or default == "CRITICAL") and decision_str == "AUTO_RESOLVE":
+            if (not master_row.auto_resolution_allowed or default == "CRITICAL" or computed_band == "CRITICAL") and decision_str == "AUTO_RESOLVE":
                 decision_str = "AUTO_ROUTE"
                 rule_applied = "P-ROUTE"
                 reasoning = (
                     f"Master policy disables auto-resolution for {master_row.category_id} "
-                    f"(auto_resolution_allowed={master_row.auto_resolution_allowed}, default_priority={default}); "
+                    f"(auto_resolution_allowed={master_row.auto_resolution_allowed}, default_priority={default}, band={computed_band or 'N/A'}); "
                     f"auto-routed to {master_row.responsible_department} for department closure. AI-generated, unverified."
                 )
 

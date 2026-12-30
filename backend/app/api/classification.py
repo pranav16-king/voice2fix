@@ -70,7 +70,7 @@ class Rule(ai.Strict):
 
 class Publish(ai.Strict):
     approved: Literal[True]
-    rules: dict[str, Rule] = Field(default_factory=dict, max_length=30)
+    rules: dict[str, Rule] = Field(default_factory=dict, max_length=100)
     rollback: str | None = None
     reviewed_version: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 

@@ -34,17 +34,21 @@ _SKIP_RE = re.compile(
 
 
 def _last_pending_state(db: Session, session_id: str) -> dict[str, Any] | None:
-    row = (
+    rows = (
         db.query(ChatSessionMessage)
         .filter(ChatSessionMessage.session_id == session_id, ChatSessionMessage.sender == "assistant")
         .order_by(ChatSessionMessage.created_at.desc())
-        .first()
+        .limit(6)
+        .all()
     )
-    meta = getattr(row, "metadata_json", None)
-    if not isinstance(meta, dict):
-        return None
-    pending = meta.get(_PENDING_KEY)
-    return dict(pending) if isinstance(pending, dict) and pending.get("text") else None
+    for row in rows:
+        meta = getattr(row, "metadata_json", None)
+        if not isinstance(meta, dict):
+            continue
+        if _PENDING_KEY in meta:
+            pending = meta.get(_PENDING_KEY)
+            return dict(pending) if isinstance(pending, dict) and pending.get("text") else None
+    return None
 
 
 def _dept_names_for_issues(db: Session, issues: list[dict[str, Any]], policy: dict[str, Any]) -> list[str]:
@@ -194,7 +198,8 @@ def try_handle_multi_dept_message(
         else:
             combined_text = base_text
             refreshed = {"questions": [], "missing_fields": []}
-            still_missing = []
+            # Never let "skip" bypass mandatory location/area/district fields.
+            still_missing = [f for f in prev_missing if f in {"location", "area", "district"}]
 
         if still_missing and not skip_now:
             dept_names = _dept_names_for_issues(db, issues, policy)

@@ -457,16 +457,16 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     )
 
     summary1 = run_seed(skip_vectors=False, include_test_fixtures=True)
-    assert summary1["departments"] == 20
-    assert summary1["categories"] == 30
+    assert summary1["departments"] == 28
+    assert summary1["categories"] == 40
     assert summary1["grievance_history"] == 800
     assert summary1["qdrant_total_points"] == 800
-    assert summary1["users_total"] == 25
+    assert summary1["users_total"] == 33
 
     # Re-run seed to prove idempotency
     summary2 = run_seed(skip_vectors=False, include_test_fixtures=True)
     assert summary2["users_created_now"] == 0
-    assert summary2["users_total"] == 25
+    assert summary2["users_total"] == 33
     assert summary2["qdrant_total_points"] == 800
 
     # Login as Admin & Citizen
@@ -490,12 +490,12 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     # Assets + Master + Jurisdictions + History Search
     assets_res = api_client.get("/api/assets")
     assert assets_res.status_code == 200
-    assert assets_res.json()["live_counts"]["category_master"] == 30
+    assert assets_res.json()["live_counts"]["category_master"] == 40
     assert assets_res.json()["vector_store"]["points_count"] == 800
 
     cats_res = api_client.get("/api/master/categories")
     assert cats_res.status_code == 200
-    assert cats_res.json()["total"] == 30
+    assert cats_res.json()["total"] == 40
 
     # Citizen sees masked contact_email; admin sees unmasked
     depts_cit = api_client.get("/api/directory/departments", headers=cit_hdrs)
@@ -552,8 +552,8 @@ def test_seed_idempotency_and_assets_directory_endpoints(api_client: TestClient)
     assert created.status_code == 201
     created_data = created.json()
     new_dept_id = created_data["department"]["department_id"]
-    assert new_dept_id == "D021"
-    assert created_data["default_category"]["category_id"] == "C031"
+    assert new_dept_id == "D029"
+    assert created_data["default_category"]["category_id"] == "C041"
     assert created_data["email_delivery"]["status"] == "SENT"
 
     # Admin updates department email
@@ -601,8 +601,8 @@ def test_sync_datasets_to_mongo_requires_config_and_upserts_master_csvs(
     res = sync_datasets_to_mongo(raise_on_unavailable=True)
     assert res["synced"] is True
     assert res["before_counts"] == {"departments": 0, "category_master": 0, "grievance_history": 0}
-    assert fake_mdb["departments"].count_documents({}) == 20
-    assert fake_mdb["category_master"].count_documents({}) == 30
+    assert fake_mdb["departments"].count_documents({}) == 28
+    assert fake_mdb["category_master"].count_documents({}) == 40
     assert fake_mdb["grievance_history"].count_documents({}) == 800
     assert fake_mdb["departments"].find_one({"department_id": "D001"})["department_name"] == "Public Works Department"
     assert fake_mdb["category_master"].find_one({"category_id": "C017"})["sensitive"] is True
@@ -610,7 +610,7 @@ def test_sync_datasets_to_mongo_requires_config_and_upserts_master_csvs(
 
     # Re-run to verify idempotent upserts
     res2 = sync_datasets_to_mongo(raise_on_unavailable=True)
-    assert res2["departments"] == 20
-    assert fake_mdb["departments"].count_documents({}) == 20
-    assert fake_mdb["category_master"].count_documents({}) == 30
+    assert res2["departments"] == 28
+    assert fake_mdb["departments"].count_documents({}) == 28
+    assert fake_mdb["category_master"].count_documents({}) == 40
     assert fake_mdb["grievance_history"].count_documents({}) == 800
