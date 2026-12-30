@@ -167,6 +167,12 @@ class Settings(BaseSettings):
     agent_token_predictive: str | None = Field(default=None)
     agent_token_action: str | None = Field(default=None)
 
+    # Hybrid NLP + LLM Intelligence Engine feature flags
+    hybrid_nlp_enabled: bool = True
+    spacy_model_en: str = "en_core_web_sm"
+    hybrid_prefer_gemini: bool = True
+    hybrid_min_confidence: float = Field(default=0.60, ge=0.1, le=0.99)
+
     # Datasets
     datasets_dir: Path = Field(default=DEFAULT_DATASETS_DIR)
 

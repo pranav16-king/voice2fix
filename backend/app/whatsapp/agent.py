@@ -52,6 +52,7 @@ from app.services.ai_security import analyze_and_guard_input, link_security_even
 from app.voice.stt.groq import AudioValidationError, GroqWhisperSTT, STTUnavailableError
 from app.whatsapp.client import GreenApiClient
 from app.whatsapp.civic_dialogue import handle_civic_dialogue
+from app.whatsapp.orchestrator_hook import format_multi_dept_tracking, try_handle_multi_dept_message
 from app.whatsapp.config import (
     mask_chat_id,
     nearest_nanded_taluka,
@@ -967,6 +968,10 @@ async def handle_whatsapp_webhook(
                     reply_lang,
                     has_open_draft=draft is not None,
                 )
+                if getattr(ticket_lookup_match, "grievance_type", None) == "MULTI_DEPARTMENT":
+                    orch_section = format_multi_dept_tracking(db, ticket_lookup_match)
+                    if orch_section:
+                        reply_text = f"{reply_text}\n\n{orch_section}"
                 meta["ticket_id"] = ticket_lookup_match.ticket_id
                 meta["screen"] = "ticket_detail"
         elif _HISTORY_RE.match(text):
@@ -1098,11 +1103,15 @@ async def handle_whatsapp_webhook(
             }[reply_lang]
             meta["screen"] = "menu"
         elif draft is None and _CANCEL_ANY_RE.match(text):
-            reply_text = {
-                "mr": f"रद्द करण्यासाठी सध्या कोणताही सक्रिय मसुदा नाही.\n{format_quick_menu_footer(reply_lang)}",
-                "hi": f"रद्द करने के लिए अभी कोई खुला ड्राफ्ट नहीं है।\n{format_quick_menu_footer(reply_lang)}",
-                "en": f"There is no active draft to cancel right now.\n{format_quick_menu_footer(reply_lang)}",
-            }[reply_lang]
+            if _last_assistant_meta(db, session.session_id).get("multi_dept_pending"):
+                reply_text = f"Cancelled your pending multi-department complaint.\n{format_quick_menu_footer(reply_lang)}"
+                meta["multi_dept_pending"] = None
+            else:
+                reply_text = {
+                    "mr": f"रद्द करण्यासाठी सध्या कोणताही सक्रिय मसुदा नाही.\n{format_quick_menu_footer(reply_lang)}",
+                    "hi": f"रद्द करने के लिए अभी कोई खुला ड्राफ्ट नहीं है।\n{format_quick_menu_footer(reply_lang)}",
+                    "en": f"There is no active draft to cancel right now.\n{format_quick_menu_footer(reply_lang)}",
+                }[reply_lang]
             meta["screen"] = "menu"
         elif draft is not None and pending in {"edit_draft", "change_location"}:
             reply_text, extra_meta = _apply_pending_edit_or_location(
@@ -1130,49 +1139,59 @@ async def handle_whatsapp_webhook(
                 "Reply *2* to edit, *3* to change location, *5* to cancel, or send a message anytime."
             )
         else:
-            res = process_intake_message(
-                db,
-                user=user,
-                text=text,
-                session_id=draft.session_id if draft is not None else session.session_id,
-                draft_id=draft.draft_id if draft else None,
-                language_hint=lang_hint,
-                source_mode=source_mode,
-                security_checked=True,
+            multi_res = try_handle_multi_dept_message(
+                db, user=user, session=session, draft=draft, text=text, lang=lang_hint or reply_lang,
             )
-            new_draft = res.get("draft") if isinstance(res.get("draft"), dict) else {}
-            if sec_res and new_draft.get("draft_id"):
-                link_security_event(db, sec_res.get("event_id"), draft_id=new_draft["draft_id"])
-            bot_msg = str(res.get("bot_message") or "").strip()
-            analysis = res.get("analysis") if isinstance(res.get("analysis"), dict) else {}
-            detected_lang = str(analysis.get("detected_language") or "").strip().lower()
-            eff_lang = detected_lang if detected_lang in {"mr", "hi", "en"} else reply_lang
-            if detected_lang in {"mr", "hi", "en"} and user.preferred_language != detected_lang:
-                user.preferred_language = detected_lang
-                db.commit()
-            updated_draft, updated_src = _latest_open_draft(db, user.user_id, session.session_id)
-            res_draft = res.get("draft") if isinstance(res.get("draft"), dict) else None
-            if res_draft is not None:
-                short_note = bot_msg.split("\n")[0].strip() if bot_msg else ""
-                if "prepared draft" in short_note.lower() or "collected the required" in short_note.lower():
-                    short_note = ""
-                card = format_draft_card(
-                    res_draft,
-                    eff_lang,
-                    source_label="Synced from Mobile App" if updated_src == "mobile" else None,
-                )
-                reply_text = f"{voice_prefix}{short_note + chr(10) + chr(10) if short_note else ''}{card}".strip()
-                meta["draft_id"] = res_draft.get("draft_id")
-            elif updated_draft is not None and res.get("draft_updated"):
-                reply_text = f"{voice_prefix}{bot_msg}\n\n{_draft_card_for_lang(db, updated_draft, eff_lang, updated_src)}".strip()
-                meta["draft_id"] = updated_draft.draft_id
+            if multi_res is not None:
+                m_reply, m_meta = multi_res
+                reply_text = f"{voice_prefix}{m_reply}".strip()
+                meta.update(m_meta)
+                if sec_res and m_meta.get("ticket_id"):
+                    link_security_event(db, sec_res.get("event_id"), ticket_id=m_meta["ticket_id"])
             else:
-                reply_text = f"{voice_prefix}{bot_msg}".strip() or format_welcome(
-                    eff_lang,
-                    profile=_profile_summary(db, user, chat_id, is_registered),
-                    open_draft_id=updated_draft.draft_id if updated_draft else None,
-                    open_draft_source=updated_src,
+                res = process_intake_message(
+                    db,
+                    user=user,
+                    text=text,
+                    session_id=draft.session_id if draft is not None else session.session_id,
+                    draft_id=draft.draft_id if draft else None,
+                    language_hint=lang_hint,
+                    source_mode=source_mode,
+                    security_checked=True,
                 )
+                new_draft = res.get("draft") if isinstance(res.get("draft"), dict) else {}
+                if sec_res and new_draft.get("draft_id"):
+                    link_security_event(db, sec_res.get("event_id"), draft_id=new_draft["draft_id"])
+                bot_msg = str(res.get("bot_message") or "").strip()
+                analysis = res.get("analysis") if isinstance(res.get("analysis"), dict) else {}
+                detected_lang = str(analysis.get("detected_language") or "").strip().lower()
+                eff_lang = detected_lang if detected_lang in {"mr", "hi", "en"} else reply_lang
+                if detected_lang in {"mr", "hi", "en"} and user.preferred_language != detected_lang:
+                    user.preferred_language = detected_lang
+                    db.commit()
+                updated_draft, updated_src = _latest_open_draft(db, user.user_id, session.session_id)
+                res_draft = res.get("draft") if isinstance(res.get("draft"), dict) else None
+                if res_draft is not None:
+                    short_note = bot_msg.split("\n")[0].strip() if bot_msg else ""
+                    if "prepared draft" in short_note.lower() or "collected the required" in short_note.lower():
+                        short_note = ""
+                    card = format_draft_card(
+                        res_draft,
+                        eff_lang,
+                        source_label="Synced from Mobile App" if updated_src == "mobile" else None,
+                    )
+                    reply_text = f"{voice_prefix}{short_note + chr(10) + chr(10) if short_note else ''}{card}".strip()
+                    meta["draft_id"] = res_draft.get("draft_id")
+                elif updated_draft is not None and res.get("draft_updated"):
+                    reply_text = f"{voice_prefix}{bot_msg}\n\n{_draft_card_for_lang(db, updated_draft, eff_lang, updated_src)}".strip()
+                    meta["draft_id"] = updated_draft.draft_id
+                else:
+                    reply_text = f"{voice_prefix}{bot_msg}".strip() or format_welcome(
+                        eff_lang,
+                        profile=_profile_summary(db, user, chat_id, is_registered),
+                        open_draft_id=updated_draft.draft_id if updated_draft else None,
+                        open_draft_source=updated_src,
+                    )
 
         send_res = {"ok": False}
         if send_reply and reply_text:

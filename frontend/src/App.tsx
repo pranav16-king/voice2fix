@@ -9,6 +9,11 @@ import { LoginPage } from './pages/auth/LoginPage';
 const DepartmentPortalPage = lazy(() =>
   import('./pages/dept/DepartmentPortalPage').then((m) => ({ default: m.DepartmentPortalPage })),
 );
+const DepartmentAccountabilityPage = lazy(() =>
+  import('./pages/dept/DepartmentAccountabilityPage').then((m) => ({
+    default: m.DepartmentAccountabilityPage,
+  })),
+);
 
 const InsightsPage = lazy(() => import('./pages/cmd/InsightsPage'));
 const OverviewPage = lazy(() =>
@@ -34,6 +39,9 @@ const AiSecurityCenterPage = lazy(() =>
 );
 const FollowupsConnectivityPage = lazy(() =>
   import('./pages/cmd/FollowupsConnectivityPage').then((m) => ({ default: m.FollowupsConnectivityPage })),
+);
+const AccountabilityPage = lazy(() =>
+  import('./pages/cmd/AccountabilityPage').then((m) => ({ default: m.AccountabilityPage })),
 );
 
 const COMMAND_CENTRE_ROLES: UserRole[] = [
@@ -100,6 +108,7 @@ export const App: React.FC = () => {
           <Route path="/dept/work-orders" element={<DepartmentPortalPage view="work-orders" />} />
           <Route path="/dept/geo" element={<DepartmentPortalPage view="geo" />} />
           <Route path="/dept/analytics" element={<DepartmentPortalPage view="analytics" />} />
+          <Route path="/dept/accountability" element={<DepartmentAccountabilityPage />} />
           <Route path="/dept/account" element={<DepartmentPortalPage view="account" />} />
         </Route>
 
@@ -113,6 +122,7 @@ export const App: React.FC = () => {
           <Route path="/cmd/cases/:ticketId/*" element={<CaseDetailPage />} />
           <Route path="/cmd/duplicates" element={<DuplicateGroupsMapPage />} />
           <Route path="/cmd/assets" element={<DepartmentsAssetsPage />} />
+          <Route path="/cmd/accountability" element={<AccountabilityPage />} />
           <Route path="/cmd/security" element={<AiSecurityCenterPage />} />
           <Route path="/cmd/connectivity" element={<FollowupsConnectivityPage />} />
           <Route path="/cmd/policy" element={<PolicyConfigPage />} />

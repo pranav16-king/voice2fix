@@ -31,7 +31,11 @@ _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "पाणी येत नाही", "पाणी आले नाही", "आलेलं नाही", "आलेले नाही", "पाणी बंद", "पाणी नाही",
         "पाणीपुरवठा", "पानी नहीं",
     ),
-    "C005": ("water quality", "dirty water", "contaminated", "smelly water", "muddy water", "गढूळ", "दूषित पाणी"),
+    "C005": (
+        "water quality", "dirty water", "contaminated", "smelly water", "muddy water",
+        "muddy", "foul smell", "bad smell", "stinking", "discolored", "sewage-mixed",
+        "गढूळ", "दूषित पाणी",
+    ),
     "C006": ("waste collection", "garbage", "trash", "dustbin", "garbage van", "कचरा", "kachra"),
     "C007": ("open dumping", "litter", "garbage dump", "rubbish", "dumping"),
     "C008": ("drain", "drainage", "sewer", "clogged", "blocked drain", "overflowing gutter", "गटार", "नाली", "gatar"),
@@ -154,6 +158,9 @@ _NANDED_LOCALITY_ALIASES: dict[str, str] = {
     "wazirabad": "Vazirabad",
     "वजिराबाद": "Vazirabad",
     "वजीराबाद": "Vazirabad",
+    "vishnupuri": "Vishnupuri",
+    "विष्णुपुरी": "Vishnupuri",
+    "विष्णुपूरी": "Vishnupuri",
 }
 
 _GENERIC_LOCALITY_WORDS = frozenset({
@@ -175,6 +182,7 @@ _LOCALITY_PARENT_TALUKA_SEED: dict[str, frozenset[str]] = {
     "shivaji nagar": frozenset({"Nanded"}),
     "taroda": frozenset({"Nanded"}),
     "vazirabad": frozenset({"Nanded"}),
+    "vishnupuri": frozenset({"Nanded"}),
 }
 _GAZETTEER_TTL_SECONDS = 300.0
 _gazetteer_cache_lock = threading.Lock()
@@ -186,7 +194,8 @@ _LOCALITY_STOPWORDS = frozenset({
     "hai", "hain", "raha", "rahi", "rahe", "humse", "hamare", "mera", "meri", "mere",
     "ke", "ki", "ka", "ko", "se", "me", "mein", "par", "pe", "per",
     "ahe", "aahe", "nahi", "majha", "majhi", "majhya", "aamchya", "aamcha", "aamchi",
-    "mandi",
+    "mandi", "pani", "paani", "yet", "ani", "var", "khup", "jama", "zale", "zhale",
+    "madhe", "pasun", "divas", "water", "standing", "flowing", "leaking",
 })
 
 from datetime import datetime, timezone

@@ -672,11 +672,21 @@ def list_security_audit_logs(
     }
 
 
-def link_security_event(db: Session, event_id: str | None, *, draft_id: str) -> None:
-    """The scan runs before a draft exists; attach the draft once it does."""
+def link_security_event(
+    db: Session,
+    event_id: str | None,
+    *,
+    draft_id: str | None = None,
+    ticket_id: str | None = None,
+) -> None:
+    """Attach a persisted security event to a newly created draft or grievance ticket."""
     event = db.get(SecurityEvent, event_id) if event_id else None
-    if event is not None and not event.draft_id:
+    if event is None:
+        return
+    if draft_id and not event.draft_id:
         event.draft_id = draft_id
+    if ticket_id and not event.grievance_id:
+        event.grievance_id = ticket_id
 
 
 def link_events_to_grievance(db: Session, *, draft_id: str, ticket_id: str) -> None:

@@ -122,7 +122,16 @@ class GreenApiPoller:
                 last_repo = repo
                 now_mono = time.monotonic()
                 if repo is not None and (not has_lease or now_mono >= lease_renew_at):
-                    if not repo.acquire_job_lease("whatsapp_poller", self.owner_id, ttl_seconds=60):
+                    try:
+                        acquired = repo.acquire_job_lease("whatsapp_poller", self.owner_id, ttl_seconds=60)
+                    except Exception as exc:
+                        logger.warning("Green API poller lease check failed (%s); retrying.", type(exc).__name__)
+                        with self._lock:
+                            self._state["last_error"] = type(exc).__name__
+                        has_lease = False
+                        self._stop.wait(5.0)
+                        continue
+                    if not acquired:
                         has_lease = False
                         self._stop.wait(5.0)
                         continue

@@ -29,6 +29,8 @@ import { ActionMenu } from './case/Actions';
 import './case/workspace.css';
 import { EscalationPanel } from '../../components/escalation/Escalation';
 import { TaskBoard } from '../../components/tasks/TaskBoard';
+import { MultiDeptOrchestrator } from '../../components/orchestrator/MultiDeptOrchestrator';
+import { GrievanceAccountabilityCard } from '../../components/accountability/GrievanceAccountabilityCard';
 import { SecurityNotice } from '../../components/security/SecurityNotice';
 
 const Analysis = lazy(() => import('./case/Analysis'));
@@ -186,6 +188,8 @@ function Workspace({ id, section }: { id: string; section: string }) {
       <SecurityNotice ticketId={id} />
       <EscalationPanel ticketId={id} />
       <TaskBoard ticketId={id} />
+      <MultiDeptOrchestrator ticketId={id} onChanged={refresh} />
+      <GrievanceAccountabilityCard ticketId={id} userRole={user?.role} />
       <div className="case-nav-shell">
         <nav className="case-tabs-bar" aria-label="Case sections">
           {tabs.map(([key, label, Icon]) => (

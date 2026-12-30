@@ -288,6 +288,10 @@ class Ticket(MongoDocument):
     closed_at = field("datetime", default=None)
     last_actor = field("str", default="CITIZEN", nullable=False)
     trace_id = field("str", default=None)
+    grievance_type = field("str", default="SINGLE", nullable=False)
+    lead_department_id = field("str", default=None)
+    orchestration_status = field("str", default="SINGLE", nullable=False)
+    policy_version = field("str", default="V1", nullable=False)
     version = field("int", default=1, nullable=False)
     created_at = field("datetime", default_factory=utc_now, nullable=False)
     updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
@@ -393,6 +397,18 @@ class WorkOrder(MongoDocument):
     after_photo_url = field("str", default=None)
     ai_verification_json = field("json", default=None)
     notes = field("str", default="", nullable=False)
+    issue_id = field("str", default=None)
+    task_type = field("str", default="PRIMARY_RESOLUTION", nullable=False)
+    sla_hours = field("int", default=None)
+    due_at = field("datetime", default=None)
+    policy_version = field("str", default="V1", nullable=False)
+    completed_at = field("datetime", default=None)
+    verified_at = field("datetime", default=None)
+    idempotency_key = field("str", default=None)
+    is_mandatory = field("bool", default=True, nullable=False)
+    routing_approved = field("bool", default=True, nullable=False)
+    source_context = field("str", default="", nullable=False)
+    waived_reason = field("str", default=None)
     created_at = field("datetime", default_factory=utc_now, nullable=False)
     updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
 
@@ -790,6 +806,351 @@ class PreventiveInspection(MongoDocument):
     updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
 
 
+class GrievanceIssue(MongoDocument):
+    """Normalized extracted issue belonging to a single or multi-department grievance."""
+
+    __collection__ = "grievance_issues"
+    __pk__ = "issue_id"
+    __unique_fields__ = (("issue_id",), ("grievance_id", "issue_key"))
+
+    issue_id = field("str", primary_key=True, nullable=False)
+    issue_code = field("str", default="", nullable=False)
+    grievance_id = field("str", default="", nullable=False)
+    issue_key = field("str", default="", nullable=False)
+    category_id = field("str", default="", nullable=False)
+    category = field("str", default="", nullable=False)
+    description = field("str", default="", nullable=False)
+    source_text = field("str", default="", nullable=False)
+    status = field("str", default="OPEN", nullable=False)
+    is_sensitive = field("bool", default=False, nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
+class WorkOrderDependency(MongoDocument):
+    """Directed dependency edge governing execution order between departmental work orders."""
+
+    __collection__ = "work_order_dependencies"
+    __pk__ = "dependency_id"
+    __unique_fields__ = (("dependency_id",), ("predecessor_id", "successor_id"))
+
+    dependency_id = field("str", primary_key=True, nullable=False)
+    grievance_id = field("str", default="", nullable=False)
+    predecessor_id = field("str", default="", nullable=False)
+    successor_id = field("str", default="", nullable=False)
+    dependency_type = field("str", default="SEQUENTIAL", nullable=False)
+    is_mandatory = field("bool", default=True, nullable=False)
+    release_condition = field("str", default="VERIFIED", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class WorkOrderEvidence(MongoDocument):
+    """Evidence artifact uploaded and verified against a departmental work order."""
+
+    __collection__ = "work_order_evidence"
+    __pk__ = "evidence_id"
+    __unique_fields__ = (("evidence_id",),)
+
+    evidence_id = field("str", primary_key=True, nullable=False)
+    work_order_id = field("str", default="", nullable=False)
+    grievance_id = field("str", default="", nullable=False)
+    evidence_type = field("str", default="IMAGE", nullable=False)
+    file_url = field("str", default="", nullable=False)
+    notes = field("str", default="", nullable=False)
+    verification_status = field("str", default="PENDING", nullable=False)
+    uploaded_by = field("str", default="", nullable=False)
+    verified_by = field("str", default=None)
+    verified_at = field("datetime", default=None)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class ImpactDataSource(MongoDocument):
+    """Provenance record for verified population, household, GIS, or economic datasets."""
+
+    __collection__ = "impact_data_sources"
+    __pk__ = "source_id"
+    __unique_fields__ = (("source_id",),)
+
+    source_id = field("str", primary_key=True, nullable=False)
+    name = field("str", default="", nullable=False)
+    source_type = field("str", default="CITIZEN_REPORT", nullable=False)
+    reference = field("str", default="", nullable=False)
+    geographic_coverage = field("str", default="", nullable=False)
+    collection_date = field("str", default=None)
+    retrieval_date = field("str", default=None)
+    verification_status = field("str", default="UNVERIFIED", nullable=False)
+    notes = field("str", default="", nullable=False)
+    registered_by = field("str", default=None)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class GrievanceImpactAssessment(MongoDocument):
+    """Traceable civic impact assessment storing exact INR paise and population provenance."""
+
+    __collection__ = "grievance_impact_assessments"
+    __pk__ = "assessment_id"
+    __unique_fields__ = (("assessment_id",), ("ticket_id",))
+
+    assessment_id = field("str", primary_key=True, nullable=False)
+    ticket_id = field("str", default="", nullable=False)
+    incident_id = field("str", default=None)
+    category = field("str", default="", nullable=False)
+    category_model = field("str", default="GENERAL_CIVIC", nullable=False)
+    calculation_version = field("str", default="impact_v1", nullable=False)
+    affected_infrastructure = field("str", default=None)
+    jurisdiction = field("str", default="", nullable=False)
+    disruption_type = field("str", default="", nullable=False)
+    essential_services_json = field("json", default_factory=list, nullable=False)
+    reported_duration_hours_str = field("str", default=None)
+    service_restoration_at = field("datetime", default=None)
+    population_confirmed = field("int", default=None)
+    population_estimated = field("int", default=None)
+    population_range_min = field("int", default=None)
+    population_range_max = field("int", default=None)
+    households_affected = field("int", default=None)
+    population_source_id = field("str", default=None)
+    population_source_ref = field("str", default=None)
+    population_coverage = field("str", default=None)
+    population_method = field("str", default=None)
+    population_assumptions = field("str", default=None)
+    population_verification_status = field("str", default="UNVERIFIED", nullable=False)
+    population_status = field("str", default="UNAVAILABLE", nullable=False)
+    currency = field("str", default="INR", nullable=False)
+    confirmed_loss_paise = field("int", default=None)
+    estimated_impact_paise = field("int", default=None)
+    total_impact_paise = field("int", default=None)
+    pre_sla_impact_paise = field("int", default=None)
+    post_sla_impact_paise = field("int", default=None)
+    attributable_impact_paise = field("int", default=None)
+    non_financial_disruption = field("str", default=None)
+    formula = field("str", default="", nullable=False)
+    inputs_json = field("json", default_factory=dict, nullable=False)
+    units_json = field("json", default_factory=dict, nullable=False)
+    missing_inputs_json = field("json", default_factory=list, nullable=False)
+    facts_vs_estimates_json = field("json", default_factory=dict, nullable=False)
+    verification_status = field("str", default="INSUFFICIENT_DATA", nullable=False)
+    double_count_suppressed = field("bool", default=False, nullable=False)
+    last_calculated_at = field("datetime", default_factory=utc_now, nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ImpactSnapshot(MongoDocument):
+    """Append-only point-in-time snapshot of civic disruption and impact progression."""
+
+    __collection__ = "impact_snapshots"
+    __pk__ = "snapshot_id"
+    __immutable__ = True
+    __unique_fields__ = (("snapshot_id",),)
+
+    snapshot_id = field("str", primary_key=True, nullable=False)
+    ticket_id = field("str", default="", nullable=False)
+    incident_id = field("str", default=None)
+    department_id = field("str", default="", nullable=False)
+    disruption_seconds = field("int", default=0, nullable=False)
+    overdue_seconds = field("int", default=0, nullable=False)
+    attributable_delay_seconds = field("int", default=0, nullable=False)
+    estimated_impact_paise = field("int", default=None)
+    confirmed_loss_paise = field("int", default=None)
+    population_confirmed = field("int", default=None)
+    population_estimated = field("int", default=None)
+    captured_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class DelayAttribution(MongoDocument):
+    """Causal delay attribution excluding upstream blocked intervals across departments."""
+
+    __collection__ = "delay_attributions"
+    __pk__ = "attribution_id"
+    __unique_fields__ = (("attribution_id",), ("idempotency_key",))
+
+    attribution_id = field("str", primary_key=True, nullable=False)
+    ticket_id = field("str", default="", nullable=False)
+    work_order_id = field("str", default=None)
+    primary_department_id = field("str", default="", nullable=False)
+    supporting_department_ids_json = field("json", default_factory=list, nullable=False)
+    blocking_department_id = field("str", default=None)
+    blocking_work_order_id = field("str", default=None)
+    ready_at = field("datetime", default=None)
+    sla_deadline = field("datetime", default=None)
+    overdue_seconds = field("int", default=0, nullable=False)
+    blocked_seconds = field("int", default=0, nullable=False)
+    attributable_delay_seconds = field("int", default=0, nullable=False)
+    responsibility_factor_str = field("str", default="1", nullable=False)
+    attribution_status = field("str", default="PENDING_ATTRIBUTION_REVIEW", nullable=False)
+    evidence_refs_json = field("json", default_factory=list, nullable=False)
+    reason = field("str", default="", nullable=False)
+    decided_by = field("str", default=None)
+    idempotency_key = field("str", default="", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ScoringPolicy(MongoDocument):
+    """Versioned human-approved scoring policy storing exact decimal strings and integer bp bounds."""
+
+    __collection__ = "scoring_policies"
+    __pk__ = "policy_id"
+    __unique_fields__ = (("policy_id",), ("version",))
+
+    policy_id = field("str", primary_key=True, nullable=False)
+    version = field("int", default=1, nullable=False)
+    label = field("str", default="", nullable=False)
+    status = field("str", default="DRAFT", nullable=False)
+    is_active = field("bool", default=False, nullable=False)
+    base_score_bp = field("int", default=10000, nullable=False)
+    max_score_bp = field("int", default=10000, nullable=False)
+    min_score_bp = field("int", default=0, nullable=False)
+    precision_bp = field("int", default=1, nullable=False)
+    rounding_mode = field("str", default="ROUND_HALF_UP", nullable=False)
+    delay_unit = field("str", default="HOUR", nullable=False)
+    rates_json = field("json", default_factory=dict, nullable=False)
+    severity_multipliers_json = field("json", default_factory=dict, nullable=False)
+    workload_config_json = field("json", default_factory=dict, nullable=False)
+    positive_rules_json = field("json", default_factory=dict, nullable=False)
+    ranking_config_json = field("json", default_factory=dict, nullable=False)
+    impact_rules_json = field("json", default_factory=dict, nullable=False)
+    notification_thresholds_json = field("json", default_factory=dict, nullable=False)
+    approved_by = field("str", default=None)
+    approved_at = field("datetime", default=None)
+    created_by = field("str", default="", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class EvaluationPeriod(MongoDocument):
+    """Bounded UTC evaluation period for department accountability scoring and ranking."""
+
+    __collection__ = "evaluation_periods"
+    __pk__ = "period_id"
+    __unique_fields__ = (("period_id",),)
+
+    period_id = field("str", primary_key=True, nullable=False)
+    label = field("str", default="", nullable=False)
+    starts_at = field("datetime", default_factory=utc_now, nullable=False)
+    ends_at = field("datetime", default_factory=utc_now, nullable=False)
+    status = field("str", default="OPEN", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class ScoreTransaction(MongoDocument):
+    """Append-only immutable precision ledger entry in integer hundredths (1 bp = 0.01 points)."""
+
+    __collection__ = "score_transactions"
+    __pk__ = "tx_id"
+    __immutable__ = True
+    __unique_fields__ = (("tx_id",), ("idempotency_key",))
+
+    tx_id = field("str", primary_key=True, nullable=False)
+    department_id = field("str", default="", nullable=False)
+    period_id = field("str", default="", nullable=False)
+    grievance_id = field("str", default=None)
+    work_order_id = field("str", default=None)
+    event_type = field("str", default="DEDUCTION", nullable=False)
+    category = field("str", default="", nullable=False)
+    requested_delta_bp = field("int", default=0, nullable=False)
+    effective_delta_bp = field("int", default=0, nullable=False)
+    score_before_bp = field("int", default=10000, nullable=False)
+    score_after_bp = field("int", default=10000, nullable=False)
+    formula = field("str", default="", nullable=False)
+    inputs_json = field("json", default_factory=dict, nullable=False)
+    rate_str = field("str", default=None)
+    attributable_delay_seconds = field("int", default=0, nullable=False)
+    severity_multiplier_str = field("str", default=None)
+    workload_factor_str = field("str", default=None)
+    responsibility_factor_str = field("str", default=None)
+    unrounded_result_str = field("str", default=None)
+    rounding_method = field("str", default=None)
+    evidence_refs_json = field("json", default_factory=list, nullable=False)
+    scoring_policy_version = field("int", default=None)
+    sla_policy_version = field("str", default=None)
+    trigger_event_id = field("str", default=None)
+    effective_at = field("datetime", default_factory=utc_now, nullable=False)
+    actor_type = field("str", default="SYSTEM", nullable=False)
+    actor_id = field("str", default=None)
+    verification_status = field("str", default="VERIFIED", nullable=False)
+    approval_status = field("str", default="AUTO_POLICY", nullable=False)
+    idempotency_key = field("str", default="", nullable=False)
+    reverses_tx_id = field("str", default=None)
+    explanation = field("str", default="", nullable=False)
+    breakdown_json = field("json", default_factory=dict, nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class DepartmentScoreSnapshot(MongoDocument):
+    """Materialized period summary for a department, reconcilable strictly from ScoreTransaction."""
+
+    __collection__ = "department_score_snapshots"
+    __pk__ = "snapshot_id"
+    __unique_fields__ = (("snapshot_id",), ("department_id", "period_id"))
+
+    snapshot_id = field("str", primary_key=True, nullable=False)
+    department_id = field("str", default="", nullable=False)
+    period_id = field("str", default="", nullable=False)
+    opening_score_bp = field("int", default=10000, nullable=False)
+    current_score_bp = field("int", default=10000, nullable=False)
+    total_deducted_bp = field("int", default=0, nullable=False)
+    total_restored_bp = field("int", default=0, nullable=False)
+    total_rewards_bp = field("int", default=0, nullable=False)
+    total_adjustments_bp = field("int", default=0, nullable=False)
+    net_change_bp = field("int", default=0, nullable=False)
+    evaluated_wo_count = field("int", default=0, nullable=False)
+    on_time_wo_count = field("int", default=0, nullable=False)
+    sla_compliance_pct_str = field("str", default=None)
+    attributable_overdue_seconds = field("int", default=0, nullable=False)
+    incorrect_closure_count = field("int", default=0, nullable=False)
+    pending_attribution_count = field("int", default=0, nullable=False)
+    verified_population = field("int", default=None)
+    estimated_population = field("int", default=None)
+    attributable_impact_paise = field("int", default=None)
+    is_evaluated = field("bool", default=False, nullable=False)
+    ranking_eligibility = field("str", default="NOT_YET_EVALUATED", nullable=False)
+    last_tx_id = field("str", default=None)
+    reconciled_at = field("datetime", default=None)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ScoreReviewRequest(MongoDocument):
+    """Appeal/review workflow for contested score transactions; approvals emit compensating entries."""
+
+    __collection__ = "score_review_requests"
+    __pk__ = "review_id"
+    __unique_fields__ = (("review_id",),)
+
+    review_id = field("str", primary_key=True, nullable=False)
+    tx_id = field("str", default="", nullable=False)
+    department_id = field("str", default="", nullable=False)
+    grievance_id = field("str", default=None)
+    work_order_id = field("str", default=None)
+    requested_by = field("str", default="", nullable=False)
+    requested_role = field("str", default="", nullable=False)
+    reason = field("str", default="", nullable=False)
+    evidence_refs_json = field("json", default_factory=list, nullable=False)
+    status = field("str", default="OPEN", nullable=False)
+    decided_by = field("str", default=None)
+    decision_note = field("str", default=None)
+    compensating_tx_id = field("str", default=None)
+    decided_at = field("datetime", default=None)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class DepartmentRankingSnapshot(MongoDocument):
+    """Append-only point-in-time record of department competitive ranking for a period."""
+
+    __collection__ = "department_ranking_snapshots"
+    __pk__ = "rank_snapshot_id"
+    __immutable__ = True
+    __unique_fields__ = (("rank_snapshot_id",),)
+
+    rank_snapshot_id = field("str", primary_key=True, nullable=False)
+    period_id = field("str", default="", nullable=False)
+    department_id = field("str", default="", nullable=False)
+    rank = field("int", default=None)
+    score_bp = field("int", default=10000, nullable=False)
+    ranking_eligibility = field("str", default="NOT_YET_EVALUATED", nullable=False)
+    scoring_policy_version = field("int", default=None)
+    captured_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
 __all__ = [
     "MongoDocument",
     "utc_now",
@@ -828,4 +1189,17 @@ __all__ = [
     "BottleneckReport",
     "PreventiveInspection",
     "SecurityEvent",
+    "GrievanceIssue",
+    "WorkOrderDependency",
+    "WorkOrderEvidence",
+    "ImpactDataSource",
+    "GrievanceImpactAssessment",
+    "ImpactSnapshot",
+    "DelayAttribution",
+    "ScoringPolicy",
+    "EvaluationPeriod",
+    "ScoreTransaction",
+    "DepartmentScoreSnapshot",
+    "ScoreReviewRequest",
+    "DepartmentRankingSnapshot",
 ]

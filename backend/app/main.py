@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.agents.predictive.agent import run_predictive_scan
 from app.agents.action.agent import ToolGatewayError
 from app.api import (
+    accountability,
     escalations,
     tasks,
     assets,
@@ -37,8 +38,10 @@ from app.api import (
     department_portal,
     grievances,
     intelligence,
+    intelligence_hybrid,
     media,
     operations,
+    orchestrator,
     security,
     stt,
     translate,
@@ -312,8 +315,10 @@ def create_app() -> FastAPI:
         voice_ws.router,
         chat.router,
         classification.router,
+        orchestrator.router,
         grievances.router,
         intelligence.router,
+        intelligence_hybrid.router,
         operations.router,
         security.router,
         connectivity.router,
@@ -324,6 +329,7 @@ def create_app() -> FastAPI:
         application.include_router(r)
     application.include_router(escalations.router)
     application.include_router(tasks.router)
+    application.include_router(accountability.router)
 
     @application.exception_handler(ToolGatewayError)
     async def _gateway_refusal(_request, exc: ToolGatewayError):

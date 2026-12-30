@@ -537,6 +537,13 @@ def confirm_resolution(
     res = handle_citizen_confirm_resolution(db, ticket=ticket, citizen_user=user, note=req.note)
     db.commit()
     db.refresh(ticket)
+    try:
+        from app.services.accountability import apply_positive_reward_if_eligible
+
+        apply_positive_reward_if_eligible(db, ticket=ticket, actor_id=user.user_id)
+        db.commit()
+    except Exception:
+        pass
     return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}
 
 
@@ -565,6 +572,18 @@ def dispute_resolution(
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     db.commit()
     db.refresh(ticket)
+    try:
+        from app.services.accountability import apply_reopen_penalty
+
+        apply_reopen_penalty(
+            db,
+            ticket=ticket,
+            reopen_number=max(1, int(ticket.reopen_count or 1)),
+            actor_id=user.user_id,
+            reason=reason,
+        )
+    except Exception:
+        pass
     return {"ok": True, "ticket": _serialize_ticket_for_caller(ticket, user.role, user.user_id), "result": res}
 
 

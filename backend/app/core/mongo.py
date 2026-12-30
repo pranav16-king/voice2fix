@@ -284,10 +284,30 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
         ],
         "work_orders": [
             ([("work_order_id", ASCENDING)], {"name": "uq_wo_id", "unique": True}),
+            (
+                [("idempotency_key", ASCENDING)],
+                {
+                    "name": "uq_wo_idempotency_key",
+                    "unique": True,
+                    "partialFilterExpression": {"idempotency_key": {"$type": "string"}},
+                },
+            ),
+            ([("issue_id", ASCENDING)], {"name": "ix_wo_issue_id"}),
             ([("incident_id", ASCENDING)], {"name": "ix_wo_incident"}),
             ([("ticket_id", ASCENDING)], {"name": "ix_wo_ticket"}),
             ([("department_id", ASCENDING)], {"name": "ix_wo_dept"}),
             ([("department_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_wo_dept_created"}),
+        ],
+        "work_order_dependencies": [
+            ([("dependency_id", ASCENDING)], {"name": "uq_wo_dep_id", "unique": True}),
+            ([("predecessor_id", ASCENDING), ("successor_id", ASCENDING)], {"name": "uq_wo_dep_pred_succ", "unique": True}),
+            ([("grievance_id", ASCENDING)], {"name": "ix_wo_dep_grievance_id"}),
+            ([("successor_id", ASCENDING)], {"name": "ix_wo_dep_successor_id"}),
+        ],
+        "work_order_evidence": [
+            ([("evidence_id", ASCENDING)], {"name": "uq_wo_ev_id", "unique": True}),
+            ([("work_order_id", ASCENDING)], {"name": "ix_wo_ev_work_order_id"}),
+            ([("grievance_id", ASCENDING)], {"name": "ix_wo_ev_grievance_id"}),
         ],
         "alerts": [
             ([("alert_id", ASCENDING)], {"name": "uq_alert_id", "unique": True}),
@@ -391,6 +411,26 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
         "grievance_issues": [
             ([("message_id", ASCENDING)], {"name": "ix_grievance_issues_msg"}),
             ([("status", ASCENDING)], {"name": "ix_grievance_issues_status"}),
+            (
+                [("issue_id", ASCENDING)],
+                {
+                    "name": "uq_grievance_issues_issue_id",
+                    "unique": True,
+                    "partialFilterExpression": {"issue_id": {"$type": "string"}},
+                },
+            ),
+            (
+                [("grievance_id", ASCENDING), ("issue_key", ASCENDING)],
+                {
+                    "name": "uq_grievance_issues_grv_key",
+                    "unique": True,
+                    "partialFilterExpression": {
+                        "grievance_id": {"$type": "string"},
+                        "issue_key": {"$type": "string"},
+                    },
+                },
+            ),
+            ([("grievance_id", ASCENDING)], {"name": "ix_grievance_issues_grievance_id"}),
         ],
         "classification_attempts": [
             ([("message_id", ASCENDING)], {"name": "ix_cls_attempt_msg"}),
@@ -442,6 +482,60 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
                     "partialFilterExpression": {"name": {"$type": "string"}},
                 },
             ),
+        ],
+        "impact_data_sources": [
+            ([("source_id", ASCENDING)], {"name": "uq_impact_src_id", "unique": True}),
+            ([("source_type", ASCENDING), ("verification_status", ASCENDING)], {"name": "ix_impact_src_type_ver"}),
+        ],
+        "grievance_impact_assessments": [
+            ([("assessment_id", ASCENDING)], {"name": "uq_gia_id", "unique": True}),
+            ([("ticket_id", ASCENDING)], {"name": "uq_gia_ticket_id", "unique": True}),
+            ([("incident_id", ASCENDING)], {"name": "ix_gia_incident_id"}),
+            ([("verification_status", ASCENDING), ("updated_at", DESCENDING)], {"name": "ix_gia_ver_updated"}),
+        ],
+        "impact_snapshots": [
+            ([("snapshot_id", ASCENDING)], {"name": "uq_impact_snap_id", "unique": True}),
+            ([("ticket_id", ASCENDING), ("captured_at", DESCENDING)], {"name": "ix_impact_snap_ticket_cap"}),
+            ([("department_id", ASCENDING), ("captured_at", DESCENDING)], {"name": "ix_impact_snap_dept_cap"}),
+        ],
+        "delay_attributions": [
+            ([("attribution_id", ASCENDING)], {"name": "uq_delay_attr_id", "unique": True}),
+            ([("idempotency_key", ASCENDING)], {"name": "uq_delay_attr_idem", "unique": True}),
+            ([("ticket_id", ASCENDING), ("work_order_id", ASCENDING)], {"name": "ix_delay_attr_ticket_wo"}),
+            ([("primary_department_id", ASCENDING), ("attribution_status", ASCENDING)], {"name": "ix_delay_attr_dept_status"}),
+        ],
+        "scoring_policies": [
+            ([("policy_id", ASCENDING)], {"name": "uq_scoring_pol_id", "unique": True}),
+            ([("version", ASCENDING)], {"name": "uq_scoring_pol_version", "unique": True}),
+            ([("is_active", ASCENDING), ("status", ASCENDING)], {"name": "ix_scoring_pol_active_status"}),
+        ],
+        "evaluation_periods": [
+            ([("period_id", ASCENDING)], {"name": "uq_eval_period_id", "unique": True}),
+            ([("status", ASCENDING), ("starts_at", DESCENDING)], {"name": "ix_eval_period_status_start"}),
+        ],
+        "score_transactions": [
+            ([("tx_id", ASCENDING)], {"name": "uq_score_tx_id", "unique": True}),
+            ([("idempotency_key", ASCENDING)], {"name": "uq_score_tx_idem", "unique": True}),
+            ([("department_id", ASCENDING), ("period_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_score_tx_dept_period"}),
+            ([("grievance_id", ASCENDING), ("work_order_id", ASCENDING)], {"name": "ix_score_tx_grv_wo"}),
+            ([("reverses_tx_id", ASCENDING)], {"name": "ix_score_tx_reverses"}),
+            ([("trigger_event_id", ASCENDING)], {"name": "ix_score_tx_trigger"}),
+        ],
+        "department_score_snapshots": [
+            ([("snapshot_id", ASCENDING)], {"name": "uq_dept_snap_id", "unique": True}),
+            ([("department_id", ASCENDING), ("period_id", ASCENDING)], {"name": "uq_dept_snap_dept_period", "unique": True}),
+            ([("period_id", ASCENDING), ("current_score_bp", DESCENDING)], {"name": "ix_dept_snap_period_score"}),
+        ],
+        "score_review_requests": [
+            ([("review_id", ASCENDING)], {"name": "uq_score_rev_id", "unique": True}),
+            ([("status", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_score_rev_status_created"}),
+            ([("department_id", ASCENDING), ("status", ASCENDING)], {"name": "ix_score_rev_dept_status"}),
+            ([("tx_id", ASCENDING)], {"name": "ix_score_rev_tx_id"}),
+        ],
+        "department_ranking_snapshots": [
+            ([("rank_snapshot_id", ASCENDING)], {"name": "uq_dept_rank_snap_id", "unique": True}),
+            ([("period_id", ASCENDING), ("captured_at", DESCENDING)], {"name": "ix_dept_rank_period_cap"}),
+            ([("department_id", ASCENDING), ("captured_at", DESCENDING)], {"name": "ix_dept_rank_dept_cap"}),
         ],
     }
 

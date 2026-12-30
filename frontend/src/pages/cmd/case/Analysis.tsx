@@ -11,6 +11,8 @@ import {
 import { apiClient, getApiErrorMessage } from '../../../api/client';
 import type { IncidentCluster } from '../../../api/types';
 import { Button, SkeletonCard } from '../../../components/ui/Primitives';
+import { HybridAiAnalysisCard } from '../../../components/intelligence/HybridAiAnalysisCard';
+import { useAuthStore } from '../../../store/auth';
 import { Tr } from '../../../i18n/TranslatorProvider';
 import { formatConfidence, formatPercent } from '../../../utils/formatters';
 import { decision, eligibility, humanize, type CaseRecord } from './model';
@@ -209,6 +211,7 @@ function ClassificationAndPolicy({ c }: { c: CaseRecord }) {
 }
 
 export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) {
+  const { user } = useAuthStore();
   const incident = useQuery({
     queryKey: [...scope, 'incident', c.incident_id],
     enabled: !!c.incident_id,
@@ -241,6 +244,7 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
   return (
     <div className="case-analysis-minimal">
       <PolicyPreview c={c} scope={scope} />
+      <HybridAiAnalysisCard ticketId={c.ticket_id} userRole={user?.role} />
 
       <div className="case-two">
         <PriorityAndDecision c={c} />

@@ -76,11 +76,6 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.district-reconcile-note {
-  margin-left: 6px;
-  font-size: 11px;
-  color: rgb(var(--muted));
-}
 .district-groups-grid {
   display: grid;
   gap: 12px;
@@ -288,7 +283,19 @@
 .district-list {
   padding: 16px;
 }
+
+/* =========================================================
+   Map Canvas Surface Tokens (strictly workspace theme tokens)
+   ========================================================= */
 .district-map {
+  --map-glass: color-mix(in srgb, rgb(var(--surface)) 92%, transparent);
+  --map-glass-hover: rgb(var(--raised));
+  --map-line: rgb(var(--border));
+  --map-ink: rgb(var(--text));
+  --map-muted: rgb(var(--muted));
+  --map-pin-bg: rgb(var(--surface));
+  --map-track: color-mix(in srgb, rgb(var(--muted)) 38%, rgb(var(--raised)));
+  --map-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   min-width: 0;
   position: relative;
   z-index: 0;
@@ -296,31 +303,18 @@
   border-radius: 12px;
   border: 1px solid var(--cc-line);
 }
+.district-map[data-map-surface='dark'] {
+  --map-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
 .district-map .leaflet-container {
-  background: rgb(var(--raised));
-  color: rgb(var(--text));
+  background: rgb(var(--bg));
+  color: var(--map-ink);
   font-family: inherit;
 }
-.district-map .leaflet-control-zoom a,
-.district-tools button,
-.district-caption,
-.district-map .area-label {
-  background: rgb(var(--surface));
-  color: rgb(var(--text));
-  box-shadow: none;
-  border: 1px solid rgb(var(--border));
-}
-.district-map .leaflet-control-zoom a:hover,
-.district-tools button:hover {
-  background: rgb(var(--raised));
-  border-color: rgb(var(--accent));
-}
-.district-map :focus-visible {
-  outline: 2px solid rgb(var(--accent));
-  outline-offset: 2px;
-}
-.district .leaflet-bar {
-  border: none;
+/* Keyless dark-matte OSM styling scoped strictly to the tile pane so heat layer,
+   polygons, markers, pins, rail, controls, and popovers stay completely unfiltered. */
+.district-map.v2f-dark-tiles .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(0.84) contrast(0.96) saturate(0.18);
 }
 .district-map.map-expanded {
   position: fixed;
@@ -328,32 +322,803 @@
   z-index: 90;
   border-radius: 0;
 }
+.district-map :focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+
+/* Smooth canvas heat layer sits above tiles and below polygons/pins */
+.district-heat-canvas {
+  image-rendering: auto;
+  will-change: transform;
+}
+
+/* Scale bar & attribution themed cleanly */
+.district-map .leaflet-bottom.leaflet-left {
+  left: 12px;
+  bottom: 36px;
+}
+.district-map .leaflet-control-scale {
+  margin: 0;
+}
+.district-map .leaflet-control-scale-line {
+  background: var(--map-glass);
+  border: 1px solid var(--map-line);
+  border-top: none;
+  color: var(--map-ink);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 2px 6px;
+  backdrop-filter: blur(10px);
+  text-shadow: none;
+}
+.district-map .leaflet-control-attribution {
+  background: var(--map-glass) !important;
+  color: var(--map-muted) !important;
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-top-left-radius: 6px;
+  border-top: 1px solid var(--map-line);
+  border-left: 1px solid var(--map-line);
+  backdrop-filter: blur(8px);
+}
+.district-map .leaflet-control-attribution a {
+  color: var(--map-ink) !important;
+}
+
+/* Caption badge bottom-left */
+.district-caption {
+  position: absolute;
+  z-index: 450;
+  left: 12px;
+  bottom: 10px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  backdrop-filter: blur(10px);
+}
+
+/* =========================================================
+   Right-side Map Controls (Zoom, Fit, Style, Fullscreen)
+   ========================================================= */
 .district-tools {
   position: absolute;
   top: 12px;
   right: 12px;
   display: grid;
-  gap: 8px;
-  z-index: 600;
+  gap: 6px;
+  z-index: 650;
 }
 .district-tools button {
   display: grid;
   place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  box-shadow: var(--map-shadow);
+  backdrop-filter: blur(12px);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.district-tools button svg {
+  width: 16px;
+  height: 16px;
+}
+.district-tools button:hover {
+  background: var(--map-glass-hover);
+  border-color: rgb(var(--accent));
+}
+.district-style-wrap {
+  position: relative;
+}
+.district-style-menu {
+  position: absolute;
+  top: 0;
+  right: 42px;
+  min-width: 112px;
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--map-glass);
+  border: 1px solid var(--map-line);
+  box-shadow: var(--map-shadow);
+  backdrop-filter: blur(14px);
+}
+.district-style-menu button {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--map-ink);
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  backdrop-filter: none;
+}
+.district-style-menu button:hover {
+  background: var(--map-glass-hover);
+}
+.district-style-menu button[aria-checked='true'] {
+  background: rgb(var(--accent));
+  color: rgb(var(--on-accent));
+}
+
+/* =========================================================
+   Left Collapsible Category & Heat Legend Overlay Rail
+   ========================================================= */
+.district-rail-pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 640;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  box-shadow: var(--map-shadow);
+  backdrop-filter: blur(12px);
+  font-size: 12px;
+  font-weight: 600;
+}
+.district-rail-pill:hover {
+  background: var(--map-glass-hover);
+  border-color: rgb(var(--accent));
+}
+.district-rail-pill svg {
+  width: 15px;
+  height: 15px;
+}
+.district-rail-pill small {
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
+  color: var(--map-ink);
+}
+
+.district-rail {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 640;
+  width: 248px;
+  max-height: calc(100% - 82px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px;
+  border-radius: 10px;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  box-shadow: var(--map-shadow);
+  backdrop-filter: blur(16px);
+  animation: districtPanelReveal 160ms ease-out;
+}
+.district-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.district-rail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--map-ink);
+}
+.district-rail-title svg {
+  width: 15px;
+  height: 15px;
+  color: rgb(var(--ask));
+}
+.district-rail-collapse {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--map-line);
+  background: transparent;
+  color: var(--map-muted);
+}
+.district-rail-collapse:hover {
+  background: var(--map-glass-hover);
+  color: var(--map-ink);
+}
+.district-rail-collapse svg {
+  width: 15px;
+  height: 15px;
+}
+.district-rail-cats {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.district-rail-empty {
+  font-size: 11.5px;
+  color: var(--map-muted);
+  text-align: center;
+  padding: 12px 6px;
+}
+.district-rail-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.district-rail-row:hover {
+  background: color-mix(in srgb, var(--map-ink) 7%, transparent);
+}
+.district-rail-row.is-off {
+  opacity: 0.46;
+}
+.district-rail-cat-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--map-ink);
+}
+.district-rail-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--cat, rgb(var(--text)));
+  background: color-mix(in srgb, var(--cat, rgb(var(--muted))) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cat, rgb(var(--muted))) 28%, var(--map-line));
+}
+.district-rail-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.district-rail-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.district-rail-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--map-ink) 11%, transparent);
+  color: var(--map-ink);
+  flex: none;
+}
+.district-rail-switch {
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--map-track);
+  border: 1px solid var(--map-line);
+  flex: none;
+  display: flex;
+  align-items: center;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.district-rail-switch i {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: rgb(var(--surface));
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+.district-rail-switch[aria-checked='true'] {
+  background: rgb(var(--accent));
+  border-color: rgb(var(--accent));
+}
+.district-rail-switch[aria-checked='true'] i {
+  background: rgb(var(--on-accent));
+  transform: translateX(13px);
+}
+
+.district-rail-legend {
+  padding-top: 9px;
+  border-top: 1px solid var(--map-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.district-rail-legend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--map-ink);
+}
+.district-rail-legend-head small {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--map-muted);
+}
+.district-rail-gradient {
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    #1d4ed8 0%,
+    #2563eb 18%,
+    #06b6d4 36%,
+    #a3e635 55%,
+    #facc15 70%,
+    #f97316 85%,
+    #ef4444 100%
+  );
+  border: 1px solid var(--map-line);
+}
+.district-rail-scale-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--map-muted);
+}
+
+.district-rail-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--map-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--map-muted);
+}
+.district-rail-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--map-line);
+  background: transparent;
+  color: var(--map-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+.district-rail-reset:hover {
+  background: var(--map-glass-hover);
+  border-color: rgb(var(--accent));
+}
+.district-rail-reset svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* =========================================================
+   Category Icon Markers, Numbered Cluster & Incident Badges
+   ========================================================= */
+.district-pin-anchor {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.district-cat-pin {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--map-pin-bg);
+  color: var(--cat, #38bdf8);
+  border: 2px solid var(--cat, #38bdf8);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.36);
+  transition: transform 120ms ease;
+}
+.district-cat-pin:hover {
+  transform: scale(1.12);
+}
+.district-cat-pin.is-approx {
+  border-style: dashed;
+}
+.district-cat-pin-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--pcol, #eab308);
+  border: 1.5px solid var(--map-pin-bg);
+}
+
+.district-cluster-pin {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--pcol, rgb(var(--ask)));
+  color: #ffffff;
+  border: 2px solid rgb(var(--surface));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+  transition: transform 120ms ease;
+}
+.district-cluster-pin:hover {
+  transform: scale(1.08);
+}
+.district-cluster-pin b {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.district-incident-pin {
+  height: 26px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--map-pin-bg);
+  color: var(--cat, rgb(var(--text)));
+  border: 1.5px solid var(--pcol, rgb(var(--ask)));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.district-incident-pin b {
+  color: var(--map-ink);
+}
+
+/* =========================================================
+   Floating Pin / Cluster / Incident Detail Card
+   ========================================================= */
+.district-pin-card {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 660;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 100px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px;
+  border-radius: 10px;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  box-shadow: var(--map-shadow);
+  backdrop-filter: blur(18px);
+  animation: districtPanelReveal 160ms ease-out;
+}
+.district-pin-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.district-pin-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.district-pin-cat-icon {
   width: 32px;
   height: 32px;
   border-radius: 8px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--cat, rgb(var(--text)));
+  background: color-mix(in srgb, var(--cat, rgb(var(--muted))) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cat, rgb(var(--muted))) 28%, var(--map-line));
 }
-.district-caption {
-  position: absolute;
-  z-index: 450;
-  left: 12px;
-  bottom: 12px;
-  padding: 4px 8px;
-  border-radius: 6px;
+.district-pin-cat-icon svg {
+  width: 17px;
+  height: 17px;
+}
+.district-pin-cluster-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: rgb(var(--accent));
+  color: rgb(var(--on-accent));
+  font-size: 13px;
+  font-weight: 700;
+}
+.district-pin-category {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--map-ink);
+  line-height: 1.25;
+}
+.district-pin-id {
   font-size: 11px;
-  font-weight: 500;
+  color: var(--map-muted);
+  margin-top: 2px;
+}
+.district-pin-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--map-line);
+  background: transparent;
+  color: var(--map-muted);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.district-pin-close:hover {
+  background: var(--map-glass-hover);
+  color: var(--map-ink);
+}
+.district-pin-close svg {
+  width: 14px;
+  height: 14px;
+}
+.district-pin-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--map-ink);
+}
+.district-pin-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.district-pin-loc {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--map-muted);
+}
+.district-pin-loc svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.district-pin-loc em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.district-pin-loc em.is-exact {
+  background: color-mix(in srgb, rgb(var(--allow)) 14%, transparent);
+  color: rgb(var(--allow));
+  border: 1px solid color-mix(in srgb, rgb(var(--allow)) 32%, transparent);
+}
+.district-pin-loc em.is-approx {
+  background: color-mix(in srgb, rgb(var(--ask)) 14%, transparent);
+  color: rgb(var(--ask));
+  border: 1px solid color-mix(in srgb, rgb(var(--ask)) 32%, transparent);
+}
+.district-pin-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.district-pin-priority {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--pcol, #eab308);
+  background: color-mix(in srgb, var(--pcol, #eab308) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pcol, #eab308) 38%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.district-pin-priority.is-mini {
+  font-size: 9.5px;
+  padding: 1px 5px;
+}
+.district-pin-status {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--map-ink) 10%, transparent);
+  color: var(--map-ink);
+}
+.district-pin-status.is-chronic {
+  background: color-mix(in srgb, rgb(var(--block)) 14%, transparent);
+  color: rgb(var(--block));
+  border: 1px solid color-mix(in srgb, rgb(var(--block)) 34%, transparent);
+}
+.district-pin-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+  color: var(--map-muted);
+}
+.district-pin-facts span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.district-pin-facts svg {
+  width: 12px;
+  height: 12px;
+}
+.district-pin-cluster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.district-pin-cluster-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--map-line);
+  background: transparent;
+  color: var(--map-ink);
+}
+.district-pin-cluster-item:hover {
+  background: var(--map-glass-hover);
+}
+.district-pin-cluster-item b {
+  font-size: 11.5px;
+  color: var(--map-ink);
+}
+.district-pin-cluster-item small {
+  margin: 0;
+  font-size: 10px;
+  color: var(--map-muted);
+}
+.district-pin-more {
+  font-size: 10.5px;
+  color: var(--map-muted);
+  text-align: center;
+  padding: 4px 0 0;
+}
+.district-pin-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--map-line);
+}
+.district-pin-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgb(var(--accent));
+  color: rgb(var(--on-accent));
+  font-size: 11.5px;
+  font-weight: 700;
+  text-decoration: none;
+  border: 0;
+}
+.district-pin-cta:hover {
+  filter: brightness(0.95);
+}
+.district-pin-cta svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* =========================================================
+   Honest Empty & Approximate-Only Overlays
+   ========================================================= */
+.district-map-empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 620;
+  max-width: min(320px, calc(100% - 32px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  box-shadow: var(--map-shadow);
+  backdrop-filter: blur(14px);
+}
+.district-map-empty svg {
+  width: 18px;
+  height: 18px;
+  color: var(--map-muted);
+}
+.district-map-empty button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--map-line);
+  background: rgb(var(--accent));
+  color: rgb(var(--on-accent));
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.district-approx-pill {
+  position: absolute;
+  top: 12px;
+  right: 56px;
+  z-index: 610;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: calc(100% - 120px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--map-glass);
+  color: rgb(var(--ask));
+  border: 1px solid color-mix(in srgb, rgb(var(--ask)) 35%, var(--map-line));
+  backdrop-filter: blur(12px);
   pointer-events: none;
 }
+
+/* =========================================================
+   Taluka Area Labels
+   ========================================================= */
 .area-anchor {
   background: transparent;
   border: 0;
@@ -370,25 +1135,43 @@
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+  background: var(--map-glass);
+  color: var(--map-ink);
+  border: 1px solid var(--map-line);
+  backdrop-filter: blur(6px);
+}
+.area-label.subtle {
+  opacity: 0.86;
+  height: 21px;
+  font-size: 10px;
 }
 .area-label b {
-  background: color-mix(in srgb, var(--tone) 22%, rgb(var(--surface)));
-  color: rgb(var(--text));
+  background: color-mix(in srgb, var(--tone) 24%, var(--map-pin-bg));
+  color: var(--map-ink);
   border: 1px solid var(--tone);
-  min-width: 20px;
-  height: 20px;
-  line-height: 18px;
+  min-width: 19px;
+  height: 19px;
+  line-height: 17px;
   text-align: center;
   border-radius: 999px;
 }
+.area-label.subtle b {
+  min-width: 17px;
+  height: 17px;
+  line-height: 15px;
+}
 .district-map .area-label.hot {
   border-color: var(--tone);
-  box-shadow: none;
 }
 .area-label.selected,
 .area-label:hover {
   outline: 2px solid rgb(var(--accent));
+  opacity: 1;
 }
+
+/* =========================================================
+   Area Grievances List & Bottom Summary Panels
+   ========================================================= */
 .district-items {
   min-height: 0;
   overflow: auto;
@@ -517,6 +1300,9 @@
     grid-template-columns: minmax(0, 1fr) 265px;
     height: clamp(500px, 64vh, 620px);
   }
+  .district-rail {
+    width: 224px;
+  }
   .district-bottom {
     grid-template-columns: 1fr 1fr;
   }
@@ -537,6 +1323,22 @@
   .district-map.map-expanded {
     height: auto;
   }
+  .district-rail {
+    width: min(244px, calc(100% - 64px));
+    max-height: calc(100% - 90px);
+  }
+  .district-pin-card {
+    left: 12px;
+    right: 12px;
+    bottom: 44px;
+    width: auto;
+  }
+  .district-approx-pill {
+    top: 52px;
+    left: 12px;
+    right: auto;
+    max-width: calc(100% - 24px);
+  }
   .district-list {
     height: 380px;
   }
@@ -553,5 +1355,18 @@
   }
   .district-metrics > div {
     min-width: 74px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .district-rail,
+  .district-pin-card,
+  .district-groups-grid {
+    animation: none;
+  }
+  .district-cat-pin,
+  .district-cluster-pin,
+  .district-rail-switch,
+  .district-rail-switch i {
+    transition: none;
   }
 }
