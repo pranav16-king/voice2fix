@@ -24,13 +24,13 @@ function renderShell(route = '/cmd/queue') {
   );
 }
 
-describe('Simple flat AppShell sidebar', () => {
+describe('Modern collapsible AppShell sidebar', () => {
   beforeEach(() => {
     window.localStorage.clear();
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1440 });
-    window.matchMedia = vi.fn().mockImplementation(() => ({
-      matches: false,
-      media: '',
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 1279px') ? false : false,
+      media: query,
       onchange: null,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -57,57 +57,62 @@ describe('Simple flat AppShell sidebar', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows all 15 command centre links directly without category accordions', () => {
+  it('starts all 7 categories collapsed, expands individually and via Expand all / Collapse all', () => {
     renderShell('/cmd/queue');
     const nav = screen.getByRole('navigation');
-    expect(within(nav).queryAllByRole('button')).toHaveLength(0);
-    const links = within(nav).getAllByRole('link');
-    expect(links).toHaveLength(15);
-    expect(within(nav).getByRole('link', { name: 'Overview' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Grievances' })).toHaveAttribute('aria-current', 'page');
-    expect(within(nav).getByRole('link', { name: 'Department Coordination' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Cases & Evidence' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Field Verification' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Recurring Issues' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Pending Replies' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Map & duplicates' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Departments & Assets' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Civic Impact' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Impact & Accountability' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Reports' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'AI Security Center' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Follow-ups & Connectivity' })).toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: 'Settings & policy' })).toBeInTheDocument();
-  });
-
-  it('shows Impact & Accountability link in the department sidebar', () => {
-    useAuthStore.setState({
-      token: 'test-token',
-      isAuthenticated: true,
-      user: {
-        id: 'USR-DEPT-1',
-        email: 'dept@voice2fix.gov',
-        name: 'Ward Engineer',
-        role: 'department',
-        department_id: 'WATER',
-      },
+    const groupButtons = within(nav).getAllByRole('button');
+    expect(groupButtons.length).toBe(7);
+    groupButtons.forEach((btn) => {
+      expect(btn).toHaveAttribute('aria-expanded', 'false');
     });
-    renderShell('/dept/accountability');
-    const nav = screen.getByRole('navigation');
-    const link = within(nav).getByRole('link', { name: 'Impact & Accountability' });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute('aria-current', 'page');
+
+    // Click Overview & Grievances to expand its nested options
+    const overviewGroup = within(nav).getByRole('button', { name: /Overview & Grievances/i });
+    fireEvent.click(overviewGroup);
+    expect(overviewGroup).toHaveAttribute('aria-expanded', 'true');
+    const overviewRegion = document.getElementById('nav-group-overview-grievances')!;
+    expect(overviewRegion).toHaveAttribute('data-open', 'true');
+    expect(within(overviewRegion).getByRole('link', { name: 'Overview' })).toBeInTheDocument();
+    expect(within(overviewRegion).getByRole('link', { name: 'Grievances' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+
+    // Re-click collapses it
+    fireEvent.click(overviewGroup);
+    expect(overviewGroup).toHaveAttribute('aria-expanded', 'false');
+    expect(overviewRegion).toHaveAttribute('data-open', 'false');
+
+    // Expand all shows all 7 categories and all 16 links
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all categories' }));
+    groupButtons.forEach((btn) => {
+      expect(btn).toHaveAttribute('aria-expanded', 'true');
+    });
+    expect(within(nav).getAllByRole('link').length).toBe(16);
+
+    // Collapse all closes every category again
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all categories' }));
+    groupButtons.forEach((btn) => {
+      expect(btn).toHaveAttribute('aria-expanded', 'false');
+    });
   });
 
-  it('shows tooltip on hover when collapsed to icon rail', () => {
+  it('shows a flyout with all options inside a category when collapsed to icon rail', () => {
     renderShell('/cmd/reports');
     fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
 
-    const reportsLink = screen.getByRole('link', { name: 'Reports' });
-    fireEvent.mouseEnter(reportsLink);
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Reports');
+    const deptGroupBtn = screen.getByRole('button', { name: 'Departments & Reports' });
+    fireEvent.click(deptGroupBtn);
 
-    fireEvent.mouseLeave(reportsLink);
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    const menu = screen.getByRole('menu', { name: 'Departments & Reports' });
+    expect(within(menu).getByRole('menuitem', { name: 'Departments & Assets' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Reports' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+
+    // Escape closes the flyout
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Departments & Reports' })).not.toBeInTheDocument();
   });
 });

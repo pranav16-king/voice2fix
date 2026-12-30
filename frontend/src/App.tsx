@@ -20,6 +20,7 @@ const TaskCoordinationPage = lazy(() => import('./pages/TaskCoordinationPage'));
 const FieldVerificationPage = lazy(() => import('./pages/FieldVerificationPage'));
 const RecurringIssuesPage = lazy(() => import('./pages/RecurringIssuesPage'));
 const CivicImpactDashboard = lazy(() => import('./pages/dept/CivicImpactDashboard'));
+const ParentCasesPage = lazy(() => import('./pages/ParentCasesPage'));
 const PendingRepliesPage = lazy(() => import('./pages/PendingRepliesPage'));
 const OverviewPage = lazy(() =>
   import('./pages/cmd/OverviewPage').then((m) => ({ default: m.OverviewPage })),
@@ -115,6 +116,7 @@ export const App: React.FC = () => {
           <Route path="/dept/verification" element={<FieldVerificationPage />} />
           <Route path="/dept/recurring" element={<RecurringIssuesPage />} />
           <Route path="/dept/replies" element={<PendingRepliesPage />} />
+          <Route path="/dept/parent-cases" element={<ParentCasesPage />} />
           <Route path="/dept/civic-impact" element={<CivicImpactDashboard />} />
           <Route path="/dept/geo" element={<DepartmentPortalPage view="geo" />} />
           <Route path="/dept/analytics" element={<DepartmentPortalPage view="analytics" />} />
@@ -131,6 +133,7 @@ export const App: React.FC = () => {
           <Route path="/cmd/verification" element={<FieldVerificationPage />} />
           <Route path="/cmd/recurring" element={<RecurringIssuesPage />} />
           <Route path="/cmd/replies" element={<PendingRepliesPage />} />
+          <Route path="/cmd/parent-cases" element={<ParentCasesPage />} />
           <Route path="/cmd/civic-impact" element={<CivicImpactDashboard />} />
           <Route path="/cmd/queue" element={<ReviewQueuePage />} />
           <Route path="/cmd/cases" element={<CaseDetailPage />} />

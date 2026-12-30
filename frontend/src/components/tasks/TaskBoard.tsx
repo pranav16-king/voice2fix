@@ -90,6 +90,7 @@ export const STATUS_LABEL: Record<string, string> = {
   AWAITING_DEPARTMENT: 'Awaiting departments',
   PARTIALLY_COMPLETED: 'Partly completed',
   AWAITING_SENIOR_REVIEW: 'Senior Review Required',
+  AWAITING_PARENT_APPROVAL: 'Awaiting Parent Approval',
   RESOLVED: 'Resolved',
   PENDING: 'Transfer Pending',
   ACCEPTED: 'Accepted',
