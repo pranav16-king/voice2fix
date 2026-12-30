@@ -27,10 +27,13 @@ from app.core.rbac import (
 )
 from app.db.models import CategoryMaster, Department, PolicyConfig, Ticket, WorkOrder
 from app.services.multi_issue_extractor import combine_required_fields, extract_multi_issues
+from app.services.missing_information import MissingInformationError, pending_fields, submit_answers
 from app.services.orchestrator import (
     OrchestrationError,
     add_issue_to_grievance,
     apply_orchestration_policy,
+    orchestration_policy_history,
+    rollback_orchestration_policy,
     approve_routing,
     assign_work_order,
     close_parent_grievance,
@@ -645,6 +648,39 @@ def get_grievance_work_orders(
     }
 
 
+class MissingAnswersRequest(BaseModel):
+    answers: dict[str, str | int | float | bool] = Field(max_length=20)
+
+
+@router.get("/grievances/{ticket_id}/missing-information")
+def get_missing_information(
+    ticket_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    ticket = _get_ticket_or_404(db, ticket_id)
+    _enforce_ticket_read_access(db, ticket, user)
+    return {"ticket_id": ticket_id, "fields": pending_fields(db, ticket)}
+
+
+@router.post("/grievances/{ticket_id}/missing-information")
+def answer_missing_information(
+    ticket_id: str,
+    body: MissingAnswersRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Only the citizen who raised the grievance can answer for it."""
+    ticket = _get_ticket_or_404(db, ticket_id)
+    if ticket.user_id != user.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the person who raised this grievance can answer.")
+    try:
+        remaining = submit_answers(db, ticket, body.answers, actor=user)
+    except MissingInformationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"ticket_id": ticket_id, "fields": remaining}
+
+
 @router.get("/grievances/{ticket_id}/dependencies")
 def get_grievance_dependencies(
     ticket_id: str,
@@ -973,6 +1009,32 @@ def get_orchestration_policy_endpoint(
         "updated_by": cfg.updated_by if cfg else None,
         "policy": policy,
     }
+
+
+@router.get("/policies/history")
+def orchestration_policy_history_endpoint(
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    del user
+    return orchestration_policy_history(db)
+
+
+class PolicyRollbackRequest(BaseModel):
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/policies/rollback")
+def rollback_orchestration_policy_endpoint(
+    body: PolicyRollbackRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        raw = rollback_orchestration_policy(db, actor=user, note=body.note)
+    except OrchestrationError as exc:
+        _raise_http(exc)
+    return _policy_diff_response(raw, applied=True)
 
 
 @router.post("/policies/preview")

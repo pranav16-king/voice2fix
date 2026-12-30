@@ -24,6 +24,8 @@ import { getApiErrorMessage } from '../../api/client';
 import {
   addGrievanceIssue,
   applyOrchestrationPolicy,
+  getPolicyHistory,
+  rollbackOrchestrationPolicy,
   approveRouting,
   closeGrievance,
   getOrchestration,
@@ -294,6 +296,13 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
     retry: false,
   });
 
+  const historyQuery = useQuery({
+    queryKey: ['orchestration-policy-history', user?.id, user?.role],
+    queryFn: ({ signal }) => getPolicyHistory(signal),
+    enabled: tab === 'policy',
+    retry: false,
+  });
+
   const policyObject = useMemo(() => {
     const raw = policyQuery.data;
     if (!raw) return null;
@@ -435,6 +444,30 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
     }
   };
 
+  const nextPolicyVersion = () => {
+    const current = String(policyObject?.policy_version ?? '');
+    const number = Number(/^v(\d+)/i.exec(current)?.[1]);
+    return Number.isFinite(number) ? `V${number + 1}` : null;
+  };
+
+  const handleRollbackPolicy = async () => {
+    if (!window.confirm('Restore the previous policy as a new version?')) return;
+    setPolicyBusy(true);
+    try {
+      setPolicyApplyResult(await rollbackOrchestrationPolicy(policyNote.trim() || undefined));
+      setPolicyPreview(null);
+      setPolicyError('');
+      setPolicyDraftDirty(false);
+      await cache.invalidateQueries({ queryKey: ['orchestration-policy'] });
+      await cache.invalidateQueries({ queryKey: ['orchestration-policy-history'] });
+      await refreshAll();
+    } catch (err) {
+      setPolicyError(getApiErrorMessage(err, 'Policy rollback failed'));
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
+
   const handlePreviewPolicy = async () => {
     const parsed = parsePolicyDraft();
     if (!parsed) return;
@@ -462,6 +495,7 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
       setPolicyNote('');
       setPolicyDraftDirty(false);
       await cache.invalidateQueries({ queryKey: ['orchestration-policy'] });
+      await cache.invalidateQueries({ queryKey: ['orchestration-policy-history'] });
       await refreshAll();
     } catch (err) {
       setPolicyError(getApiErrorMessage(err, 'Policy apply failed'));
@@ -1843,6 +1877,33 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
                     <Tr text="Reset to active" />
                   </Button>
                 )}
+                {isAdmin && nextPolicyVersion() && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={policyBusy}
+                    onClick={() => {
+                      setPolicyDraft(
+                        JSON.stringify({ ...policyObject, policy_version: nextPolicyVersion() }, null, 2),
+                      );
+                      setPolicyDraftDirty(true);
+                      setPolicyError('');
+                      setPolicyPreview(null);
+                    }}
+                  >
+                    <Tr text="Edit as next version" />
+                  </Button>
+                )}
+                {isAdmin && (historyQuery.data?.applied?.length ?? 0) > 0 && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={policyBusy}
+                    onClick={() => void handleRollbackPolicy()}
+                  >
+                    <Tr text="Roll back to previous" />
+                  </Button>
+                )}
               </div>
 
               {isSenior ? (
@@ -1901,6 +1962,18 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
                     {policyObject ? JSON.stringify(policyObject, null, 2) : '—'}
                   </pre>
                 </div>
+              )}
+
+              {(historyQuery.data?.applied?.length ?? 0) > 0 && (
+                <ul aria-label="Policy version history" className="flex flex-col gap-0.5 text-[12px] text-muted">
+                  {historyQuery.data?.applied.map((entry) => (
+                    <li key={entry.config_version} className="tabular-nums">
+                      <span className="font-mono-code text-ink">{entry.policy_version}</span>
+                      {entry.activated_at ? ` · ${formatIstShort(entry.activated_at)}` : ''} · {entry.author}
+                      {entry.note ? ` · ${entry.note}` : ''}
+                    </li>
+                  ))}
+                </ul>
               )}
 
               {policyError && (

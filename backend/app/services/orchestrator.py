@@ -20,6 +20,7 @@ from app.core.audit import log_ai_audit, log_human_audit
 from app.core.mongo import next_sequence
 from app.core.mongo_orm import DuplicateRecordError, Session, coerce_utc_datetime, desc, utc_now
 from app.core.redact import redact_text
+from app.core.mongo import get_mongo_database
 from app.db.models import (
     CategoryMaster,
     Department,
@@ -33,11 +34,14 @@ from app.db.models import (
     WorkOrderEvidence,
 )
 from app.services import tasks as task_engine, work_order_bridge
+from app.services.policy_schema import validate_field_definitions
 from app.services.multi_issue_extractor import (
     CANONICAL_CATEGORY_TO_ID,
     ID_TO_CANONICAL_CATEGORY,
     combine_required_fields,
     extract_multi_issues,
+    _FIELD_QUESTIONS,
+    _canonical_field_name,
 )
 
 # ---------------------------------------------------------------------------
@@ -690,6 +694,17 @@ def recalculate_blocked_ready(db: Session, ticket_id: str) -> list[WorkOrder]:
 # ---------------------------------------------------------------------------
 
 
+_POLICY_KEYS = {
+    "policy_version", "multi_department_enabled", "routing", "escalation_thresholds",
+    "pause_sla_when_blocked", "closure_rule", "rules", "dependency_rules", "field_definitions",
+}
+_RULE_KEYS = {
+    "category_id", "category", "department_id", "department", "task_type", "sla_hours",
+    "required_fields", "is_sensitive",
+}
+_BUILTIN_FIELDS = set(_FIELD_QUESTIONS) | {"location", "description", "landmark", "nearest_landmark", "district", "area"}
+
+
 def _build_default_orchestration_policy(db: Session) -> dict[str, Any]:
     depts = _active_departments(db)
     dept_by_id = {d.department_id: d for d in depts}
@@ -741,8 +756,11 @@ def _rule_identity_key(rule: dict[str, Any]) -> str:
 
 def get_active_orchestration_policy(db: Session) -> dict[str, Any]:
     """Read latest PolicyConfig and overlay config_json['orchestration'] onto live DB defaults."""
+    return _merged_policy(db, db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).first())
+
+
+def _merged_policy(db: Session, cfg: PolicyConfig | None) -> dict[str, Any]:
     defaults = _build_default_orchestration_policy(db)
-    cfg = db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).first()
     if cfg is None or not isinstance(cfg.config_json, dict):
         return defaults
     stored = cfg.config_json.get("orchestration")
@@ -795,6 +813,8 @@ def get_active_orchestration_policy(db: Session) -> dict[str, Any]:
 
     if "dependency_rules" in stored and isinstance(stored["dependency_rules"], list):
         merged["dependency_rules"] = copy.deepcopy(stored["dependency_rules"])
+    if isinstance(stored.get("field_definitions"), list):
+        merged["field_definitions"] = copy.deepcopy(stored["field_definitions"])
 
     return merged
 
@@ -814,6 +834,17 @@ def validate_orchestration_policy(db: Session, policy: dict[str, Any]) -> list[s
     version = str(policy.get("policy_version") or "").strip()
     if not version:
         errors.append("policy_version must be a non-empty string.")
+    elif _version_number(version) is None:
+        errors.append("policy_version must look like V2, V3, V4.")
+
+    unknown = sorted(set(policy) - _POLICY_KEYS)
+    if unknown:
+        errors.append(f"Unknown policy key(s): {', '.join(unknown)}.")
+
+    definitions = policy.get("field_definitions", [])
+    errors.extend(validate_field_definitions(definitions))
+    defined = {d.get("name") for d in definitions if isinstance(d, dict)} if isinstance(definitions, list) else set()
+    known_fields = _BUILTIN_FIELDS | defined
 
     routing = policy.get("routing")
     if routing is not None:
@@ -867,7 +898,21 @@ def validate_orchestration_policy(db: Session, policy: dict[str, Any]) -> list[s
                 sla_hours = rule.get("sla_hours")
                 if isinstance(sla_hours, bool) or not isinstance(sla_hours, int) or not (1 <= sla_hours <= 8760):
                     errors.append(f"rules[{idx}].sla_hours must be an integer between 1 and 8760.")
+                unknown = sorted(set(rule) - _RULE_KEYS)
+                if unknown:
+                    errors.append(f"rules[{idx}] has unknown key(s): {', '.join(unknown)}.")
                 req_fields = rule.get("required_fields")
+                if isinstance(req_fields, list):
+                    undefined = sorted(
+                        str(f) for f in req_fields
+                        if isinstance(f, str) and f.strip()
+                        and f not in known_fields and _canonical_field_name(f) not in known_fields
+                    )
+                    if undefined:
+                        errors.append(
+                            f"rules[{idx}] requires undefined field(s): {', '.join(undefined)}. "
+                            "Add them to field_definitions."
+                        )
                 if req_fields is not None:
                     if not isinstance(req_fields, list) or not all(isinstance(f, str) and f.strip() for f in req_fields):
                         errors.append(f"rules[{idx}].required_fields must be a list of non-empty strings.")
@@ -2791,10 +2836,34 @@ def _collect_existing_ticket_fields(ticket: Ticket, wo: WorkOrder) -> tuple[dict
 
     text_parts = [
         ticket.description_scrubbed or ticket.description or "",
-        wo.source_context or "",
+        (wo.source_context if wo is not None else "") or "",
         *_flatten_snapshot_values(snap),
     ]
     return collected, " ".join(p for p in text_parts if p).strip()
+
+
+def _version_number(version: Any) -> int | None:
+    match = re.fullmatch(r"[Vv](\d+)(?:[-.][A-Za-z0-9-]+)?", str(version or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def _version_check(
+    new_policy: dict[str, Any], latest: PolicyConfig | None, current: dict[str, Any]
+) -> tuple[str | None, bool]:
+    """Return ``(ordering error, already applied)``. Versions advance one at a time."""
+    active = str(current.get("policy_version") or "V1")
+    proposed = str(new_policy.get("policy_version") or "").strip()
+    old, new = _version_number(active), _version_number(proposed)
+    stored = (latest.config_json or {}).get("orchestration") if latest is not None else None
+    if proposed == active and (new_policy == stored or new_policy == current):
+        return None, True
+    if old is None or new is None or new == old + 1:
+        return None, False
+    if new == old:
+        return (f"{active} is already active with different content. Use V{old + 1} for changes.", False)
+    if new < old:
+        return (f"{proposed} is older than the active {active}. Apply V{old + 1}, or use rollback.", False)
+    return (f"Apply V{old + 1} before {proposed}.", False)
 
 
 def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, Any]:
@@ -2804,9 +2873,15 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
     cur_cfg_ver = latest_cfg.version if latest_cfg else 0
     next_cfg_ver = cur_cfg_ver + 1
 
-    if errors:
+    conflict, already_applied = (None, False) if errors else _version_check(new_policy, latest_cfg, cur_policy)
+    if conflict:
+        errors = [conflict]
+
+    if errors or already_applied:
         return {
-            "valid": False,
+            "valid": not errors,
+            "conflict": bool(conflict),
+            "already_applied": already_applied,
             "errors": errors,
             "current_version": cur_policy.get("policy_version", "V1"),
             "next_version": str(new_policy.get("policy_version") or f"V{next_cfg_ver}"),
@@ -2832,9 +2907,14 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
     affected_ticket_ids: set[str] = set()
     unchanged_count = 0
 
+    ticket_ops: list[dict[str, Any]] = []
+    task_ops: list[dict[str, Any]] = []
+
     for ticket in open_tickets:
         wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
+        _plan_task_changes(db, new_policy, ticket, task_ops, changes, affected_ticket_ids)
         if not wos:
+            _plan_ticket_change(db, new_policy, ticket, ticket_ops, changes, affected_ticket_ids)
             continue
         issues = db.query(GrievanceIssue).filter(GrievanceIssue.grievance_id == ticket.ticket_id).all()
         issues_by_id = {i.issue_id: i for i in issues}
@@ -2898,6 +2978,12 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
             status_changed = False
             if missing_fields and _is_routing_approved(wo) and cur_status in {STATUS_READY, STATUS_ASSIGNED}:
                 new_status = STATUS_AWAITING_INFORMATION
+                status_changed = True
+            elif (
+                not missing_fields and cur_status == STATUS_AWAITING_INFORMATION
+                and "requires missing field(s)" in str(wo.notes or "")
+            ):
+                new_status = STATUS_READY
                 status_changed = True
 
             if not (dept_changed or sla_changed or status_changed):
@@ -3009,9 +3095,149 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
         "affected_work_orders": len(ops),
         "unchanged_work_orders": unchanged_count,
         "changes": changes,
+        "_ticket_ops": ticket_ops,
+        "_task_ops": task_ops,
         "_ops": ops,
         "_dep_ops": dep_ops,
     }
+
+
+def _apply_task_changes(db: Session, ops: list[dict[str, Any]], version: str, actor: User) -> None:
+    by_ticket: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for op in ops:
+        by_ticket[op["ticket_id"]].append(op)
+    for ticket_id, items in by_ticket.items():
+        ticket = db.get(Ticket, ticket_id)
+
+        def change(doc: dict[str, Any], events: list[dict], items: list[dict[str, Any]] = items) -> None:
+            for op in items:
+                task = task_engine.find_task(doc, op["task_id"])
+                previous = {k: task[k] for k in ("department_id", "department", "owner_user_id", "owner_label", "deadline")}
+                if op["department_id"]:
+                    dept = db.get(Department, op["department_id"])
+                    owner = task_engine._owner_for(db, dept.department_id)
+                    task.update(department_id=dept.department_id, department=dept.department_name,
+                                owner_user_id=owner.user_id if owner else None,
+                                owner_label=owner.full_name if owner else f"{dept.department_name} - Duty Officer",
+                                trail=[*task["trail"], dept.department_id])
+                if op["due_at"]:
+                    task.update(deadline=op["due_at"].isoformat(), sla_days=None)
+                task["updated_at"] = utc_now().isoformat()
+                task_engine._event(events, "TASK_ASSIGNED" if op["department_id"] else "TASK_UPDATED", actor,
+                                   f"{task['title']}: changed by policy {version}.", task, previous=previous)
+
+        task_engine._mutate(db, ticket, change, actor=actor)
+
+
+def orchestration_policy_history(db: Session) -> dict[str, Any]:
+    """Applied policy versions (newest first) and recently rejected updates."""
+    applied = []
+    for cfg in db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).all():
+        extra = cfg.config_json if isinstance(cfg.config_json, dict) else {}
+        meta = extra.get("orchestration_meta") or {}
+        orch = extra.get("orchestration")
+        if not isinstance(orch, dict) or meta.get("config_version", cfg.version) != cfg.version:
+            continue
+        applied.append({
+            "config_version": cfg.version,
+            "policy_version": orch.get("policy_version"),
+            "activated_at": _iso(coerce_utc_datetime(cfg.created_at)),
+            "author": cfg.updated_by,
+            **{k: meta.get(k) for k in ("note", "rollback_of", "affected_grievances", "affected_work_orders")},
+        })
+    rejected = [
+        {"policy_version": d["policy_version"], "errors": d["errors"], "author": d["actor_id"], "at": _iso(coerce_utc_datetime(d["at"]))}
+        for d in get_mongo_database()["policy_update_rejections"].find({}).sort("at", -1).limit(20)
+    ]
+    return {"applied": applied, "rejected": rejected}
+
+
+def rollback_orchestration_policy(db: Session, *, actor: User, note: str = "") -> dict[str, Any]:
+    """Restore the content of the previously active policy as a new, higher version."""
+    history = orchestration_policy_history(db)["applied"]
+    if not history:
+        raise OrchestrationError("There is no applied policy to roll back.", 409)
+    active = get_active_orchestration_policy(db)
+    previous_cfg = db.get(PolicyConfig, history[1]["config_version"]) if len(history) > 1 else None
+    restored = _merged_policy(db, previous_cfg)
+    from_version = str(restored["policy_version"])
+    restored["policy_version"] = f"V{(_version_number(active['policy_version']) or 1) + 1}"
+    return apply_orchestration_policy(
+        db, restored, actor=actor, note=note or f"Rollback to {from_version}", rollback_of=from_version
+    )
+
+
+def _rule_target(
+    db: Session, new_policy: dict[str, Any], category_id: str | None, department_id: str | None
+) -> tuple[Department, int] | None:
+    """Department and SLA hours the *uploaded* rules name for this kind of work, if they name it."""
+    row = db.get(CategoryMaster, category_id or "")
+    rule = _find_rule_for_issue(
+        new_policy,
+        category=_canonical_code_for_category_row(row) if row else None,
+        category_id=category_id,
+        department_id=department_id,
+    )
+    if rule is None:
+        return None
+    dept = _resolve_department(db, rule.get("department_id") or rule.get("department"))
+    return (dept, int(rule["sla_hours"])) if dept else None
+
+
+def _due(created: datetime, hours: int, current: datetime | None) -> datetime | None:
+    """New deadline from the original submission, or None when nothing changes."""
+    due = created + timedelta(hours=hours)
+    return None if current and abs((current - due).total_seconds()) < 1 else due
+
+
+def _plan_ticket_change(db, new_policy, ticket, ops, changes, affected) -> None:
+    """Open grievances that have no work orders."""
+    if str(ticket.status or "").upper() in {"RESOLVED", "RESOLVED_PENDING_CITIZEN", "CLOSED_AUTO", "COMPLETED"}:
+        return
+    target = _rule_target(db, new_policy, ticket.category_id, ticket.department_id)
+    if target is None:
+        return
+    dept, hours = target
+    created = coerce_utc_datetime(ticket.created_at) or utc_now()
+    due = _due(created, hours, coerce_utc_datetime(ticket.sla_deadline))
+    # a restricted grievance stays with the cell that holds it
+    move = dept.department_id != ticket.department_id and not (ticket.sensitive or ticket.restricted)
+    if not (due or move):
+        return
+    diff: dict[str, Any] = {"ticket_id": ticket.ticket_id}
+    if move:
+        diff["department_id"] = {"from": ticket.department_id, "to": dept.department_id}
+    if due:
+        diff["due_at"] = {"from": _iso(coerce_utc_datetime(ticket.sla_deadline)), "to": due.isoformat()}
+    changes.append(diff)
+    affected.add(ticket.ticket_id)
+    ops.append({"ticket_id": ticket.ticket_id, "department_id": dept.department_id if move else None,
+                "due_at": due, "hours": hours, "diff": diff})
+
+
+def _plan_task_changes(db, new_policy, ticket, ops, changes, affected) -> None:
+    """Departmental tasks that are not mirrored from a work order (those follow their work order)."""
+    for task in (task_engine.load(ticket.ticket_id) or {}).get("tasks", []):
+        if task.get("work_order_id") or task["status"] in {task_engine.COMPLETED, task_engine.CANCELLED}:
+            continue
+        target = _rule_target(db, new_policy, task.get("category_id"), task["department_id"])
+        if target is None:
+            continue
+        dept, hours = target
+        created = datetime.fromisoformat(task["created_at"])
+        due = _due(created, hours, datetime.fromisoformat(task["deadline"]))
+        move = dept.department_id != task["department_id"] and not (ticket.sensitive or ticket.restricted)
+        if not (due or move):
+            continue
+        diff: dict[str, Any] = {"ticket_id": ticket.ticket_id, "task_id": task["task_id"]}
+        if move:
+            diff["department_id"] = {"from": task["department_id"], "to": dept.department_id}
+        if due:
+            diff["due_at"] = {"from": task["deadline"], "to": due.isoformat()}
+        changes.append(diff)
+        affected.add(ticket.ticket_id)
+        ops.append({"ticket_id": ticket.ticket_id, "task_id": task["task_id"],
+                    "department_id": dept.department_id if move else None, "due_at": due})
 
 
 def preview_policy_impact(db: Session, new_policy: dict[str, Any]) -> dict[str, Any]:
@@ -3026,6 +3252,7 @@ def apply_orchestration_policy(
     *,
     actor: User,
     note: str = "",
+    rollback_of: str | None = None,
 ) -> dict[str, Any]:
     """Validate, version, and selectively migrate only affected open work orders under a new policy."""
     actor_id, actor_role, _ = _actor_info(actor)
@@ -3034,11 +3261,20 @@ def apply_orchestration_policy(
 
     plan = _plan_policy_changes(db, new_policy)
     if not plan["valid"]:
+        # Written outside the request session so that the rejection survives its rollback.
+        get_mongo_database()["policy_update_rejections"].insert_one({
+            "policy_version": str(new_policy.get("policy_version") or "")[:40],
+            "errors": plan["errors"][:20],
+            "actor_id": actor_id,
+            "at": utc_now(),
+        })
         raise OrchestrationError(
             "; ".join(plan["errors"]) or "Invalid orchestration policy.",
-            422,
+            409 if plan.get("conflict") else 422,
             details={"errors": plan["errors"]},
         )
+    if plan.get("already_applied"):
+        return {**{k: v for k, v in plan.items() if not k.startswith("_")}, "duplicate_work_orders_created": 0}
 
     latest_cfg = db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).first()
     next_cfg_ver = (latest_cfg.version if latest_cfg else 0) + 1
@@ -3047,6 +3283,13 @@ def apply_orchestration_policy(
 
     base_extra = copy.deepcopy(latest_cfg.config_json) if (latest_cfg and isinstance(latest_cfg.config_json, dict)) else {}
     base_extra["orchestration"] = stored_orch
+    base_extra["orchestration_meta"] = {
+        "config_version": next_cfg_ver,
+        "note": note[:1000],
+        "rollback_of": rollback_of,
+        "affected_grievances": plan["affected_grievances"],
+        "affected_work_orders": plan["affected_work_orders"],
+    }
 
     new_cfg = PolicyConfig(
         version=next_cfg_ver,
@@ -3082,7 +3325,8 @@ def apply_orchestration_policy(
             missing_txt = ", ".join(op["missing_fields"])
             wo.notes = _append_note(
                 wo.notes,
-                f"Policy {plan['next_version']} requires missing field(s): {missing_txt}",
+                f"Policy {plan['next_version']} requires missing field(s): {missing_txt}" if missing_txt
+                else f"Policy {plan['next_version']} no longer requires more information",
             )
         wo.policy_version = op["policy_version"]
         wo.updated_at = now
@@ -3099,6 +3343,25 @@ def apply_orchestration_policy(
             is_mandatory=dep_op["is_mandatory"],
         )
         affected_tids.add(dep_op["ticket_id"])
+
+    for op in plan["_ticket_ops"]:
+        ticket = db.get(Ticket, op["ticket_id"])
+        if ticket is None:
+            continue
+        previous = f"department {ticket.department_id}, deadline {_iso(coerce_utc_datetime(ticket.sla_deadline))}"
+        if op["department_id"]:
+            dept = db.get(Department, op["department_id"])
+            ticket.department_id, ticket.department = dept.department_id, dept.department_name
+        if op["due_at"]:
+            ticket.sla_deadline = op["due_at"]
+            ticket.sla_days = max(1, -(-op["hours"] // 24))
+        ticket.policy_version = plan["next_version"]
+        ticket.updated_at = now
+        _append_timeline(
+            db, ticket=ticket, event_type="POLICY_MIGRATED", actor=_audit_actor_type(actor_role),
+            actor_id=actor_id, actor_role=actor_role, status_from=ticket.status, status_to=ticket.status,
+            reasoning=f"Policy {plan['next_version']} applied. Previously {previous}.", details=op["diff"],
+        )
 
     db.flush()
     for tid in sorted(affected_tids):
@@ -3139,6 +3402,7 @@ def apply_orchestration_policy(
         commit=False,
     )
     db.commit()
+    _apply_task_changes(db, plan["_task_ops"], plan["next_version"], actor)
 
     result = {k: v for k, v in plan.items() if not k.startswith("_")}
     result.update({

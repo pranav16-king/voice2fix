@@ -21,6 +21,7 @@ import '../dashboard/dashboard_models.dart';
 import '../dashboard/dashboard_provider.dart';
 import '../shell/main_shell_screen.dart';
 import 'escalation_card.dart';
+import 'missing_information_card.dart';
 import 'task_progress_card.dart';
 
 /// Grievance Detail Sheet (`/complaint/:id`) styled after HealthOS lavender sheet
@@ -44,6 +45,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   GrievanceTicket? _ticket;
   Map<String, dynamic>? _escalation;
   Map<String, dynamic>? _tasks;
+  List<Map<String, dynamic>> _missing = const <Map<String, dynamic>>[];
   List<TimelineEvent> _timeline = const <TimelineEvent>[];
   bool _isLoading = true;
   bool _isSubmittingAction = false;
@@ -110,6 +112,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     final api = ref.read(apiClientProvider);
     unawaited(_loadEscalation());
     unawaited(_loadTasks());
+    unawaited(_loadMissing());
     GrievanceTicket? loadedTicket;
     List<TimelineEvent> loadedTimeline = const <TimelineEvent>[];
     String? errMsg;
@@ -188,6 +191,36 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
         setState(() => _tasks = data);
       }
     } catch (_) {}
+  }
+
+  List<Map<String, dynamic>> _fieldsOf(dynamic data) =>
+      data is Map<String, dynamic>
+          ? (data['fields'] as List<dynamic>? ?? const <dynamic>[])
+              .whereType<Map<String, dynamic>>()
+              .toList()
+          : const <Map<String, dynamic>>[];
+
+  Future<void> _loadMissing() async {
+    try {
+      final res = await ref.read(apiClientProvider).get<dynamic>(
+          '/api/grievances/${widget.ticketId}/missing-information');
+      if (mounted) setState(() => _missing = _fieldsOf(res.data));
+    } catch (_) {}
+  }
+
+  Future<String?> _sendMissing(Map<String, String> answers) async {
+    try {
+      final res = await ref.read(apiClientProvider).post<dynamic>(
+        '/api/grievances/${widget.ticketId}/missing-information',
+        data: <String, dynamic>{'answers': answers},
+      );
+      if (mounted) setState(() => _missing = _fieldsOf(res.data));
+      return null;
+    } on ApiException catch (err) {
+      return err.message;
+    } catch (_) {
+      return 'Could not send. Check your connection and try again.';
+    }
   }
 
   Future<void> _confirmResolution() async {
@@ -832,6 +865,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
         ],
 
         if (_escalation != null) EscalationCard(data: _escalation!),
+        if (_missing.isNotEmpty)
+          MissingInformationCard(fields: _missing, onSubmit: _sendMissing),
         if (_tasks != null) TaskProgressCard(data: _tasks!),
 
         // Unified White Plan & Audit Timeline Card (24px radius, shadow-1)

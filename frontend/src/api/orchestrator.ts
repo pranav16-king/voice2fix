@@ -272,6 +272,27 @@ export async function getOrchestrationPolicy(
   return data;
 }
 
+export interface PolicyHistory {
+  applied: {
+    config_version: number;
+    policy_version: string;
+    activated_at: string | null;
+    author: string;
+    note?: string | null;
+  }[];
+  rejected: { policy_version: string; errors: string[]; at: string | null }[];
+}
+
+export async function getPolicyHistory(signal?: AbortSignal): Promise<PolicyHistory> {
+  const { data } = await apiClient.get<PolicyHistory>('/policies/history', { signal });
+  return data;
+}
+
+export async function rollbackOrchestrationPolicy(note?: string): Promise<PolicyApplyResult> {
+  const { data } = await apiClient.post<PolicyApplyResult>('/policies/rollback', { note: note ?? '' });
+  return data;
+}
+
 export async function previewOrchestrationPolicy(
   policy: Record<string, unknown>,
 ): Promise<PolicyPreviewResult> {
