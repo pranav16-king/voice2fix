@@ -29,6 +29,7 @@ import { useAuthStore } from '../../store/auth';
 import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, Tr, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { Button, Input, Select, SkeletonCard } from '../../components/ui/Primitives';
+import { WhatsAppFab } from '../../components/ui/WhatsAppFab';
 
 const isMaskedEmail = (value?: string | null) => !value || value.includes('*');
 
@@ -873,6 +874,7 @@ export const LoginPage: React.FC = () => {
           <span>{trRbacFooter}</span>
         </div>
       </main>
+      <WhatsAppFab />
     </div>
   );
 };
