@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.mongo_orm import Session
 from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, get_current_user, require_department_or_staff, require_sensitive_access, require_staff
 from app.db.models import Ticket, User
+from app.services import parent_case
 from app.services import tasks as service
 
 router = APIRouter(prefix="/api", tags=["departmental-tasks"])
@@ -163,10 +164,52 @@ def suggestions(ticket_id: str, user: User = Depends(require_department_or_staff
 def create(ticket_id: str, body: CreateTasks, user: User = Depends(require_department_or_staff),
            db: Session = Depends(get_db)) -> dict[str, Any]:
     ticket = _ticket(db, ticket_id, user)
-    if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
+    if user.role == "department" and (not user.department_id or user.department_id not in {
+            ticket.department_id, parent_case.parent_department_id(ticket, service.load(ticket_id))}):
         raise _forbid("Only the department that owns the grievance, or staff, can create tasks.")
     _run(lambda: service.create_tasks(db, ticket, [s.model_dump() for s in body.tasks], actor=user, draft=body.draft))
     return _view(db, ticket, user)
+
+
+class ParentChange(BaseModel):
+    department_id: str = Field(min_length=2, max_length=32)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@router.get("/parent-cases")
+def parent_cases(user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
+    return {"cases": parent_case.cases(db, user, sensitive_allowed=user.role in SENSITIVE_ROLES)}
+
+
+@router.get("/parent-cases/{ticket_id}")
+def parent_detail(ticket_id: str, user: User = Depends(require_department_or_staff),
+                  db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket = _ticket(db, ticket_id, user)
+    return _run(lambda: parent_case.detail(db, ticket, user))
+
+
+@router.post("/parent-cases/{ticket_id}/{action}")
+def parent_action(ticket_id: str, action: Literal["approve-closure", "request-update", "escalate-task", "reopen-task"],
+                  body: dict[str, str], user: User = Depends(require_department_or_staff),
+                  db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket = _ticket(db, ticket_id, user)
+    note, task_id = str(body.get("note", ""))[:500], str(body.get("task_id", ""))[:80]
+    if action == "approve-closure":
+        _run(lambda: parent_case.approve_closure(db, ticket, note=note, actor=user))
+    elif action == "reopen-task":
+        _run(lambda: service.reopen(db, ticket, task_id, reason=note, actor=user))
+    else:
+        _run(lambda: parent_case.request_update(db, ticket, task_id, note=note, actor=user,
+                                                escalate=action == "escalate-task"))
+    return _run(lambda: parent_case.detail(db, ticket, user))
+
+
+@router.put("/parent-cases/{ticket_id}/department")
+def change_parent(ticket_id: str, body: ParentChange, user: User = Depends(require_staff),
+                  db: Session = Depends(get_db)) -> dict[str, Any]:
+    ticket = _ticket(db, ticket_id, user)
+    _run(lambda: parent_case.reassign_parent(db, ticket, body.department_id, reason=body.reason, actor=user))
+    return _run(lambda: parent_case.detail(db, ticket, user))
 
 
 @router.get("/tasks/mine")

@@ -256,6 +256,7 @@ class Ticket(MongoDocument):
     category = field("str", default="", nullable=False)
     subcategory = field("str", default="", nullable=False)
     department_id = field("str", default="", nullable=False)
+    parent_department_id = field("str", default="", nullable=False)  # single accountable owner
     department = field("str", default="", nullable=False)
     assignee_id = field("str", default=None)
     status = field("str", default="RECEIVED", nullable=False)

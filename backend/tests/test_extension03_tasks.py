@@ -102,6 +102,12 @@ def _move(client, h, task_id, to, who="officer", **extra):
     return client.post(f"/api/transfers/{record['transfer_id']}/accept", headers=h["supervisor"], json={})
 
 
+def _approve(client, h) -> None:
+    res = client.post(f"/api/parent-cases/{T}/approve-closure", headers=h["supervisor"],
+                      json={"note": "All departmental work confirmed"})
+    assert res.status_code == 200, res.text
+
+
 def _status() -> str:
     with session_scope() as db:
         return db.get(Ticket, T).status
@@ -129,9 +135,11 @@ def test_the_full_demo_workflow(env):
 
     _finish(client, h, "power", power["task_id"])
     assert _status() == "ASSIGNED"
-    # the road department is not the grievance's own department, yet finishing last resolves it
+    # three departments worked on it, so the Parent Department confirms the consolidated result
     assert _set(client, h, "road", road["task_id"], "IN_PROGRESS").status_code == 200
     _finish(client, h, "road", road["task_id"])
+    assert _status() == "ASSIGNED" and _view(client, h)["overall_status"] == "AWAITING_PARENT_APPROVAL"
+    _approve(client, h)
     assert _status() == "RESOLVED_PENDING_CITIZEN"
     assert _view(client, h)["overall_status"] == "RESOLVED"
     with session_scope() as db:
@@ -240,6 +248,7 @@ def test_scope_change_is_explicit_and_recorded(env):
     assert _status() == "ASSIGNED"
     assert _set(client, h, "supervisor", power, "CANCELLED", note="").status_code == 422
     assert _set(client, h, "supervisor", power, "CANCELLED", note="Light was found working").status_code == 200
+    _approve(client, h)
     assert _status() == "RESOLVED_PENDING_CITIZEN"
     change = next(e for e in _view(client, h)["events"] if e["type"] == "TASK_SCOPE_CHANGED")
     assert change["actor_id"] == "U-SUP" and "found working" in change["message"]

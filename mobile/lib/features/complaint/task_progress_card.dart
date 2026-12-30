@@ -40,6 +40,20 @@ class TaskProgressCard extends StatelessWidget {
             style: context.appText.headlineSmall,
           ),
           const SizedBox(height: AppSpacing.s4),
+          if (data['coordinating_department'] != null)
+            TranslatedText(
+              'Responsible department: ${data['coordinating_department']}',
+              style: context.appText.labelLarge,
+            ),
+          if (data['expected_by'] != null)
+            TranslatedText(
+              'Expected by ${data['expected_by'].toString().split('T').first}',
+              style: context.appText.bodySmall,
+            ),
+          LinearProgressIndicator(
+            value: ((data['progress_percent'] as num?) ?? 0) / 100,
+          ),
+          const SizedBox(height: AppSpacing.s4),
           TranslatedText(
             '${data['completed'] ?? 0} of ${data['total'] ?? tasks.length} completed',
             style: context.appText.bodyMedium,
@@ -61,6 +75,17 @@ class TaskProgressCard extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          for (final event in (data['timeline'] as List<dynamic>? ?? const <dynamic>[]))
+            if (event is Map<String, dynamic>)
+              TranslatedText(
+                '${event['at']?.toString().split('T').first ?? ''}  ${event['text'] ?? ''}',
+                style: context.appText.bodySmall,
+              ),
+          if (data['final_resolution'] != null)
+            TranslatedText(
+              'Resolution: ${data['final_resolution']}',
+              style: context.appText.bodyMedium,
             ),
         ],
       ),

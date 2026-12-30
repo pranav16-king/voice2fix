@@ -347,12 +347,13 @@ describe('Department Command Centre 4-Page Portal', () => {
 
     const nav = screen.getByRole('navigation');
     const links = nav.querySelectorAll('a');
-    expect(links.length).toBe(10); // four portal pages, coordination, three verification pages, civic impact and accountability
+    expect(links.length).toBe(11); // four portal pages, coordination, verification, recurring, replies, civic impact, parent cases, accountability
     expect(links[0].textContent).toContain('Department Overview');
     expect(links[1].textContent).toContain('Grievance Management');
-    expect(links[6].textContent).toContain('Geo Intelligence & Operations');
-    expect(links[7].textContent).toContain('Analytics, SLA & Reports');
-    expect(links[9].textContent).toContain('Impact & Accountability');
+    expect(links[2].textContent).toContain('Geo Intelligence & Operations');
+    expect(links[3].textContent).toContain('Analytics, SLA & Reports');
+    expect(links[9].textContent).toContain('Parent Cases');
+    expect(links[10].textContent).toContain('Impact & Accountability');
 
     expect(await screen.findByText('6-Agent AI Intelligence Summary')).toBeInTheDocument();
     expect(screen.getAllByText(/Rural Development Department/).length).toBeGreaterThan(0);

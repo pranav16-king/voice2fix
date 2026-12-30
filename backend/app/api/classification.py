@@ -24,7 +24,9 @@ from app.core.nlp import (
 )
 from app.core.rbac import require_roles
 from app.db.intake import Attempt, Issue, Message, Publication, RoutingEvent
-from app.db.models import CategoryMaster, Department, Draft
+from app.db.models import CategoryMaster, Department, Draft, Ticket
+from app.services import parent_case
+from app.services.tasks import RESOLVED_STATUSES
 
 router = APIRouter(prefix="/api/v1", tags=["classification"])
 citizen = Depends(require_roles("citizen"))
@@ -553,6 +555,15 @@ def review(issue_id: str, body: Correction, db=database, user=admin):
     return view(db, item)
 
 
+def _sibling_ticket(db, issue):
+    for other in db.query(Issue).filter_by(message_id=issue.message_id).all():
+        ticket_id = read(other.details).get("ticket_id") if other.id != issue.id else None
+        ticket = db.get(Ticket, ticket_id) if ticket_id else None
+        if ticket is not None and ticket.status not in RESOLVED_STATUSES and not (ticket.sensitive or ticket.restricted):
+            return ticket
+    return None
+
+
 @router.post(prefix + "/{issue_id}/confirm")
 def confirm(issue_id: str, body: Revision, db=database, user=citizen):
     item = lookup(db, issue_id, user)
@@ -620,7 +631,14 @@ def confirm(issue_id: str, body: Revision, db=database, user=citizen):
     except (DuplicateRecordError, StaleDocumentError):
         db.rollback()
         raise HTTPException(409, "Concurrent confirmation.") from None
-    if eligible:
+    # one submission, one grievance: later issues of the same message join the first ticket
+    sibling = _sibling_ticket(db, item) if eligible else None
+    if sibling is not None:
+        parent_case.add_issue(db, sibling, master.category_id)
+        info["ticket_id"] = sibling.ticket_id
+        item.details = seal(info)
+        event.state = item.status = "TICKET_CREATED"
+    elif eligible:
         draft = Draft(
             draft_id="DRF-" + issue_id,
             user_id=user.user_id,
