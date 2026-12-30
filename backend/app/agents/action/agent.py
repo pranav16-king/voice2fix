@@ -415,6 +415,14 @@ def execute_tool(
                 f"'{ticket.ticket_id}' still has unfinished departmental tasks.", code="TASKS_INCOMPLETE"
             )
 
+    # A case handled by several departments closes only with the Parent Department's approval.
+    if ticket is not None and closing and actor_role != "citizen":
+        from app.services.parent_case import blocks_closure
+
+        blocked = blocks_closure(ticket)
+        if blocked:
+            raise PolicyGuardrailError(blocked, code="PARENT_APPROVAL_REQUIRED")
+
     # Extension 04: submitted or requested field evidence must be approved first.
     if ticket is not None and closing and actor_role != "citizen":
         from app.services.field_verification import blocks_resolution

@@ -173,6 +173,11 @@ class Settings(BaseSettings):
         """The synthetic archive never informs a production score."""
         return self.civic_synthetic_history_enabled and self.app_env.strip().lower() != "production"
 
+    # Parent department orchestration
+    parent_nodal_department_id: str = Field(default="D020")  # District Grievance Coordination Cell
+    parent_auto_orchestrate: bool = Field(default=True)
+    parent_closure_approval_required: bool = Field(default=True)
+
     task_loop_max_transfers: int = Field(default=3, ge=1)
     task_loop_window_days: int = Field(default=7, ge=1)
     sla_tz: str = Field(default="Asia/Kolkata")

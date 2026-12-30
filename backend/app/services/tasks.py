@@ -279,9 +279,23 @@ def _publish(db: Session, ticket: Ticket, doc: dict[str, Any], events: list[dict
         log_human_audit(db, actor="HUMAN" if actor else "SYSTEM", actor_id=event["actor_id"], action=event["type"],
                         reasoning=event["message"], ticket_id=ticket.ticket_id, trace_id=ticket.trace_id)
         task = by_id.get(event["task_id"])
+        parent = doc.get("parent") or {}
+        lead = db.get(User, parent["officer_id"]) if parent.get("officer_id") else None
         if task is None:
+            if event["type"] in {"PARENT_ASSIGNED", "PARENT_SLA_BREACHED"}:
+                notify(lead, event, event["message"])
+                if event["type"] == "PARENT_SLA_BREACHED":
+                    notify(_senior(db, parent["department_id"]), event, event["message"])
             continue
         kind, text = event["type"], event["message"]
+        if kind in {"TASK_COMPLETED", "TASK_REJECTED", "TASK_TRANSFERRED", "TASK_OVERDUE", "HANDOFF_LOOP_DETECTED",
+                    "TASK_REOPENED"} and lead and lead.user_id != task["owner_user_id"]:
+            notify(lead, {**event, "event_id": f"{event['event_id']}-P"}, f"Parent case update. {text}")
+        if kind == "TASK_COMPLETED" and parent:
+            tasks = required_tasks(doc)
+            done = sum(t["status"] == COMPLETED for t in tasks)
+            notify(db.get(User, ticket.user_id), {**event, "event_id": f"{event['event_id']}-C"},
+                   f"Grievance {ticket.ticket_id}: '{task['title']}' is complete. {done} of {len(tasks)} parts are done.")
         owner = db.get(User, task["owner_user_id"]) if task["owner_user_id"] else None
         if kind in {"TASK_ASSIGNED", "TASK_TRANSFERRED", "TASK_COMPLETED", "TASK_REJECTED"} or event.get("became_ready"):
             notify(owner, event, text)
@@ -335,7 +349,7 @@ def suggest(db: Session, ticket: Ticket) -> list[dict[str, Any]]:
     return proposals
 
 
-def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, actor: User, draft: bool = False) -> dict[str, Any]:
+def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, actor: User | None, draft: bool = False) -> dict[str, Any]:
     """Add tasks. `depends_on` may name existing task ids or another spec's `key`."""
     if ticket.status in RESOLVED_STATUSES:
         raise TaskError("Reopen the grievance before adding tasks.")
@@ -407,8 +421,11 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
                 _event(events, "DEPENDENCY_ADDED", actor, f"{task['title']} waits for {find_task(doc, dependency)['title']}.", task, depends_on=dependency)
             _event(events, "TASK_ASSIGNED", actor,
                    f"{task['title']} assigned to {task['owner_label']}. Deadline {task['deadline'][:10]}.", task)
+        parent_case.assign(db, ticket, doc, events, actor)
 
-    return _mutate(db, ticket, change, actor=actor)
+    doc = _mutate(db, ticket, change, actor=actor)
+    parent_case.sync_ticket(db, ticket, doc)
+    return doc
 
 
 def set_dependencies(db: Session, ticket: Ticket, task_id: str, depends_on: list[str], *, actor: User, reason: str) -> dict[str, Any]:
@@ -786,6 +803,28 @@ def is_overdue(task: dict[str, Any], now: datetime | None = None) -> bool:
     return datetime.fromisoformat(task["deadline"]) < (now or _now())
 
 
+def reopen(db: Session, ticket: Ticket, task_id: str, *, reason: str, actor: User) -> dict[str, Any]:
+    """Send a completed task back. The Parent Department or a senior officer may do this."""
+    if actor.role == "department" and actor.department_id != parent_case.parent_department_id(ticket, load(ticket.ticket_id)):
+        raise TaskError("Only the Parent Department or a senior officer can reopen a task.", 403)
+    if len(reason.strip()) < 5:
+        raise TaskError("Give the reason for reopening.", 422)
+    if ticket.status in RESOLVED_STATUSES:
+        raise TaskError("Reopen the grievance first.")
+
+    def change(doc: dict[str, Any], events: list[dict]) -> None:
+        task = find_task(doc, task_id)
+        if task["status"] != COMPLETED:
+            raise TaskError("Only a completed task can be reopened.")
+        task.update(status=READY, completed_at=None, verified_by=None, updated_at=_now().isoformat())
+        if doc.get("parent"):
+            doc["parent"]["closure"] = None
+        _event(events, "TASK_REOPENED", actor, f"{task['title']} reopened. {reason.strip()}", task,
+               status_from=COMPLETED, status_to=READY, became_ready=True)
+
+    return _mutate(db, ticket, change, actor=actor)
+
+
 def process_overdue(db: Session, *, now: datetime | None = None) -> int:
     """Flag each missed deadline once and tell the owner and a senior officer."""
     flagged = 0
@@ -803,7 +842,28 @@ def process_overdue(db: Session, *, now: datetime | None = None) -> int:
 
         _mutate(db, ticket, change, actor=None)
         flagged += len(due)
+    _flag_parent_breaches(db, now or _now())
     return flagged
+
+
+def _flag_parent_breaches(db: Session, now: datetime) -> None:
+    """The grievance's own deadline, separate from the task deadlines. Flagged once."""
+    for doc in all_workflows():
+        record = doc.get("parent") or {}
+        deadline = record.get("sla_deadline")
+        if not deadline or record.get("breach_flagged") or datetime.fromisoformat(deadline) >= now:
+            continue
+        ticket = db.get(Ticket, doc["_id"])
+        if ticket is None or ticket.status in RESOLVED_STATUSES:
+            continue
+
+        def change(current: dict[str, Any], events: list[dict]) -> None:
+            if not current["parent"].get("breach_flagged"):
+                current["parent"]["breach_flagged"] = now.isoformat()
+                _event(events, "PARENT_SLA_BREACHED", None,
+                       f"Grievance {current['_id']} has passed its overall resolution deadline.")
+
+        _mutate(db, ticket, change, actor=None)
 
 
 # --- Parent grievance ---------------------------------------------------------------------
@@ -818,8 +878,11 @@ def has_incomplete_tasks(ticket_id: str) -> bool:
 
 
 def has_department(ticket_id: str, department_id: str | None) -> bool:
-    """Holds a task, or has been asked to take one."""
-    for task in (load(ticket_id) or {}).get("tasks", []):
+    """Coordinates the grievance, holds a task, or has been asked to take one."""
+    doc = load(ticket_id) or {}
+    if department_id and (doc.get("parent") or {}).get("department_id") == department_id:
+        return True
+    for task in doc.get("tasks", []):
         if task["department_id"] == department_id:
             return True
         if any(t.get("transfer_id") == task["pending_transfer"] and t["to_department_id"] == department_id
@@ -834,6 +897,9 @@ def overall_status(ticket: Ticket, doc: dict[str, Any] | None) -> str:
         return "RESOLVED"
     if any(t["status"] == LOOP for t in tasks):
         return "AWAITING_SENIOR_REVIEW"
+    if (tasks and all(t["status"] == COMPLETED for t in tasks) and parent_case.needs_approval(doc)
+            and not parent_case.is_approved(ticket, doc)):
+        return "AWAITING_PARENT_APPROVAL"
     if any(t["status"] in {IN_PROGRESS, UNDER_REVIEW} for t in tasks):
         return "IN_PROGRESS"
     if any(t["status"] == COMPLETED for t in tasks):
@@ -843,9 +909,12 @@ def overall_status(ticket: Ticket, doc: dict[str, Any] | None) -> str:
 
 def resolve_if_complete(db: Session, ticket: Ticket, *, actor: User) -> bool:
     """When the last required task completes, propose resolution to the citizen through the gateway."""
-    tasks = required_tasks(load(ticket.ticket_id))
+    doc = load(ticket.ticket_id)
+    tasks = required_tasks(doc)
     if not tasks or has_incomplete_tasks(ticket.ticket_id) or ticket.status in RESOLVED_STATUSES:
         return False
+    if parent_case.needs_approval(doc) and not parent_case.is_approved(ticket, doc):
+        return False  # the Parent Department approves the consolidated result
     from app.agents.action.agent import ToolGatewayError, execute_tool
 
     try:
@@ -853,7 +922,8 @@ def resolve_if_complete(db: Session, ticket: Ticket, *, actor: User) -> bool:
             db,
             tool="ticket.update_status",
             params={"ticket_id": ticket.ticket_id, "status": "RESOLVED_PENDING_CITIZEN",
-                    "resolution_text": "All departmental tasks completed: " + "; ".join(f"{t['title']} ({t['department']})" for t in tasks)},
+                    "resolution_text": ((doc.get("parent") or {}).get("closure") or {}).get("note")
+                    or "All departmental tasks completed: " + "; ".join(f"{t['title']} ({t['department']})" for t in tasks)},
             actor_type="DEPARTMENT" if actor.role == "department" else "HUMAN",
             actor_id=actor.user_id,
             actor_role=actor.role,
@@ -906,10 +976,25 @@ def citizen_view(ticket: Ticket) -> dict[str, Any]:
     """Departments and progress only: no officers, notes, reasons or transfer history."""
     doc = load(ticket.ticket_id)
     tasks = [t for t in required_tasks(doc) if t["status"] != DRAFT]
+    record = (doc or {}).get("parent") or {}
+    finished = sum(t["status"] == COMPLETED for t in tasks)
+    lead = record.get("department") or ticket.department
+    timeline = [{"at": ticket.created_at.isoformat() if ticket.created_at else None, "text": "Complaint registered"}]
+    timeline += [{"at": t["completed_at"], "text": f"{t['title']} completed"} for t in tasks if t["completed_at"]]
+    resolved = ticket.status in RESOLVED_STATUSES
+    if resolved and ticket.resolved_at:
+        timeline.append({"at": ticket.resolved_at.isoformat(), "text": "Resolution reported"})
+    closure = record.get("closure") or {}
+    deadline = record.get("sla_deadline") or (ticket.sla_deadline.isoformat() if ticket.sla_deadline else None)
     return {
+        "coordinating_department": lead,
+        "expected_by": deadline,
+        "progress_percent": 100 if resolved else round(100 * finished / len(tasks)) if tasks else 0,
+        "timeline": sorted(timeline, key=lambda e: e["at"] or ""),
+        "final_resolution": closure.get("note") if resolved else None,
         "ticket_id": ticket.ticket_id,
         "overall_status": overall_status(ticket, doc),
-        "completed": sum(t["status"] == COMPLETED for t in tasks),
+        "completed": finished,
         "total": len(tasks),
         "tasks": [
             {
@@ -921,3 +1006,6 @@ def citizen_view(ticket: Ticket) -> dict[str, Any]:
             for t in tasks
         ],
     }
+
+
+from app.services import parent_case  # noqa: E402 - the two modules use each other
