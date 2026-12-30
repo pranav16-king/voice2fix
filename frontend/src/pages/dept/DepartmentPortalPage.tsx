@@ -359,7 +359,10 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
         ['department', 'workorders', effectiveDeptId],
         (prev) =>
           (prev ?? []).map((item) =>
-            item.workorder_id === updated.workorder_id ? { ...item, ...updated } : item,
+            item.workorder_id === updated.workorder_id ||
+            (Boolean(updated.ticket_id) && item.ticket_id === updated.ticket_id)
+              ? { ...item, ...updated }
+              : item,
           ),
       );
       toast.success(`Work order ${updated.workorder_id} updated to ${updated.status}`);
@@ -388,7 +391,10 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
         ['department', 'workorders', effectiveDeptId],
         (prev) =>
           (prev ?? []).map((item) =>
-            item.workorder_id === updated.workorder_id ? { ...item, ...updated } : item,
+            item.workorder_id === updated.workorder_id ||
+            (Boolean(updated.ticket_id) && item.ticket_id === updated.ticket_id)
+              ? { ...item, ...updated }
+              : item,
           ),
       );
       toast.success(`Work order ${updated.workorder_id} marked resolved`);
@@ -888,8 +894,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
           </div>
 
           {/* Split Desktop Grid: Queue Table (left) + Contextual Case Details & AI Panel (right) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-8 flex flex-col gap-4 min-w-0">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <div className="xl:col-span-8 flex flex-col gap-4 min-w-0">
               {workOrdersQuery.isLoading || (!effectiveDeptId && departmentsQuery.isLoading) ? (
                 <div className="grid grid-cols-1 gap-4">
                   <SkeletonCard lines={3} />
@@ -959,18 +965,16 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                 </Card>
               ) : (
                 <>
-                  {/* Desktop & Tablet Table (>= 768px) */}
+                  {/* Desktop & Tablet Table (>= 768px) — compact 4-column layout with zero horizontal clipping */}
                   <Card padding="none" className="hidden md:block overflow-hidden">
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse">
+                    <div className="w-full overflow-x-auto">
+                      <table className="w-full table-fixed text-left border-collapse">
                         <thead className="sticky top-0 z-10 bg-raised">
-                          <tr className="h-9 bg-raised border-b border-line text-[12px] font-semibold text-muted">
-                            <th className="px-3 whitespace-nowrap"><Tr text="Work Order / Ticket" /></th>
-                            <th className="px-3"><Tr text="Category & Summary" /></th>
-                            <th className="px-3 whitespace-nowrap"><Tr text="Priority" /></th>
-                            <th className="px-3 whitespace-nowrap"><Tr text="SLA Countdown" /></th>
-                            <th className="px-3 whitespace-nowrap"><Tr text="Status" /></th>
-                            <th className="px-3 text-right whitespace-nowrap"><Tr text="Actions" /></th>
+                          <tr className="h-9 bg-raised border-b border-line text-[11.5px] font-semibold text-muted">
+                            <th className="px-3.5 w-[44%]"><Tr text="Grievance & Location" /></th>
+                            <th className="px-3 w-[23%]"><Tr text="Priority & SLA" /></th>
+                            <th className="px-3 w-[15%]"><Tr text="Status" /></th>
+                            <th className="px-3 text-right w-[18%]"><Tr text="Actions" /></th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line">
@@ -983,6 +987,8 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                             const isMutatingThis =
                               statusMutation.isPending &&
                               statusMutation.variables?.workorderId === wo.workorder_id;
+                            const showSeparateWoId =
+                              Boolean(wo.workorder_id) && wo.workorder_id !== wo.ticket_id;
                             const locationLabel =
                               wo.location ||
                               [wo.locality, wo.taluka].filter(Boolean).join(', ') ||
@@ -999,45 +1005,45 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                                   resolved,
                                 )}`}
                               >
-                                <td className="px-3 py-3 align-top whitespace-nowrap">
-                                  <div className="font-mono-code text-[13px] font-semibold text-ink">
-                                    {wo.workorder_id}
+                                <td className="px-3.5 py-3 align-top min-w-0">
+                                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-1">
+                                    <span className="font-mono-code text-[12.5px] font-semibold text-ink break-all">
+                                      {wo.ticket_id}
+                                    </span>
+                                    {showSeparateWoId ? (
+                                      <span className="font-mono-code text-[11px] text-muted break-all">
+                                        {wo.workorder_id}
+                                      </span>
+                                    ) : null}
                                   </div>
-                                  <div className="font-mono-code text-[12px] mt-0.5 text-muted">
-                                    {wo.ticket_id}
-                                  </div>
-                                </td>
-
-                                <td className="px-3 py-3 align-top max-w-[260px]">
                                   <WorkOrderSummaryText wo={wo} />
-                                  <div className="inline-flex items-center gap-1 text-[12px] mt-1.5 text-muted">
+                                  <div className="inline-flex items-start gap-1 text-[11.5px] mt-1.5 text-muted max-w-full">
                                     <MapPin
-                                      className="w-3.5 h-3.5 shrink-0"
+                                      className="w-3 h-3 shrink-0 mt-0.5"
                                       strokeWidth={1.75}
                                       aria-hidden="true"
                                     />
-                                    <span className="break-words">{locationLabel}</span>
+                                    <span className="break-words min-w-0">{locationLabel}</span>
                                   </div>
                                 </td>
 
-                                <td className="px-3 py-3 align-top whitespace-nowrap">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="font-mono-code text-[13px] font-semibold tabular-nums text-ink">
-                                      {wo.priority_score}
-                                    </span>
-                                    <StatusChip label={wo.priority_band} />
+                                <td className="px-3 py-3 align-top">
+                                  <div className="flex flex-col items-start gap-1.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-mono-code text-[13px] font-semibold tabular-nums text-ink">
+                                        {wo.priority_score}
+                                      </span>
+                                      <StatusChip label={wo.priority_band} />
+                                    </div>
+                                    <StatusChip
+                                      label={sla.text}
+                                      tone={sla.tone}
+                                      icon={<Clock className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />}
+                                    />
                                   </div>
                                 </td>
 
-                                <td className="px-3 py-3 align-top whitespace-nowrap">
-                                  <StatusChip
-                                    label={sla.text}
-                                    tone={sla.tone}
-                                    icon={<Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />}
-                                  />
-                                </td>
-
-                                <td className="px-3 py-3 align-top whitespace-nowrap">
+                                <td className="px-3 py-3 align-top">
                                   <div className="flex flex-col items-start gap-1">
                                     <StatusChip label={wo.status} />
                                     {wo.is_disputed ? (
@@ -1050,14 +1056,15 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                                 </td>
 
                                 <td
-                                  className="px-3 py-3 align-top whitespace-nowrap text-right"
+                                  className="px-3 py-3 align-top text-right"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                  <div className="flex flex-col items-stretch gap-1.5">
                                     {pendingAccept ? (
                                       <Button
                                         size="sm"
                                         variant="primary"
+                                        className="w-full justify-center"
                                         title="Accept Work Order"
                                         loading={isMutatingThis}
                                         disabled={isMutatingThis}
@@ -1078,6 +1085,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                                       <Button
                                         size="sm"
                                         variant="secondary"
+                                        className="w-full justify-center"
                                         title="Mark In Progress"
                                         loading={isMutatingThis}
                                         disabled={isMutatingThis}
@@ -1098,6 +1106,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                                       <Button
                                         size="sm"
                                         variant="secondary"
+                                        className="w-full justify-center"
                                         title="Upload After-Photo & Resolve"
                                         onClick={() => openResolveModal(wo)}
                                         icon={<Camera className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />}
@@ -1109,6 +1118,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                                     <Button
                                       size="sm"
                                       variant="ghost"
+                                      className="w-full justify-center"
                                       onClick={() => setInspectOrder(wo)}
                                       icon={<Eye className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />}
                                     >
@@ -1235,7 +1245,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             </div>
 
             {/* Right Column: Contextual Case Details & AI Intelligence */}
-            <div className="lg:col-span-4 min-w-0">
+            <div className="xl:col-span-4 min-w-0">
               <DepartmentCaseSidePanel
                 selectedOrder={activeSelectedOrder}
                 detail={detailQuery.data}

@@ -33,7 +33,7 @@ from app.services.vector import get_vector_store
 
 _SYNTHETIC_ORIGIN_MARKERS = ("synthetic", "mock", "fixture", "evaluation", "demo", "sample", "test")
 
-_CLOSED_TICKET_STATUSES = frozenset({"CLOSED", "CLOSED_AUTO"})
+_CLOSED_TICKET_STATUSES = frozenset({"CLOSED", "CLOSED_AUTO", "RESOLVED", "RESOLVED_PENDING_CITIZEN"})
 
 _CATEGORY_WINDOW_HOURS: dict[str, float] = {
     "Water Supply": 72.0,

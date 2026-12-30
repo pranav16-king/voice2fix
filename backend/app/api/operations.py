@@ -876,6 +876,7 @@ def _resolve_or_create_workorder(db: Session, workorder_id: str, user: User) -> 
         params={
             "ticket_id": ticket.ticket_id,
             "status": init_status,
+            "per_ticket": True,
             "notes": f"Materialized work order for routed ticket {ticket.ticket_id}.",
         },
         actor_type=actor_type,
@@ -888,6 +889,8 @@ def _resolve_or_create_workorder(db: Session, workorder_id: str, user: User) -> 
     created = db.get(WorkOrder, res["work_order_id"])
     if created is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create work order.")
+    if user.role == "department" and created.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="WorkOrder belongs to another department.")
     return created
 
 

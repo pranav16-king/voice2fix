@@ -1168,3 +1168,112 @@ def test_tasks_escalations_followups_and_orphan_free_resolve(dept_env) -> None:
     )
     assert resolve_esc.status_code == 200, resolve_esc.text
     assert resolve_esc.json()["status"] == "RESOLVED"
+
+
+def test_accept_new_ticket_sharing_incident_with_resolved_workorder(dept_env) -> None:
+    """Regression: accepting a fresh ASSIGNED ticket linked to an incident whose prior WO is RESOLVED must succeed."""
+    client, h, _mdb = dept_env
+    now = datetime.now(timezone.utc)
+    db = get_session_factory()()
+    try:
+        inc_id = "INC-SHARED-RES-01"
+        old_tid = "GRV-OLD-RES-01"
+        new_tid = "GRV-NEW-ASG-01"
+        old_wo_id = "WO-OLD-RES-01"
+        db.add(
+            Incident(
+                incident_id=inc_id,
+                category_id="C002",
+                category="Water Supply",
+                department_id="D002",
+                root_ticket_id=old_tid,
+                work_order_id=old_wo_id,
+                status="ASSIGNED",
+                location_label="Vishnupuri, Nanded",
+                summary_en="Irregular water supply",
+                member_count=2,
+                unique_reporters=1,
+            )
+        )
+        db.add(
+            Ticket(
+                ticket_id=old_tid,
+                user_id="U-CIT-1",
+                incident_id=inc_id,
+                category_id="C002",
+                category="Water Supply",
+                subcategory="Irregular water supply",
+                department_id="D002",
+                department="Water Supply Department",
+                status="RESOLVED_PENDING_CITIZEN",
+                priority_score=50,
+                priority_band="MEDIUM",
+                location="Vishnupuri, Nanded",
+                summary_en="Prior resolved report",
+                sla_days=5,
+                created_at=now - timedelta(days=1),
+                resolved_at=now - timedelta(hours=4),
+            )
+        )
+        db.add(
+            WorkOrder(
+                work_order_id=old_wo_id,
+                incident_id=inc_id,
+                ticket_id=old_tid,
+                department_id="D002",
+                department="Water Supply Department",
+                status="RESOLVED",
+                notes="Completed yesterday",
+                created_at=now - timedelta(days=1),
+            )
+        )
+        db.add(
+            Ticket(
+                ticket_id=new_tid,
+                user_id="U-CIT-1",
+                incident_id=inc_id,
+                category_id="C002",
+                category="Water Supply",
+                subcategory="Irregular water supply",
+                department_id="D002",
+                department="Water Supply Department",
+                status="ASSIGNED",
+                priority_score=56,
+                priority_band="MEDIUM",
+                location="Vishnupuri, Nanded",
+                summary_en="Follow-up report next day",
+                sla_days=5,
+                created_at=now,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # Accepting the new ticket must create a fresh work order instead of hitting WO-OLD-RES-01 backwards 409.
+    res = client.patch(
+        f"/api/workorders/{new_tid}/status",
+        headers=h["d002"],
+        json={"status": "ACCEPTED", "reason": "Accepted by department officer"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()["workorder"]
+    assert body["ticket_id"] == new_tid
+    assert body["workorder_id"] != old_wo_id
+    assert body["status"] == "ACCEPTED"
+
+    # Re-accepting is idempotent (no 409 or error).
+    res_dup = client.patch(
+        f"/api/workorders/{body['workorder_id']}/status",
+        headers=h["d002"],
+        json={"status": "ACCEPTED", "reason": "Accepted again"},
+    )
+    assert res_dup.status_code == 200, res_dup.text
+
+    # The earlier resolved work order remains untouched as RESOLVED.
+    db = get_session_factory()()
+    try:
+        old_wo = db.get(WorkOrder, old_wo_id)
+        assert old_wo is not None and old_wo.status == "RESOLVED"
+    finally:
+        db.close()

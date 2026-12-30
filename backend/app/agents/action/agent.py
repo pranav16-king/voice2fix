@@ -772,17 +772,37 @@ def execute_tool(
         elif tool == "workorder.create":
             if ticket is None:
                 raise ToolGatewayError("Ticket not found.", 404)
+            req_status = str(params.get("status") or ("IN_REVIEW" if ticket.restricted else "ASSIGNED")).upper()
+            req_needs_active = req_status not in {"RESOLVED", "COMPLETED", "CANCELLED"}
+            per_ticket = bool(params.get("per_ticket"))
             inc = db.get(Incident, ticket.incident_id) if ticket.incident_id else None
-            if inc and inc.work_order_id:
+            if not per_ticket and inc and inc.work_order_id:
                 existing_wo = db.get(WorkOrder, inc.work_order_id)
                 if existing_wo is not None:
-                    existing_wo.notes = f"{existing_wo.notes} | Linked report {ticket.ticket_id}".strip(" |")
-                    result = {"work_order_id": existing_wo.work_order_id, "appended": True}
+                    existing_terminal = (existing_wo.status or "").strip().upper() in {
+                        "RESOLVED",
+                        "COMPLETED",
+                        "CANCELLED",
+                    }
+                    same_dept = (
+                        not existing_wo.department_id
+                        or not ticket.department_id
+                        or existing_wo.department_id == ticket.department_id
+                    )
+                    can_reuse = (existing_wo.ticket_id == ticket.ticket_id) or (
+                        same_dept and (not existing_terminal or not req_needs_active)
+                    )
+                    if can_reuse:
+                        if existing_wo.ticket_id != ticket.ticket_id:
+                            existing_wo.notes = f"{existing_wo.notes} | Linked report {ticket.ticket_id}".strip(" |")
+                        result = {
+                            "work_order_id": existing_wo.work_order_id,
+                            "appended": existing_wo.ticket_id != ticket.ticket_id,
+                        }
                 else:
                     inc.work_order_id = None
             if "work_order_id" not in result:
                 wo_id = _next_workorder_id(db)
-                wo_status = str(params.get("status") or ("IN_REVIEW" if ticket.restricted else "ASSIGNED")).upper()
                 wo = WorkOrder(
                     work_order_id=wo_id,
                     incident_id=ticket.incident_id or "",
@@ -790,15 +810,17 @@ def execute_tool(
                     department_id=ticket.department_id,
                     department=ticket.department,
                     assignee_id=ticket.assignee_id,
-                    status=wo_status,
+                    status=req_status,
                     before_photo_url=params.get("before_photo_url"),
                     notes=str(params.get("notes") or reasoning or "Created by Action Gateway"),
                 )
                 db.add(wo)
-                if inc is not None:
+                if inc is not None and (not per_ticket or not inc.work_order_id or req_needs_active):
                     inc.work_order_id = wo_id
+                    if req_needs_active:
+                        inc.status = req_status
                 db.flush()
-                result = {"work_order_id": wo_id, "status": wo_status, "department_id": ticket.department_id}
+                result = {"work_order_id": wo_id, "status": req_status, "department_id": ticket.department_id}
 
         elif tool == "workorder.append":
             wo_id = str(params.get("work_order_id") or "")
@@ -830,6 +852,14 @@ def execute_tool(
                     "status": wo.status,
                     "ticket_id": wo.ticket_id,
                     "already_resolved": True,
+                }
+            elif cur_wo_st == "ACCEPTED" and new_wo_st == "ACCEPTED":
+                # Idempotent double-accept guard: avoid duplicate timeline rows/webhooks/notifications.
+                result = {
+                    "work_order_id": wo.work_order_id,
+                    "status": wo.status,
+                    "ticket_id": wo.ticket_id,
+                    "already_accepted": True,
                 }
             elif cur_wo_st in {"RESOLVED", "COMPLETED", "CANCELLED"} and new_wo_st in {
                 "CREATED", "OPEN", "PENDING", "ASSIGNED", "ACCEPTED", "IN_PROGRESS",
