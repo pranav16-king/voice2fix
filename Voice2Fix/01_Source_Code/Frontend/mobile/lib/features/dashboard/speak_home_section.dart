@@ -1,15 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/i18n/app_strings.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
-
-/// Public WhatsApp grievance number, digits with country code:
-/// `--dart-define=WHATSAPP_NUMBER=91XXXXXXXXXX`. Empty means not set up.
-const String kWhatsAppNumber = String.fromEnvironment('WHATSAPP_NUMBER');
+import '../../core/widgets/whatsapp_fab.dart';
 
 /// The one primary action of the citizen home screen.
 class SpeakHero extends StatefulWidget {
@@ -151,15 +146,7 @@ class ChannelGrid extends StatelessWidget {
   }
 
   Future<void> _openWhatsApp(BuildContext context) async {
-    var opened = false;
-    try {
-      opened = await launchUrl(
-        Uri.parse('https://wa.me/$whatsAppNumber'),
-        mode: LaunchMode.externalApplication,
-      );
-    } on PlatformException {
-      opened = false;
-    }
+    final opened = await openWhatsApp(whatsAppNumber, strings.language);
     if (!opened && context.mounted) {
       await _explain(context, 'WhatsApp', strings.whatsAppOpenFailed);
     }
