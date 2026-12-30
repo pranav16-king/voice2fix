@@ -24,6 +24,17 @@ _AADHAAR_RE = re.compile(
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
 
 
+# API keys, tokens, connection strings and "password: x" pairs must never reach logs or prompts
+_SECRET_RE = re.compile(
+    r"\b(?:gsk_|sk-or-|sk-|AIza|xkeysib-)[A-Za-z0-9_\-]{16,}"
+    r"|\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
+    r"|\bBearer\s+[A-Za-z0-9._\-]{16,}"
+    r"|\b(?:mongodb(?:\+srv)?|rediss?|postgres(?:ql)?)://[^\s\"']+"
+    r"|\b(?:password|passwd|api[_ -]?key|secret|access[_ -]?token|otp)\s*(?:is\s+|[:=]\s*)[^\s,;.]{4,}",
+    re.IGNORECASE,
+)
+
+
 def redact_text(text: str | None) -> tuple[str, int]:
     """Scrub phones, emails, Aadhaar-like numbers, and PAN identifiers from text.
 
@@ -34,6 +45,9 @@ def redact_text(text: str | None) -> tuple[str, int]:
 
     total = 0
     result = text
+
+    result, n_secret = _SECRET_RE.subn("[REDACTED_SECRET]", result)
+    total += n_secret
 
     # Scrub Aadhaar before phone so 12-digit blocks don't partially match phone regex
     result, n_aadhaar = _AADHAAR_RE.subn("[REDACTED_AADHAAR]", result)

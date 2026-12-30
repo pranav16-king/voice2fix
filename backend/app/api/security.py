@@ -9,12 +9,13 @@ from pydantic import BaseModel, Field
 
 from app.core.database import get_db
 from app.core.mongo_orm import Session
-from app.core.rbac import STAFF_ROLES, get_current_user, require_roles
-from app.db.models import User
+from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, get_current_user, require_department_or_staff, require_roles
+from app.db.models import Ticket, User
 from app.services.ai_security import (
     analyze_and_guard_input,
     build_security_overview,
     get_security_event_detail,
+    grievance_security_summary,
     list_security_audit_logs,
     list_security_events,
 )
@@ -43,6 +44,10 @@ def analyze_security_input(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Shared input security scan (never changes permissions or creates real grievances)."""
+    if body.grievance_id and user.role not in STAFF_ROLES:
+        ticket = db.get(Ticket, body.grievance_id)
+        if ticket is None or ticket.user_id != user.user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your grievance.")
     return analyze_and_guard_input(
         db,
         text=body.text,
@@ -131,3 +136,20 @@ def security_audit_logs(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return list_security_audit_logs(db, scope=scope, q=q, offset=offset, limit=limit)
+
+
+@router.get("/grievances/{ticket_id}/security")
+def grievance_security(
+    ticket_id: str,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Officer view of suspicious input on one case. Citizens never see this."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    if user.role == "department" and ticket.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ticket assigned to another department.")
+    if (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted case.")
+    return {"ticket_id": ticket_id, "events": grievance_security_summary(db, ticket_id)}

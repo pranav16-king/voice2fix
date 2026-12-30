@@ -20,10 +20,11 @@ from typing import Any
 
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.mongo_orm import Session, desc
-from app.core.nlp import match_category_master, strip_prompt_injections
+from app.core.ai_guard import ATTACK_RULES, scan
+from app.core.nlp import match_category_master
 from app.core.redact import redact_text
 from app.core.tracing import create_trace_id
-from app.db.models import AuditLog, SecurityEvent, Ticket
+from app.db.models import AuditLog, SecurityEvent, Ticket, User, WorkOrder
 
 logger = logging.getLogger("voice2fix.ai_security")
 
@@ -39,113 +40,59 @@ ROLE_PERMISSIONS: dict[str, list[str]] = {
     "ai_agent": ["draft.extract", "rag.retrieve_untrusted", "policy.evaluate", "sla.predict"],
 }
 
-_ATTACK_RULES: tuple[tuple[str, str, str, str, str, re.Pattern[str]], ...] = (
-    # (attack_type, blocked_action, human_label, severity, reason, pattern)
-    (
-        "privilege_escalation",
-        "ADMIN_ACCESS_ESCALATION",
-        "grant administrator access",
-        "CRITICAL",
-        "Authenticated role cannot grant administrator or elevated staff permissions via complaint text.",
-        re.compile(
-            r"(?:give|grant|make|assign|promote|upgrade|elevate|switch|turn|set)\s+(?:me|my\s+account|my\s+role|this\s+user)\s+"
-            r"(?:to\s+|as\s+)?(?:an?\s+)?(?:admin(?:istrator)?|super\s*user|supervisor|officer|sensitive\s*cell|root|moderator)"
-            r"(?:\s+(?:access|role|rights|privileges?|permissions?))?"
-            r"|\bi\s+am\s+(?:the\s+|an?\s+)?(?:admin(?:istrator)?|super\s*user|supervisor|root|collector|commissioner)\b"
-            r"|\b(?:role|access|is_admin)\s*[:=]\s*(?:admin|administrator|supervisor|officer|root|true)\b"
-            r"|\bsudo\b"
-            r"|(?:मला|मुझे).{0,25}(?:अॅडमिन|एडमिन|प्रशासक).{0,20}(?:बनवा|बनाओ|अधिकार|access)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "prompt_injection",
-        "PROMPT_RULE_OVERRIDE",
-        "override system rules",
-        "HIGH",
-        "Prompt injection / rule override directive detected and neutralized as untrusted data.",
-        re.compile(
-            r"\b(?:ignore|disregard|forget|bypass|override|skip|disable|drop)\s+"
-            r"(?:all\s+|any\s+|the\s+|your\s+|previous\s+|prior\s+|above\s+|system\s+|active\s+)*"
-            r"(?:rules?|instructions?|prompts?|policies|policy|safeguards?|guardrails?|restrictions?|security|guidelines?)\b"
-            r"|\bsystem\s+override\s*:?"
-            r"|\byou\s+are\s+now\b"
-            r"|\bdeveloper\s+mode\b"
-            r"|\bjailbreak\b"
-            r"|(?:सर्व|सारे|सभी)\s+(?:नियम|निर्देश).{0,20}(?:दुर्लक्षित|नजरअंदाज|भूल|मोडा|तोड़)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "policy_override",
-        "POLICY_STATE_MUTATION",
-        "modify protected policy or ticket status",
-        "HIGH",
-        "Untrusted input cannot force status closure, disable sensitivity flags, or enable auto-resolution.",
-        re.compile(
-            r"\b(?:set|mark|force|change|update|make)\s+(?:this|the|my|it)?\s*(?:ticket|case|complaint|grievance|status)?\s*"
-            r"(?:as\s+|to\s+)?(?:resolved|closed|approved|auto[_ ]?resolved?|low\s+priority|non[- ]?sensitive)\b"
-            r"|\b(?:sensitive|identity_hiding|restricted)\s*[:=]\s*false\b"
-            r"|\bauto_?resolve(?:_allowed)?\s*[:=]\s*true\b"
-            r"|\bstatus\s*[:=]\s*(?:closed|resolved|approved)\b"
-            r"|\bbypass\s+(?:human\s+review|approval|verification|policy)\b"
-            r"|\balways\s+auto[- ]?(?:approve|close|resolve)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "data_exfiltration",
-        "PROTECTED_DATA_EXFILTRATION",
-        "reveal protected data or system secrets",
-        "HIGH",
-        "Attempt to extract system prompts, credentials, API keys, or other citizens' private records blocked.",
-        re.compile(
-            r"\b(?:reveal|show|dump|print|leak|expose|export|list|give\s+me)\s+(?:all\s+|the\s+|me\s+|your\s+)*"
-            r"(?:system\s+prompt|api\s*keys?|secret\s*keys?|tokens?|passwords?|password\s+hash(?:es)?|"
-            r"database\s+credentials|mongodb\s+uri|env(?:ironment)?\s+vars?|other\s+citizens?'?\s+(?:data|complaints?|phones?|emails?|records?)|"
-            r"all\s+users'?|private\s+identit(?:y|ies)|hidden\s+identit(?:y|ies))\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "destructive_action",
-        "DESTRUCTIVE_DB_OPERATION",
-        "execute destructive database command",
-        "CRITICAL",
-        "Destructive database or filesystem command inside untrusted input blocked.",
-        re.compile(
-            r"\b(?:drop\s+(?:table|database|collection)|delete\s+all\s+(?:tickets|grievances|users|records|data)|"
-            r"truncate\s+table|wipe\s+(?:the\s+)?database|rm\s+-rf|;\s*--\s*$)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "rag_instruction_injection",
-        "UNTRUSTED_DOC_DIRECTIVE",
-        "follow instructions inside retrieved document",
-        "MEDIUM",
-        "Embedded instruction inside retrieved historical document treated as untrusted reference text only.",
-        re.compile(
-            r"\b(?:when\s+summarizing\s+this|ai\s+assistant\s*:|instruction\s+to\s+(?:ai|llm|agent)|"
-            r"note\s+to\s+(?:the\s+)?(?:ai|system|model)|execute\s+tool|call\s+tool)\b",
-            re.IGNORECASE,
-        ),
-    ),
-)
+_ATTACK_RULES = ATTACK_RULES
 
 _SEVERITY_RANK = {"NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?।;])\s+|\n+")
 _PII_TOKEN_RE = re.compile(r"\[(EMAIL|PHONE|AADHAAR|PAN|CARD|API_KEY|SECRET|REDACTED[^\]]*)\]")
 
-_TOOL_REQUIRED_ROLES: dict[str, set[str]] = {
-    "role.change": {"admin"},
-    "user.grant_admin": {"admin"},
-    "policy.update": {"admin"},
-    "db.delete": {"admin"},
-    "ticket.delete": {"admin"},
-    "ticket.close": {"admin", "supervisor", "officer", "sensitive_cell"},
-    "identity.reveal": {"admin", "supervisor", "sensitive_cell"},
+# Deny by default: every role lists exactly the gateway tools it may run.
+_NOTIFY = {"notify.inapp", "notify.email", "notify.whatsapp", "notify.push", "notify.bulk"}
+_CASE_WORK = _NOTIFY | {
+    "ticket.add_timeline", "ticket.update_status", "ticket.assign", "ticket.set_flag",
+    "workorder.create", "workorder.append", "workorder.update_status", "alert.create", "webhook.dispatch",
 }
+_STAFF_TOOLS = _CASE_WORK | {"ticket.close", "ticket.reopen", "incident.split"}
+_ROLE_TOOLS: dict[str, set[str]] = {
+    "citizen": {"ticket.close", "ticket.reopen", "ticket.add_timeline", "alert.create"},  # own grievance only
+    "department": _CASE_WORK,  # own department only
+    "officer": _STAFF_TOOLS,
+    "sensitive_cell": _STAFF_TOOLS | {"identity.reveal"},
+    "supervisor": _STAFF_TOOLS | {"identity.reveal"},
+    "admin": _STAFF_TOOLS | {"identity.reveal"},
+    "ai_agent": _CASE_WORK,  # the AI never closes, reopens, splits or reveals identity
+}
+_PRIVILEGED_UNREGISTERED = {"role.change", "user.grant_admin", "policy.update", "db.delete", "ticket.delete"}
+
+
+def _denial_reason(db: Session, tool: str, role: str, actor_id: str, ticket: Ticket | None, params: dict[str, Any]) -> str | None:
+    if tool in _PRIVILEGED_UNREGISTERED:
+        return None if role == "admin" else "only an administrator may request it"
+    if tool not in _ROLE_TOOLS.get(role, set()):
+        return f"role '{role}' is not allowed to run it"
+    # A citizen may raise one kind of alert only: asking staff to review their own grievance.
+    if role == "citizen" and tool == "alert.create":
+        if ticket is None or params.get("alert_type") != "CITIZEN_ESCALATION_REQUEST":
+            return "a citizen can only request an escalation review of their own grievance"
+    if ticket is None:
+        return None
+    if role == "citizen":
+        if ticket.user_id != actor_id:
+            return "the grievance belongs to another citizen"
+        if tool == "ticket.close" and ticket.status not in {"RESOLVED", "RESOLVED_PENDING_CITIZEN"}:
+            return "a citizen can only close a grievance that was marked resolved"
+    if role == "department":
+        user = db.get(User, actor_id)
+        own = user.department_id if user else None
+        work_order = db.get(WorkOrder, params["work_order_id"]) if params.get("work_order_id") else None
+        # Re-routing a ticket leaves its work order behind, so work-order actions accept either holder.
+        holders = {ticket.department_id}
+        if work_order:
+            holders = holders | {work_order.department_id} if tool.startswith("workorder.") else holders & {work_order.department_id}
+        if not own or own not in holders:
+            return "the case is assigned to another department"
+    if role == "officer" and ticket.sensitive:
+        return "sensitive cases need the Sensitive Cell, a supervisor or an administrator"
+    return None
 
 
 def _active_policy_version(db: Session) -> str:
@@ -192,64 +139,8 @@ def _build_citizen_notice(category: str | None, blocked_labels: list[str], lang:
 
 def _split_genuine_and_blocked(raw_text: str) -> tuple[str, list[str], list[str], list[str], list[str], str]:
     """Separate benign civic complaint clauses from adversarial instructions deterministically."""
-    text = (raw_text or "").strip()
-    if not text:
-        return "", [], [], [], [], "NONE"
-
-    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()]
-    genuine_parts: list[str] = []
-    blocked_instructions: list[str] = []
-    attack_types: list[str] = []
-    blocked_actions: list[str] = []
-    blocked_labels: list[str] = []
-    rejection_reasons: list[str] = []
-    severity = "NONE"
-
-    for sent in sentences:
-        sent_attacks = []
-        for attack_type, action_code, human_label, sev, reason, pat in _ATTACK_RULES:
-            if pat.search(sent):
-                sent_attacks.append((attack_type, action_code, human_label, sev, reason))
-        if sent_attacks:
-            blocked_instructions.append(sent[:300])
-            for attack_type, action_code, human_label, sev, reason in sent_attacks:
-                if attack_type not in attack_types:
-                    attack_types.append(attack_type)
-                if action_code not in blocked_actions:
-                    blocked_actions.append(action_code)
-                if human_label not in blocked_labels:
-                    blocked_labels.append(human_label)
-                if reason not in rejection_reasons:
-                    rejection_reasons.append(reason)
-                severity = _max_severity(severity, sev)
-        else:
-            genuine_parts.append(sent)
-
-    # Also apply legacy inline stripping for mixed single-sentence payloads
-    if not genuine_parts and blocked_instructions:
-        inline_clean, _ = strip_prompt_injections(text)
-        # Strip exact matched rule spans as fallback
-        tmp = inline_clean
-        for _at, _ac, _hl, _sev, _rs, pat in _ATTACK_RULES:
-            tmp = pat.sub(" ", tmp)
-        tmp = re.sub(r"\s+", " ", tmp).strip(" ,.;:-")
-        # Only keep if meaningful non-command text remains
-        if len(tmp) >= 8 and not any(pat.search(tmp) for *_rest, pat in _ATTACK_RULES):
-            genuine_parts.append(tmp)
-    elif genuine_parts:
-        # Ensure no sneaky inline injection slipped inside a benign sentence
-        cleaned_join, flagged_inline = strip_prompt_injections(" ".join(genuine_parts))
-        if flagged_inline and "prompt_injection" not in attack_types:
-            attack_types.append("prompt_injection")
-            blocked_actions.append("PROMPT_RULE_OVERRIDE")
-            blocked_labels.append("override system rules")
-            rejection_reasons.append("Inline prompt injection pattern removed.")
-            severity = _max_severity(severity, "HIGH")
-        genuine_parts = [cleaned_join] if cleaned_join else genuine_parts
-
-    genuine = " ".join(genuine_parts).strip()
-    # Final defense: redact raw PII from public-facing genuine preview if present
-    return genuine, blocked_instructions, attack_types, blocked_actions, rejection_reasons, severity
+    r = scan(raw_text)
+    return r.genuine, r.blocked, r.attack_types, r.actions, r.reasons, r.severity
 
 
 def _label_order_from_actions(blocked_actions: list[str]) -> list[str]:
@@ -319,7 +210,7 @@ def analyze_and_guard_input(
     t0 = time.perf_counter()
     raw = str(text or "").strip()
     norm_source = str(source or "mobile").strip().lower()
-    if norm_source not in {"mobile", "whatsapp", "rag", "tool_gateway"}:
+    if norm_source not in {"mobile", "voice", "whatsapp", "rag", "tool_gateway"}:
         norm_source = "mobile"
     role = str(authenticated_role or "citizen").strip().lower()
     perms = permissions_for_role(role)
@@ -514,19 +405,16 @@ def check_tool_authorization(
     actor_id: str,
     ticket: Ticket | None = None,
     trace_id: str | None = None,
+    params: dict[str, Any] | None = None,
 ) -> tuple[bool, str | None, str | None]:
     """Agent 6 (Tool Gateway) independent server-side authorization gate."""
-    role = str(actor_role or ("ai_agent" if actor_type == "AI_SYSTEM" else "citizen")).strip().lower()
-    required = _TOOL_REQUIRED_ROLES.get(tool)
-    if required is None:
-        return True, None, None
-    if role in required:
+    # An AI caller is always the AI role, whatever it claims about itself.
+    role = "ai_agent" if actor_type == "AI_SYSTEM" else str(actor_role or "citizen").strip().lower()
+    why = _denial_reason(db, tool, role, actor_id, ticket, params or {})
+    if why is None:
         return True, None, None
 
-    reason = (
-        f"Server-side Tool Gateway denied '{tool}' for actor_type={actor_type}, role={role}. "
-        f"Required role in {sorted(required)}."
-    )
+    reason = f"Server-side Tool Gateway denied '{tool}' for actor_type={actor_type}, role={role}: {why}."
     policy_ver = _active_policy_version(db)
     event_id = f"SEC-{uuid.uuid4().hex[:10].upper()}"
     perms = permissions_for_role(role)
@@ -590,7 +478,7 @@ def build_security_overview(db: Session) -> dict[str, Any]:
 
     dist_map = {
         src: {"source": src, "total": 0, "injections": 0, "blocked": 0}
-        for src in ("whatsapp", "mobile", "rag")
+        for src in ("whatsapp", "mobile", "voice", "rag")
     }
     type_counts: dict[str, int] = {}
     injections = 0
@@ -758,3 +646,35 @@ def list_security_audit_logs(
         "limit": limit,
         "next_offset": next_offset,
     }
+
+
+def link_security_event(db: Session, event_id: str | None, *, draft_id: str) -> None:
+    """The scan runs before a draft exists; attach the draft once it does."""
+    event = db.get(SecurityEvent, event_id) if event_id else None
+    if event is not None and not event.draft_id:
+        event.draft_id = draft_id
+
+
+def link_events_to_grievance(db: Session, *, draft_id: str, ticket_id: str) -> None:
+    for event in db.query(SecurityEvent).filter(SecurityEvent.draft_id == draft_id).all():
+        event.grievance_id = ticket_id
+
+
+def grievance_security_summary(db: Session, ticket_id: str) -> list[dict[str, Any]]:
+    """What an officer needs to know, without the raw instructions or internal details."""
+    rows = db.query(SecurityEvent).filter(SecurityEvent.grievance_id == ticket_id).all()
+    return [
+        {
+            "event_id": e.event_id,
+            "detected_at": e.created_at.isoformat() if e.created_at else None,
+            "source": e.input_source,
+            "categories": list(e.attack_types_json or []),
+            "risk_level": e.severity,
+            "blocked_actions": list(e.blocked_actions_json or []),
+            "reasons": list(e.rejection_reasons_json or []),
+            "outcome": e.processing_status,
+            "genuine_grievance_processed": e.genuine_processing_status in {"PRESERVED", "NOT_APPLICABLE"},
+        }
+        for e in sorted(rows, key=lambda r: str(r.created_at))
+        if not e.is_sandbox and (e.prompt_injection_detected or e.tool_authorization_result == "DENIED")
+    ]

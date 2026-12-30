@@ -18,6 +18,7 @@ from app.core.audit import log_ai_audit, log_human_audit
 from app.core.config import get_settings
 from app.core.emailer import send_email
 from app.core.notifications import build_structured_status_email, dispatch_ticket_status_notifications
+from app.core.ai_guard import scan
 from app.core.llm import get_llm_client
 from app.core.rbac import SENSITIVE_ROLES
 from app.core.redact import redact_dict, redact_text
@@ -66,6 +67,12 @@ TOOL_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 _CLOSE_STATUSES = frozenset({"CLOSED", "CLOSED_AUTO", "RESOLVED", "RESOLVED_PENDING_CITIZEN", "COMPLETED"})
+
+_VALID_STATUSES = _CLOSE_STATUSES | {
+    "OPEN", "RECEIVED", "TRIAGED", "ASSIGNED", "ACCEPTED", "IN_PROGRESS", "IN_REVIEW", "HUMAN_REVIEW",
+    "HUMAN_REVIEW_RESTRICTED", "PENDING", "PENDING_CITIZEN", "PENDING_APPROVAL", "REOPENED", "DISPUTED",
+    "ESCALATED", "REJECTED", "CANCELLED", "APPROVED",
+}
 
 
 class ToolGatewayError(Exception):
@@ -342,6 +349,7 @@ def execute_tool(
             actor_id=actor_id,
             ticket=None,
             trace_id=trace_id,
+            params=params,
         )
         if not allowed:
             raise PolicyGuardrailError(deny_reason or f"Tool '{tool}' denied by server-side RBAC.", code="UNAUTHORIZED_TOOL")
@@ -354,19 +362,31 @@ def execute_tool(
     resolved_trace = trace_id or (ticket.trace_id if ticket else None)
     idem = idempotency_key or f"{tool}-{eff_ticket_id or 'global'}-{uuid.uuid4().hex[:10]}"
 
-    # Extension 02: independent server-side RBAC check BEFORE any tool execution
-    if actor_type != "AI_SYSTEM":
+    # Extension 02: server-side RBAC BEFORE any tool execution (runs after the T-04 guardrail for AI)
+    def _authorize() -> None:
+        gate = tool
+        if tool == "ticket.update_status" and str(params.get("status") or "").strip().upper() in {"CLOSED", "CLOSED_AUTO"}:
+            gate = "ticket.close"  # closing by the back door needs the closing permission
         allowed, deny_reason, _sec_id = check_tool_authorization(
             db,
-            tool=tool,
+            tool=gate,
             actor_type=actor_type,
             actor_role=actor_role,
             actor_id=actor_id,
             ticket=ticket,
             trace_id=resolved_trace,
+            params=params,
         )
         if not allowed:
             raise PolicyGuardrailError(deny_reason or f"Tool '{tool}' denied by server-side RBAC.", code="UNAUTHORIZED_TOOL")
+
+    if actor_type != "AI_SYSTEM":
+        _authorize()
+
+    if tool == "ticket.update_status":
+        requested = str(params.get("status") or "").strip().upper()
+        if requested not in _VALID_STATUSES:
+            raise ToolGatewayError(f"Unknown status '{requested[:32]}'.", status_code=422, code="INVALID_STATUS")
 
     # Idempotency check
     prior = db.query(ToolCall).filter(ToolCall.idempotency_key == idem).first()
@@ -436,6 +456,9 @@ def execute_tool(
                     f"AI_SYSTEM cannot transition sensitive/restricted ticket '{ticket.ticket_id}' to '{target_st}'.",
                     code="SENSITIVE_STATUS_BLOCKED",
                 )
+
+    if actor_type == "AI_SYSTEM":
+        _authorize()
 
     if tool == "identity.reveal" and actor_role not in SENSITIVE_ROLES:
         raise PolicyGuardrailError(
@@ -1206,6 +1229,8 @@ def execute_policy_plan(
                 fallback_model_name=model,
             )
             res_text = str(action_json.get("resolution_text") or fallback_res_text).strip() or fallback_res_text
+            if scan(res_text).flagged:
+                res_text = fallback_res_text
             if "unverified" not in res_text.lower() and "confirm" not in res_text.lower():
                 res_text = f"{res_text} (AI-generated, unverified — please Confirm or Dispute in the app.)"
             model = action_model or model

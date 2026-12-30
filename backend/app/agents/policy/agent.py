@@ -20,6 +20,7 @@ from app.core.nlp import (
     strip_prompt_injections,
 )
 from app.core.audit import log_ai_audit
+from app.core.ai_guard import safe_float
 from app.core.llm import get_llm_client
 from app.core.priority import (
     POLICY_ENGINE_VERSION,
@@ -395,7 +396,7 @@ def evaluate_policy(
                     fallback_model_name="policy-rule-engine-v1",
                 )
                 fits = bool(cross_res.get("fits", True))
-                check_conf = _clamp(float(cross_res.get("confidence", 0.0)), 0.0, 1.0)
+                check_conf = _clamp(safe_float(cross_res.get("confidence", 0.0)), 0.0, 1.0)
                 final_conf = round(_clamp(min(intake_confidence, check_conf) * rag_confidence_scale, 0.0, 1.0), 4)
 
                 dept_row = db.get(Department, master_row.responsible_department_id)

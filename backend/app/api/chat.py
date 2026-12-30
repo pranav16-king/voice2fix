@@ -455,7 +455,7 @@ def chat_stream(
         if hasattr(llm, "stream_text_events"):
             event_iter = llm.stream_text_events(
                 ctx["system_prompt"],
-                ctx["cleaned_text"],
+                ctx.get("user_prompt") or ctx["cleaned_text"],
                 temperature=0.25,
                 max_tokens=320,
                 fallback_text_fn=ctx["fallback_text_fn"],
@@ -499,7 +499,7 @@ def chat_stream(
         else:
             for delta, model_name in llm.stream_text(
                 ctx["system_prompt"],
-                ctx["cleaned_text"],
+                ctx.get("user_prompt") or ctx["cleaned_text"],
                 temperature=0.25,
                 max_tokens=320,
                 fallback_text_fn=ctx["fallback_text_fn"],

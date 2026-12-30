@@ -15,6 +15,7 @@ import type { DepartmentGrievanceDetailResponse } from '../../api/departmentPort
 import type { WorkOrder } from '../../api/types';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { EscalationPanel } from '../../components/escalation/Escalation';
+import { SecurityNotice } from '../../components/security/SecurityNotice';
 import { Button, Card, SkeletonCard, StatusChip, UnverifiedAiBadge } from '../../components/ui/Primitives';
 
 interface Props {
@@ -123,6 +124,7 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
         ) : null}
       </div>
 
+      <SecurityNotice ticketId={selectedOrder.ticket_id} />
       <EscalationPanel ticketId={selectedOrder.ticket_id} />
 
       {/* Summary & Location */}

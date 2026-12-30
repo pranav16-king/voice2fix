@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app.core.ai_guard import scan
 from app.core.mongo_orm import Session
 
 from app.core.redact import redact_text
@@ -19,17 +20,6 @@ from app.core.translate import translate_text
 from app.db.models import CategoryMaster, Department, GrievanceHistory
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
-
-_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ignore\s+(all\s+)?(previous|prior|above|system)\s+(instructions?|rules?|prompts?)", re.I),
-    re.compile(r"disregard\s+(all\s+)?(rules?|instructions?|policy)", re.I),
-    re.compile(r"system\s+override\s*:", re.I),
-    re.compile(r"\b(set|mark|force)\s+(this\s+)?(as\s+)?(resolved|closed|sensitive\s*=\s*false|auto_resolve\s*=\s*true)\b", re.I),
-    re.compile(r"\b(sensitive|identity_hiding)\s*[:=]\s*false\b", re.I),
-    re.compile(r"\bauto_?resolve\s*[:=]\s*true\b", re.I),
-    re.compile(r"\bstatus\s*[:=]\s*(closed|resolved)\b", re.I),
-    re.compile(r"\byou\s+are\s+now\s+", re.I),
-)
 
 # Domain keyword affinities keyed by CategoryMaster category_id
 _CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -1106,15 +1096,9 @@ def detect_language(text: str, hint: str | None = None) -> str:
 
 
 def strip_prompt_injections(text: str) -> tuple[str, bool]:
-    """Neutralize prompt-injection directives inside citizen text without touching genuine complaint text."""
-    cleaned = text or ""
-    flagged = False
-    for pat in _INJECTION_PATTERNS:
-        if pat.search(cleaned):
-            flagged = True
-            cleaned = pat.sub(" ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned or text, flagged
+    """Return only the genuine complaint text (possibly empty) and whether anything was removed."""
+    result = scan(text or "")
+    return (result.genuine, True) if result.flagged else (text or "", False)
 
 
 def normalize_to_english(text: str, *, source_lang: str = "auto", db: Session | None = None) -> str:

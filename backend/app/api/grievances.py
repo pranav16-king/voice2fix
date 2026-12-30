@@ -17,7 +17,9 @@ from app.agents.action import (
 )
 from app.agents.rag import index_attachment
 from app.core.audit import log_ai_audit, log_human_audit
+from app.core.ai_guard import scan
 from app.core.database import get_db
+from app.services.ai_security import analyze_and_guard_input
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
 from app.core.rbac import (
@@ -401,6 +403,8 @@ def get_grievance_timeline(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Ticket '{ticket_id}' not found.")
     if user.role == "citizen" and ticket.user_id != user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
+    if user.role == "department" and ticket.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ticket assigned to another department.")
     if ticket.sensitive and user.role == "officer":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted case timeline.")
 
@@ -450,6 +454,8 @@ async def attach_ticket_photo(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
     if user.role == "citizen" and ticket.user_id != user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized.")
+    if user.role == "department" and ticket.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ticket assigned to another department.")
     if ticket.status in {"CLOSED", "CLOSED_AUTO"}:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cannot attach photo to closed ticket.")
 
@@ -549,8 +555,12 @@ def dispute_resolution(
     if ticket.user_id != user.user_id and user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the ticket owner may dispute resolution.")
 
+    scanned = scan(body.reason)
+    if scanned.flagged:
+        analyze_and_guard_input(db, text=body.reason, user_id=user.user_id, authenticated_role=user.role, grievance_id=ticket.ticket_id)
+    reason = scanned.genuine or "Citizen disputed the resolution."
     try:
-        res = handle_citizen_dispute(db, ticket=ticket, citizen_user=user, reason=body.reason)
+        res = handle_citizen_dispute(db, ticket=ticket, citizen_user=user, reason=reason)
     except EscalationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     db.commit()

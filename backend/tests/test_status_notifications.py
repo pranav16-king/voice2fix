@@ -57,6 +57,8 @@ def test_every_status_delivers_inapp_push_and_structured_email(monkeypatch):
                 channels_json={"in_app": True, "push": True, "email": True},
             )
         )
+        db.add(User(user_id="USR-DEPT-D002", full_name="Water Desk", email="water-desk@example.invalid",
+                    password_hash=hash_password("Pass@1234"), role="department", department_id="D002"))
         t = Ticket(
             ticket_id="GRV-TEST-0001",
             user_id="USR-CIT-1",
@@ -89,6 +91,7 @@ def test_every_status_delivers_inapp_push_and_structured_email(monkeypatch):
             tool="ticket.assign",
             params={"ticket_id": t.ticket_id, "department_id": "D002"},
             actor_type="HUMAN",
+            actor_role="admin",
             actor_id="USR-ADMIN",
             ticket_id=t.ticket_id,
             reasoning="Transferred to water desk after field check.",
@@ -100,6 +103,7 @@ def test_every_status_delivers_inapp_push_and_structured_email(monkeypatch):
                 tool="workorder.update_status",
                 params={"work_order_id": wo.work_order_id, "ticket_id": t.ticket_id, "status": st, "reason": f"Moved to {st}"},
                 actor_type="DEPARTMENT",
+                actor_role="department",
                 actor_id="USR-DEPT-D002",
                 ticket_id=t.ticket_id,
             )
@@ -109,6 +113,7 @@ def test_every_status_delivers_inapp_push_and_structured_email(monkeypatch):
             tool="ticket.close",
             params={"ticket_id": t.ticket_id, "status": "CLOSED"},
             actor_type="CITIZEN",
+            actor_role="citizen",
             actor_id="USR-CIT-1",
             ticket_id=t.ticket_id,
         )
@@ -184,6 +189,8 @@ def test_duplicate_status_notifications_are_suppressed(monkeypatch):
                 channels_json={"in_app": True, "push": True, "email": True},
             )
         )
+        db.add(User(user_id="USR-DEPT-D002", full_name="Water Desk", email="water-desk@example.invalid",
+                    password_hash=hash_password("Pass@1234"), role="department", department_id="D002"))
         t = Ticket(
             ticket_id="GRV-DUP-0001",
             user_id="USR-CIT-DUP",
@@ -254,6 +261,7 @@ def test_duplicate_status_notifications_are_suppressed(monkeypatch):
             tool="ticket.assign",
             params={"ticket_id": t.ticket_id, "department_id": "D002"},
             actor_type="HUMAN",
+            actor_role="admin",
             actor_id="USR-ADMIN",
             ticket_id=t.ticket_id,
             skip_external_email=True,
@@ -263,6 +271,7 @@ def test_duplicate_status_notifications_are_suppressed(monkeypatch):
             tool="ticket.assign",
             params={"ticket_id": t.ticket_id, "department_id": "D002"},
             actor_type="HUMAN",
+            actor_role="admin",
             actor_id="USR-ADMIN",
             ticket_id=t.ticket_id,
             skip_external_email=True,
@@ -290,6 +299,7 @@ def test_duplicate_status_notifications_are_suppressed(monkeypatch):
             tool="workorder.update_status",
             params={"work_order_id": wo.work_order_id, "ticket_id": t.ticket_id, "status": "ACCEPTED"},
             actor_type="DEPARTMENT",
+            actor_role="department",
             actor_id="USR-DEPT-D002",
             ticket_id=t.ticket_id,
             skip_external_email=True,
@@ -299,6 +309,7 @@ def test_duplicate_status_notifications_are_suppressed(monkeypatch):
             tool="workorder.update_status",
             params={"work_order_id": wo.work_order_id, "ticket_id": t.ticket_id, "status": "ACCEPTED"},
             actor_type="DEPARTMENT",
+            actor_role="department",
             actor_id="USR-DEPT-D002",
             ticket_id=t.ticket_id,
             skip_external_email=True,

@@ -46,7 +46,7 @@ from app.db.models import (
     User,
 )
 from app.services.dataset_rag import retrieve_category_candidates
-from app.services.ai_security import analyze_and_guard_input
+from app.services.ai_security import analyze_and_guard_input, link_security_event
 from app.voice.stt.groq import AudioValidationError, GroqWhisperSTT, STTUnavailableError
 from app.whatsapp.client import GreenApiClient
 from app.whatsapp.civic_dialogue import handle_civic_dialogue
@@ -784,6 +784,7 @@ async def handle_whatsapp_webhook(
 
         pending = _get_pending_action(draft)
         security_notice = ""
+        sec_res = None
         if text:
             sec_res = analyze_and_guard_input(
                 db,
@@ -1065,6 +1066,9 @@ async def handle_whatsapp_webhook(
                 source_mode=source_mode,
                 security_checked=True,
             )
+            new_draft = res.get("draft") if isinstance(res.get("draft"), dict) else {}
+            if sec_res and new_draft.get("draft_id"):
+                link_security_event(db, sec_res.get("event_id"), draft_id=new_draft["draft_id"])
             bot_msg = str(res.get("bot_message") or "").strip()
             analysis = res.get("analysis") if isinstance(res.get("analysis"), dict) else {}
             detected_lang = str(analysis.get("detected_language") or "").strip().lower()

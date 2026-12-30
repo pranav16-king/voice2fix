@@ -27,6 +27,7 @@ import { Overview } from './case/Overview';
 import { ActionMenu } from './case/Actions';
 import './case/workspace.css';
 import { EscalationPanel } from '../../components/escalation/Escalation';
+import { SecurityNotice } from '../../components/security/SecurityNotice';
 
 const Analysis = lazy(() => import('./case/Analysis'));
 const PastCases = lazy(() => import('./case/PastCases'));
@@ -168,6 +169,7 @@ function Workspace({ id, section }: { id: string; section: string }) {
           </div>
         )}
       </header>
+      <SecurityNotice ticketId={id} />
       <EscalationPanel ticketId={id} />
       <div className="case-nav-shell">
         <nav className="case-tabs-bar" aria-label="Case sections">
