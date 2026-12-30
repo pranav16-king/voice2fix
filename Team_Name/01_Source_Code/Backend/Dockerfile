@@ -18,14 +18,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Install Python dependencies cleanly without Windows dev/test bloat
-COPY backend/requirements.txt /app/requirements.txt
+COPY Team_Name/01_Source_Code/Backend/requirements.txt /app/requirements.txt
 RUN pip install --upgrade pip && pip install --no-cache-dir -r /app/requirements.txt
 
 # Copy ONLY backend application, seeders, and required civic CSV datasets (never .env or local DBs)
-COPY backend/app /app/app
-COPY backend/assets/3d /app/assets/3d
-COPY backend/seed /app/seed
-COPY docs/datasets /app/datasets
+COPY Team_Name/01_Source_Code/Backend/app /app/app
+COPY Team_Name/01_Source_Code/Backend/assets/3d /app/assets/3d
+COPY Team_Name/01_Source_Code/Backend/seed /app/seed
+COPY Team_Name/01_Source_Code/Database/datasets /app/datasets
 ENV AUTO_SEED_DATASETS=true
 
 # Non-root runtime user with writable data volume

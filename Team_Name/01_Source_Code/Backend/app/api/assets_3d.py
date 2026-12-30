@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 router = APIRouter(prefix="/api/assets", tags=["assets-3d"])
 
 _ASSETS_3D_DIR = Path(__file__).resolve().parents[2] / "assets" / "3d"
-_MOBILE_VIEWER_HTML = Path(__file__).resolve().parents[3] / "mobile" / "assets" / "3d" / "robot_viewer.html"
+_MOBILE_VIEWER_HTML = Path(__file__).resolve().parents[3] / "Frontend" / "mobile" / "assets" / "3d" / "robot_viewer.html"
 _ALLOWED_JS = {
     "three.module.min.js": _ASSETS_3D_DIR / "three.module.min.js",
     "GLTFLoader.js": _ASSETS_3D_DIR / "GLTFLoader.js",

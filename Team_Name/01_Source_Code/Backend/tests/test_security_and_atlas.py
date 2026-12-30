@@ -496,7 +496,7 @@ def test_mongo_auth_fail_closed_and_mocked_login_reset(app_client: TestClient, m
 
 
 def test_validate_datasets_and_migrate_dry_run_clis() -> None:
-    datasets_dir = Path(__file__).resolve().parents[2] / "docs" / "datasets"
+    datasets_dir = Path(__file__).resolve().parents[2] / "Database" / "datasets"
     rep = validate_datasets(datasets_dir)
     assert rep["ok"] is True
     assert rep["counts"]["categories"] == 40

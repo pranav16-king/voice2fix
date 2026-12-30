@@ -49,7 +49,7 @@ QUERIES = {
 
 def evaluate():
     root = Path(__file__).resolve().parents[1]
-    with (root.parent / "docs/datasets/grievance_category_master.csv").open(
+    with (root.parent / "Database/datasets/grievance_category_master.csv").open(
         encoding="utf-8-sig"
     ) as stream:
         leaves = {

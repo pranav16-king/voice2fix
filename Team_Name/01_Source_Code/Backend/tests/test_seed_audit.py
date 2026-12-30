@@ -5,7 +5,7 @@ import pytest
 
 from seed.audit import load_datasets, read_rows
 
-DATA = Path(__file__).resolve().parents[2] / "docs/datasets"
+DATA = Path(__file__).resolve().parents[2] / "Database/datasets"
 
 
 def test_reference_pack():

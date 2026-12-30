@@ -23,7 +23,7 @@ def benchmark(keys):
     root = Path(__file__).resolve().parents[1]
     data = json.loads((root / "seed/intake_rules.proposed.json").read_text("utf8"))
     leaves = {}
-    with (root.parent / "docs/datasets/grievance_category_master.csv").open(
+    with (root.parent / "Database/datasets/grievance_category_master.csv").open(
         encoding="utf-8-sig"
     ) as stream:
         for row in csv.DictReader(stream):

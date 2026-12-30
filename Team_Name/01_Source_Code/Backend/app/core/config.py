@@ -17,7 +17,7 @@ DEFAULT_ENV_FILE = BACKEND_ROOT / ".env"
 DEFAULT_DATA_DIR = BACKEND_ROOT / "data"
 DEFAULT_QDRANT_PATH = DEFAULT_DATA_DIR / "qdrant_local"
 DEFAULT_UPLOADS_DIR = DEFAULT_DATA_DIR / "uploads"
-DEFAULT_DATASETS_DIR = PROJECT_ROOT / "docs" / "datasets"
+DEFAULT_DATASETS_DIR = PROJECT_ROOT / "Database" / "datasets"
 
 
 class Settings(BaseSettings):

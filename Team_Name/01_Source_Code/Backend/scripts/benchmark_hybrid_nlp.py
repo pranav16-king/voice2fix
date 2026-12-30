@@ -40,7 +40,7 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 DEFAULT_DATASET_PATH = BACKEND_ROOT / "data" / "hybrid_eval_dataset.json"
-DEFAULT_CSV_DIR = PROJECT_ROOT / "docs" / "datasets"
+DEFAULT_CSV_DIR = PROJECT_ROOT / "Database" / "datasets"
 
 _FIELD_ALIASES: dict[str, str] = {
     "landmark": "nearest_landmark",

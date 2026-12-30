@@ -4,10 +4,10 @@ Voice2Fix is a civic grievance redressal application with Flutter and web citize
 
 ## Project components
 
-- `mobile/`: Flutter citizen app with multilingual chat, voice capture, draft editing, ticket tracking, and a movable 3D assistant.
-- `frontend/`: React/Vite citizen chat (`/citizen`) plus officer and department command centre.
-- `backend/`: FastAPI APIs, SQLAlchemy persistence, vector retrieval, agent pipeline, audit log, speech services, and 3D model endpoint.
-- `docs/`: agent specifications, architecture, dataset provenance, and product/design materials.
+- `01_Source_Code/Frontend/mobile/`: Flutter citizen app with multilingual chat, voice capture, draft editing, ticket tracking, and a movable 3D assistant.
+- `01_Source_Code/Frontend/web/`: React/Vite citizen chat (`/citizen`) plus officer and department command centre.
+- `01_Source_Code/Backend/`: FastAPI APIs, SQLAlchemy persistence, vector retrieval, agent pipeline, audit log, speech services, and 3D model endpoint.
+- `02_Documentation/reference/`: agent specifications, architecture, dataset provenance, and product/design materials.
 
 ## Data integrity
 
@@ -22,16 +22,16 @@ Use Python 3.11+ and Node.js 20+ for the backend and web client. Flutter 3.22+ i
 1. Configure the backend:
 
    ```powershell
-   cd backend
+   cd 01_Source_Code/Backend
    Copy-Item .env.example .env
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
 
-   For local evaluation set `APP_ENV=development` in `backend/.env`. Set unique `JWT_SECRET` and `WEBHOOK_SIGNING_DEFAULT_SECRET` values before a production deployment. Add a supported LLM provider key if model-backed intake is required. For local judging only, load the documented synthetic catalog/history with `python -m seed.run --reference-data-only`; it does not create fixture accounts or mirror samples to MongoDB and must not be used for real casework. Do not use `--reset` on a database containing records you need.
+   For local evaluation set `APP_ENV=development` in `01_Source_Code/Backend/.env`. Set unique `JWT_SECRET` and `WEBHOOK_SIGNING_DEFAULT_SECRET` values before a production deployment. Add a supported LLM provider key if model-backed intake is required. For local judging only, load the documented synthetic catalog/history with `python -m seed.run --reference-data-only`; it does not create fixture accounts or mirror samples to MongoDB and must not be used for real casework. Do not use `--reset` on a database containing records you need.
 
-2. Start the API from `backend/`:
+2. Start the API from `01_Source_Code/Backend/`:
 
    ```powershell
    uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -39,7 +39,7 @@ Use Python 3.11+ and Node.js 20+ for the backend and web client. Flutter 3.22+ i
 
    API schema: <http://127.0.0.1:8000/docs>. Health and configured provider readiness: <http://127.0.0.1:8000/health>.
 
-3. Start the web client from `frontend/`:
+3. Start the web client from `01_Source_Code/Frontend/web/`:
 
    ```powershell
    npm install
@@ -48,7 +48,7 @@ Use Python 3.11+ and Node.js 20+ for the backend and web client. Flutter 3.22+ i
 
    The Vite dev server proxies `/api` and `/health` to `http://127.0.0.1:8000`. Override with `VITE_PROXY_TARGET` when needed.
 
-4. Start the mobile client from `mobile/`:
+4. Start the mobile client from `01_Source_Code/Frontend/mobile/`:
 
    ```powershell
    flutter pub get
@@ -61,7 +61,7 @@ Use Python 3.11+ and Node.js 20+ for the backend and web client. Flutter 3.22+ i
 
 Agent 1 is the citizen-facing entry point and the only path from a report to a ticket. It accepts real text or uploaded audio, transcribes audio through configured STT providers, detects language, classifies intent, and extracts a draft against the database Category Master. It never creates a ticket until the citizen confirms the draft. Category and location fields remain empty/unmapped when the underlying source does not provide a defensible match.
 
-The interface displays backend analysis and trace steps; it must not imply an agent ran if the backend did not return that step. See [Agent 1 intake specification](docs/agent%201/intake-agent-details%20%20agent%201.md) and [architecture](architecture-mermaid.md).
+The interface displays backend analysis and trace steps; it must not imply an agent ran if the backend did not return that step. See [Agent 1 intake specification](agent%201/intake-agent-details%20%20agent%201.md) and [architecture](architecture-mermaid.md).
 
 ## Voice and 3D assistant
 
@@ -79,20 +79,18 @@ OmniVoice is disabled by default. To enable voice cloning, install the upstream 
 ## Documentation
 
 - [Advanced platform audit and implementation reports](voice2fix-advanced/EXISTING_SYSTEM_AUDIT.md)
-
-- [Implementation and operations guide](docs/implementation-and-operations.md)
-- [Problem statement](PROBLEM_STATEMENT.md)
-- [Architecture](architecture-mermaid.md)
-- [Agent architecture and workflow](detailed-agent-architectures-and-workflow-examples.md)
-- [Dataset provenance](docs/datasets/README_dataset_notes.txt)
-- [Agent 1 intake](docs/agent%201/intake-agent-details%20%20agent%201.md)
-- [Agent 2 policy](docs/agent%202/policy-agent-command-center-details.md)
-- [Agent 3 case memory](docs/agent%203/rag-case-memory-details.md)
-- [Agent 4 duplicate grouping](docs/agent%204/duplicate-grouping-agent-details.md)
-- [Agent 5 predictive SLA](docs/agent%205/predictive-sla-agent-details.md)
-- [Agent 6 action gateway](docs/agent%206/tool-use-action-agent-details.md)
-## Advanced grievance platform review
-
 - [Requirements and implementation matrix](voice2fix-advanced/FEATURE_REQUIREMENT_MATRIX.md)
 - [Test execution results and limits](voice2fix-advanced/TEST_EXECUTION_REPORT.md)
 - [Related feature roadmap](voice2fix-advanced/RELATED_FEATURES_ROADMAP.md)
+
+- [Implementation and operations guide](implementation-and-operations.md)
+- [Problem statement](PROBLEM_STATEMENT.md)
+- [Architecture](architecture-mermaid.md)
+- [Agent architecture and workflow](detailed-agent-architectures-and-workflow-examples.md)
+- [Dataset provenance](../../01_Source_Code/Database/datasets/README_dataset_notes.txt)
+- [Agent 1 intake](agent%201/intake-agent-details%20%20agent%201.md)
+- [Agent 2 policy](agent%202/policy-agent-command-center-details.md)
+- [Agent 3 case memory](agent%203/rag-case-memory-details.md)
+- [Agent 4 duplicate grouping](agent%204/duplicate-grouping-agent-details.md)
+- [Agent 5 predictive SLA](agent%205/predictive-sla-agent-details.md)
+- [Agent 6 action gateway](agent%206/tool-use-action-agent-details.md)

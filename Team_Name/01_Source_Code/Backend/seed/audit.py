@@ -109,7 +109,7 @@ def load_datasets(directory: Path, *, optional_history=False, strict_history_mat
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, nargs="?", default=Path(__file__).resolve().parents[2] / "docs/datasets")
+    parser.add_argument("directory", type=Path, nargs="?", default=Path(__file__).resolve().parents[2] / "Database/datasets")
     departments, categories, history = load_datasets(parser.parse_args().directory)
     print(json.dumps({
         "departments": len(departments),

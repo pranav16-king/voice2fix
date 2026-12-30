@@ -95,10 +95,10 @@ The application was not run during the review. The policy lab's 24,000 rows are 
 
 Relevant source areas
 
-- [Intake](backend/app/agents/intake/agent.py), [policy](backend/app/agents/policy/agent.py), [case memory](backend/app/agents/rag/agent.py)
-- [Incident grouping](backend/app/agents/duplicate/agent.py), [prediction](backend/app/agents/predictive/agent.py), [actions](backend/app/agents/action/agent.py)
-- [Officer portal](frontend/src/pages/cmd), [department portal](frontend/src/pages/dept/DepartmentPortalPage.tsx), [citizen app](mobile/lib/features/chat/voice_chat_screen.dart)
-- [Earlier detailed source review](docs/Voice2Fix-SDLC-Gap-Analysis.md), [project documentation](docs/README.md)
+- [Intake](../01_Source_Code/Backend/app/agents/intake/agent.py), [policy](../01_Source_Code/Backend/app/agents/policy/agent.py), [case memory](../01_Source_Code/Backend/app/agents/rag/agent.py)
+- [Incident grouping](../01_Source_Code/Backend/app/agents/duplicate/agent.py), [prediction](../01_Source_Code/Backend/app/agents/predictive/agent.py), [actions](../01_Source_Code/Backend/app/agents/action/agent.py)
+- [Officer portal](../01_Source_Code/Frontend/web/src/pages/cmd), [department portal](../01_Source_Code/Frontend/web/src/pages/dept/DepartmentPortalPage.tsx), [citizen app](mobile/lib/features/chat/voice_chat_screen.dart)
+- [Earlier detailed source review](reference/Voice2Fix-SDLC-Gap-Analysis.md), [project documentation](reference/README.md)
 
 ## Data and workflow records
 
@@ -530,22 +530,22 @@ The items below describe the target workflow. The earlier source review identifi
 
 ## Appendix C — Local development and verification
 
-Use the current [project setup guide](docs/README.md) and [operations guide](docs/implementation-and-operations.md) for environment-specific prerequisites. The current database code uses MongoDB sessions; some older documentation describes a different persistence setup. Confirm the active configuration before starting.
+Use the current [project setup guide](reference/README.md) and [operations guide](reference/implementation-and-operations.md) for environment-specific prerequisites. The current database code uses MongoDB sessions; some older documentation describes a different persistence setup. Confirm the active configuration before starting.
 
-From the backend directory, after installing the documented dependencies and configuring the development services
+From `01_Source_Code/Backend/`, after installing the documented dependencies and configuring the development services
 
 ~~~powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ~~~
 
-For the web client from the frontend directory
+For the web client from `01_Source_Code/Frontend/web/`
 
 ~~~powershell
 npm install
 npm run dev
 ~~~
 
-For the mobile client from the mobile directory
+For the mobile client from `01_Source_Code/Frontend/mobile/`
 
 ~~~powershell
 flutter pub get

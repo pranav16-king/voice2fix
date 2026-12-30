@@ -22,7 +22,7 @@ from typing import Any
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = BACKEND_ROOT.parent
-DEFAULT_DATASETS_DIR = PROJECT_ROOT / "docs" / "datasets"
+DEFAULT_DATASETS_DIR = PROJECT_ROOT / "Database" / "datasets"
 
 EXPECTED_HEADERS: dict[str, tuple[str, ...]] = {
     "department_directory.csv": (
