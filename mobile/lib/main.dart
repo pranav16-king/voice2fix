@@ -10,6 +10,7 @@ import 'core/voice_metrics.dart';
 import 'core/config/api_config.dart';
 import 'core/i18n/app_strings.dart';
 import 'core/i18n/locale_provider.dart';
+import 'core/network/pending_submission_retrier.dart';
 import 'core/theme/app_theme.dart';
 
 Future<void> main() async {
@@ -49,6 +50,7 @@ class Voice2FixApp extends ConsumerWidget {
       title: AppStrings.of(language).appName,
       debugShowCheckedModeBanner: false,
       routerConfig: router,
+      builder: (context, child) => PendingSubmissionRetrier(child: child ?? const SizedBox.shrink()),
       themeMode: ThemeMode.light,
       theme: AppTheme.light(language),
       locale: flutterLocale,

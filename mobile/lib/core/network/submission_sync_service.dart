@@ -85,6 +85,9 @@ class SubmissionSyncService {
 
   static const Duration maxBackoff = Duration(minutes: 5);
 
+  /// After this many failed attempts only the citizen's "retry now" sends it again.
+  static const int maxAutoAttempts = 20;
+
   final OfflineGrievanceStore _store;
   final ApiClient _api;
   final DateTime Function() _clock;
@@ -320,11 +323,12 @@ class SubmissionSyncService {
         statusCode == 404 ||
         statusCode == 409 ||
         statusCode == 422;
+    final willRetry = shouldAutoRetry && nextAttempt < maxAutoAttempts;
     final preserved = latest.copyWith(
       attemptCount: nextAttempt,
       lastRetryAt: now,
-      nextRetryAt: shouldAutoRetry ? now.add(backoff) : null,
-      clearNextRetryAt: !shouldAutoRetry,
+      nextRetryAt: willRetry ? now.add(backoff) : null,
+      clearNextRetryAt: !willRetry,
       status: GrievanceReliabilityStatus.pendingSync,
       lastError: errorMessage,
     );
@@ -345,7 +349,7 @@ class SubmissionSyncService {
       isNetworkOrTimeout ? ConnectionStatus.offline : connectionStatus.value,
       message: message,
     );
-    if (shouldAutoRetry) {
+    if (willRetry) {
       _scheduleRetry(backoff);
     }
     return SubmissionSyncResult(
@@ -400,6 +404,7 @@ class SubmissionSyncService {
   Future<List<SubmissionSyncResult>> retryAllPending({
     String? userId,
     bool force = false,
+    bool ignoreBackoff = false,
   }) async {
     final effectiveUserId = userId ?? _activeUserIdProvider?.call();
     if (_activeUserIdProvider != null &&
@@ -416,7 +421,7 @@ class SubmissionSyncService {
         if (entry.nextRetryAt == null && entry.attemptCount > 0) {
           continue;
         }
-        if (entry.nextRetryAt != null && entry.nextRetryAt!.isAfter(now)) {
+        if (!ignoreBackoff && entry.nextRetryAt != null && entry.nextRetryAt!.isAfter(now)) {
           continue;
         }
       }

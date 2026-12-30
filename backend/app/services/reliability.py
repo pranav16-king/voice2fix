@@ -27,6 +27,7 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from app.agents.intake.agent import cancel_draft, confirm_draft_and_run_pipeline, serialize_draft
+from app.core.config import get_settings
 from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import Session
 from app.core.redact import redact_text
@@ -44,6 +45,7 @@ FOLLOWUP_QUESTION_TYPES = frozenset({
     "evidence_requested",
     "draft_confirmation",
     "resolution_feedback",
+    "missing_information",
 })
 FOLLOWUP_STATUSES = frozenset({
     "AWAITING_REPLY",
@@ -1628,7 +1630,20 @@ def scan_due_reminders_and_escalations(
         urgency = str(doc.get("urgency") or "MEDIUM").upper()
 
         if rem_count < max_rem and next_rem is not None and next_rem <= ref_now:
-            res = send_followup_reminder(db, followup_id=doc["followup_id"], actor_id="SYSTEM", client=client, mongo_db=mdb)
+            # Claim this reminder first, so two overlapping scans cannot both send it.
+            claimed = mdb["citizen_followups"].update_one(
+                {"followup_id": doc["followup_id"], "reminder_count": rem_count,
+                 "next_reminder_at": doc.get("next_reminder_at")},
+                {"$set": {"next_reminder_at": None}},
+            )
+            if not claimed.modified_count:
+                continue
+            try:
+                res = send_followup_reminder(db, followup_id=doc["followup_id"], actor_id="SYSTEM", client=client, mongo_db=mdb)
+            except Exception:
+                mdb["citizen_followups"].update_one({"followup_id": doc["followup_id"]},
+                                                    {"$set": {"next_reminder_at": doc.get("next_reminder_at")}})
+                raise
             if res["followup"]["status"] == "DELIVERY_FAILED":
                 reminders_failed += 1
             else:
@@ -1646,6 +1661,131 @@ def scan_due_reminders_and_escalations(
         "escalations_created": escalations_created,
         "auto_closed_tickets": 0,
     }
+
+
+_PENDING_DRAFTS = ("COLLECTING", "DRAFT_READY")
+
+
+def _pending_citizen_actions(db: Session, now: datetime) -> dict[str, dict[str, Any]]:
+    """What citizens currently owe a reply on, keyed by a stable question id.
+
+    Read from state instead of hooked into each intake path, so app, WhatsApp, web and
+    policy changes are all covered and a repeated scan finds the same question.
+    """
+    settings = get_settings()
+    idle_before = now - timedelta(minutes=settings.followup_idle_minutes)
+    not_older_than = now - timedelta(days=settings.followup_max_age_days)
+    pending: dict[str, dict[str, Any]] = {}
+
+    for draft in db.query(Draft).all():
+        updated = _as_utc(draft.updated_at) or now
+        if draft.status not in _PENDING_DRAFTS or not (draft.description or "").strip():
+            continue
+        if updated > idle_before or updated < not_older_than:
+            continue
+        ready = draft.status == "DRAFT_READY"
+        pending[f"draft:{draft.draft_id}:{draft.status}"] = {
+            "citizen_id": draft.user_id,
+            "draft_id": draft.draft_id,
+            "question_type": "draft_confirmation" if ready else "missing_location",
+            "question_text": (
+                "Your complaint is ready. Please review and confirm it so it can be submitted."
+                if ready else "We still need the location to register your complaint."
+            ),
+            "urgency": draft.urgency,
+        }
+
+    for ticket in db.query(Ticket).filter(Ticket.status == "RESOLVED_PENDING_CITIZEN").all():
+        resolved = _as_utc(ticket.resolved_at) or _as_utc(ticket.updated_at) or now
+        if resolved > idle_before or resolved < not_older_than:
+            continue
+        pending[f"resolution:{ticket.ticket_id}:{int(ticket.reopen_count or 0)}"] = {
+            "citizen_id": ticket.user_id,
+            "ticket_id": ticket.ticket_id,
+            "question_type": "resolution_feedback",
+            "question_text": "Is the problem solved? Please confirm, or tell us what is still wrong.",
+        }
+
+    for spec in _missing_policy_fields(db):
+        pending[spec.pop("question_id")] = spec
+    return pending
+
+
+def run_followup_cycle(db: Session, *, now: datetime | None = None, client: Any | None = None,
+                       mongo_db: Any | None = None) -> dict[str, Any]:
+    """One background tick: open follow-ups, close answered ones, remind, and flag silence.
+
+    Silence never changes a grievance's status. It only asks a person to look.
+    """
+    mdb = _get_mongo(mongo_db)
+    ref_now = _as_utc(now) or _utc_now()
+    ensure_indexes(mdb)
+    fups = mdb["citizen_followups"]
+    pending = _pending_citizen_actions(db, ref_now)
+
+    created = 0
+    for question_id, spec in pending.items():
+        if not spec["citizen_id"] or fups.find_one({"question_id": question_id}) is not None:
+            continue  # one follow-up per question, whatever happened to it
+        schedule_followup(db, question_id=question_id, source="system", mongo_db=mdb, **spec)
+        created += 1
+
+    answered = 0
+    for doc in list(fups.find({"status": {"$in": list(ACTIVE_FOLLOWUP_STATUSES | {"ESCALATED"})}})):
+        question_id = str(doc.get("question_id") or "")
+        if not question_id.startswith(("draft:", "resolution:", "info:")) or question_id in pending:
+            continue
+        if not question_id.startswith("info:") and _still_waiting(db, doc):
+            continue
+        fups.update_one({"followup_id": doc["followup_id"]},
+                        {"$set": {"status": "ANSWERED", "answered_at": ref_now, "next_reminder_at": None,
+                                  "updated_at": ref_now}})
+        answered += 1
+
+    result = scan_due_reminders_and_escalations(db, now=ref_now, client=client, mongo_db=mdb)
+
+    # A submitted grievance nobody answered about needs a person even when it is not urgent.
+    for doc in list(fups.find({"status": {"$in": list(ACTIVE_FOLLOWUP_STATUSES)}, "ticket_id": {"$ne": None}})):
+        deadline = _as_utc(doc.get("response_deadline"))
+        if int(doc.get("reminder_count") or 0) >= int(doc.get("max_reminders") or 2) and deadline and deadline <= ref_now:
+            create_escalation_for_followup(db, followup_id=doc["followup_id"], actor_id="SYSTEM", mongo_db=mdb)
+            result["escalations_created"] += 1
+    db.commit()
+    return {**result, "followups_created": created, "followups_answered": answered}
+
+
+def _missing_policy_fields(db: Session) -> list[dict[str, Any]]:
+    """One follow-up per grievance and set of still-missing fields."""
+    from app.services.missing_information import pending_fields
+    from app.services.orchestrator import get_active_orchestration_policy
+
+    policy = get_active_orchestration_policy(db)
+    if not policy.get("field_definitions") and not any(r.get("required_fields") for r in policy.get("rules") or []):
+        return []
+    found = []
+    for ticket in db.query(Ticket).all():
+        if ticket.status in {"CLOSED", "CLOSED_AUTO"}:
+            continue
+        names = sorted(f["name"] for f in pending_fields(db, ticket, policy))
+        if names:
+            found.append({
+                "question_id": f"info:{ticket.ticket_id}:{','.join(names)}",
+                "citizen_id": ticket.user_id,
+                "ticket_id": ticket.ticket_id,
+                "question_type": "missing_information",
+                "question_text": "We need a little more information about your complaint. Open it in the app to answer.",
+                "urgency": ticket.urgency,
+            })
+    return found
+
+
+def _still_waiting(db: Session, doc: dict[str, Any]) -> bool:
+    """The citizen has not acted yet (they may simply be typing: a fresh edit is not an answer)."""
+    if doc.get("ticket_id"):
+        ticket = db.get(Ticket, doc["ticket_id"])
+        return ticket is not None and ticket.status == "RESOLVED_PENDING_CITIZEN"
+    draft = db.get(Draft, doc.get("draft_id") or "")
+    return draft is not None and doc.get("question_id") == f"draft:{draft.draft_id}:{draft.status}"
 
 
 def _paginate(items: list[dict[str, Any]], *, offset: int, limit: int) -> dict[str, Any]:

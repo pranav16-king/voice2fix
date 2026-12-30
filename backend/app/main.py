@@ -67,6 +67,7 @@ from app.services.escalation import process_overdue
 from app.services.tasks import process_overdue as process_overdue_tasks
 from app.services.response_requests import process_due as process_due_requests
 from app.services.recurrence import detect as detect_recurring
+from app.services.reliability import run_followup_cycle
 from app.services.grievance_index import IndexWorker
 from app.services.vector import get_vector_store
 
@@ -166,6 +167,9 @@ class _SlaScanWorker:
                 process_due_requests(db)
             with session_scope() as db:
                 detect_recurring(db)
+            if get_settings().followup_auto_enabled:
+                with session_scope() as db:
+                    run_followup_cycle(db)
             with self._status_lock:
                 self._state["last_run_at"] = now_iso
                 self._state["last_status"] = "OK"

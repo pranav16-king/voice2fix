@@ -173,6 +173,10 @@ class Settings(BaseSettings):
         """The synthetic archive never informs a production score."""
         return self.civic_synthetic_history_enabled and self.app_env.strip().lower() != "production"
 
+    # Extension 05: citizen follow-ups run by the background worker.
+    followup_auto_enabled: bool = True
+    followup_idle_minutes: int = Field(default=30, ge=0, le=10080)
+    followup_max_age_days: int = Field(default=7, ge=1, le=365)
     # Parent department orchestration
     parent_nodal_department_id: str = Field(default="D020")  # District Grievance Coordination Cell
     parent_auto_orchestrate: bool = Field(default=True)
