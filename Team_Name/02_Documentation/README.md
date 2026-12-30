@@ -549,3 +549,182 @@ flowchart TD
 
 ---
 
+### Extension 03 — Department dependencies and hand-off loops
+
+**Status: Implemented**
+
+**Objective.** One grievance, one accountable owner, several departmental tasks in the right order.
+
+**Scenario.** A burst pipe damages a road and a streetlight.
+
+#### Diagram 19 — Dependency graph
+
+```mermaid
+flowchart LR
+    G["Grievance: one reference number"] --> P["Parent Department: coordination"]
+    P --> W["T1 Water Supply: repair pipe"]
+    P --> E["T2 Electricity: inspect streetlight"]
+    P --> R["T3 Roads: repair surface"]
+    W -- "must be verified first" --> R
+```
+
+#### Diagram 20 — Parallel and sequential execution
+
+```mermaid
+sequenceDiagram
+    participant W as Water
+    participant E as Electricity
+    participant S as Workflow
+    participant R as Roads
+    par Independent work
+        W->>S: Repair and submit
+    and
+        E->>S: Inspect and submit
+    end
+    Note over R: T3 is BLOCKED
+    S->>S: Verifier completes T1
+    S->>R: T3 becomes READY, notify
+    R->>S: Repair and submit
+    S->>S: All verified, propose resolution to citizen
+```
+
+#### Diagram 21 — Hand-off loop detection
+
+```mermaid
+flowchart TD
+    A["Department A holds task"] --> T1["Request transfer to B"]
+    T1 --> AC1{"B accepts?"}
+    AC1 -- No --> A
+    AC1 -- Yes --> B["B holds task"]
+    B --> T2["Transfer back to A accepted"]
+    T2 --> PG{"Progress recorded since A let it go?"}
+    PG -- Yes --> OK["Legitimate hand-off"]
+    PG -- No --> LK["HANDOFF_LOOP_DETECTED: transfers locked"]
+    LK --> SR["Senior officer: review, approve reassignment or reject"]
+```
+
+A second rule locks a task when more than 3 transfers are requested within 7 days with no recorded progress. Both limits are configurable (`TASK_LOOP_MAX_TRANSFERS`, `TASK_LOOP_WINDOW_DAYS`).
+
+#### Diagram 22 — Task state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT
+    DRAFT --> BLOCKED: has dependencies
+    DRAFT --> READY: no dependencies
+    BLOCKED --> READY: dependencies verified
+    READY --> ASSIGNED
+    ASSIGNED --> IN_PROGRESS
+    IN_PROGRESS --> UNDER_REVIEW: submitted
+    UNDER_REVIEW --> COMPLETED: verified
+    UNDER_REVIEW --> REJECTED: rework
+    REJECTED --> IN_PROGRESS
+    IN_PROGRESS --> ON_HOLD
+    ON_HOLD --> IN_PROGRESS
+    IN_PROGRESS --> HANDOFF_LOOP_DETECTED: loop
+    HANDOFF_LOOP_DETECTED --> ASSIGNED: senior decision
+```
+
+#### Diagram 23 — Completion conditions
+
+```mermaid
+flowchart TD
+    Q{"All required tasks COMPLETED or cancelled with authority?"} -- No --> O["Grievance stays open"]
+    Q -- Yes --> L{"Open loop escalation?"}
+    L -- Yes --> O
+    L -- No --> EV{"Required evidence approved?"}
+    EV -- No --> O
+    EV -- Yes --> PA{"Several departments worked?"}
+    PA -- Yes --> AP["Parent Department approves consolidated result"]
+    PA -- No --> CZ["Citizen asked to confirm"]
+    AP --> CZ
+```
+
+**Parent Department.** Chosen from the root cause, not from list order or confidence; the nodal cell (`D020`) coordinates when no department clearly owns the case. A transfer is only a request: the current department stays accountable until it is accepted.
+
+**Consistency.** Each grievance has one `grievance_workflows` document with append-only history; every change is a compare-and-set on `version`.
+
+**APIs.** `/api/grievances/{ticket_id}/tasks`, `/api/grievances/{ticket_id}/tasks/graph`, `POST /api/tasks/{task_id}/status`, `/complete`, `/verify`, `/transfer`, `POST /api/transfers/{transfer_id}/{action}`, `GET /api/tasks/loops`, `GET /api/parent-cases`.
+
+**Source.** [`tasks.py`](../01_Source_Code/Backend/app/services/tasks.py), [`parent_case.py`](../01_Source_Code/Backend/app/services/parent_case.py), [`work_order_bridge.py`](../01_Source_Code/Backend/app/services/work_order_bridge.py) (keeps older work orders in step), [`TaskBoard.tsx`](../01_Source_Code/Frontend/web/src/components/tasks/TaskBoard.tsx).
+
+**Demo.** Create the three tasks, try to start the road task (refused, with the reason), verify the water task, watch the road task unlock.
+
+---
+
+### Extension 04 — Field verification and anti-spoofing
+
+**Status: Partially Implemented** — the checks and review workflow work; the vision model has not been validated against a live provider.
+
+**Objective.** Make "repaired" mean something was checked by someone other than the person claiming it.
+
+#### Diagram 24 — Evidence verification architecture
+
+```mermaid
+flowchart TD
+    OF["Officer: before and after photos, location, time"] --> ST[("Original files preserved")]
+    ST --> FP["SHA-256, perceptual hashes, local features"]
+    ST --> EX["EXIF claims, image quality"]
+    ST --> VI["Vision model observation"]
+    FP --> F["Findings"]
+    EX --> F
+    VI --> F
+    F --> M["MATCHED"]
+    F --> S["SUSPICIOUS"]
+    F --> U["UNCERTAIN"]
+    M --> HR["Human reviewer"]
+    S --> HR
+    U --> HR
+```
+
+#### Diagram 25 — Before and after comparison
+
+```mermaid
+flowchart LR
+    C["Citizen photo"] --> CMP["Compare scenes"]
+    B["Before"] --> CMP
+    A["After"] --> CMP
+    CMP --> L["Location: within 100 m, within 300 m, or mismatch"]
+    CMP --> T["Time: consistent, inconsistent or missing"]
+    CMP --> CH["Visible change observation"]
+```
+
+#### Diagram 26 — Reused image detection
+
+```mermaid
+flowchart TD
+    N["New photo"] --> E{"Identical bytes?"}
+    E -- Yes --> EX["Exact match"]
+    E -- No --> O{"Aligned features and correlation at least 0.90?"}
+    O -- Yes --> HI["High similarity, including crops"]
+    O -- No --> P{"Perceptual hash distance at most 6?"}
+    P -- Yes --> HI
+    P -- No --> W{"Some local feature overlap?"}
+    W -- Yes --> PS["Possible similarity"]
+    W -- No --> NM["No strong match or unable to determine"]
+```
+
+#### Diagram 27 — Human review decision tree
+
+```mermaid
+flowchart TD
+    R["Reviewer, not the submitter"] --> D{"Decision"}
+    D --> AP["Approve"]
+    D --> MO["Request more evidence"]
+    D --> RI["Request reinspection"]
+    D --> RJ["Reject with reason"]
+    D --> ES["Escalate"]
+    MO --> V["New version, earlier ones kept"]
+    RI --> V
+```
+
+**Evidence confidence.** There is deliberately no single score. Each finding says what was observed and why it matters. A match is a review signal, **not proof of fraud**. A missing timestamp or unclear image produces an *uncertain* finding and a request for more evidence, never an accusation. EXIF data is only ever a claim made by the file.
+
+**APIs.** `POST`/`GET /api/grievances/{ticket_id}/evidence`, `GET /api/evidence`, `GET /api/evidence/{evidence_id}`, `POST /api/evidence/{evidence_id}/review`.
+
+**Source.** [`field_verification.py`](../01_Source_Code/Backend/app/services/field_verification.py), [`image_forensics.py`](../01_Source_Code/Backend/app/core/image_forensics.py), [`evidence_storage.py`](../01_Source_Code/Backend/app/services/evidence_storage.py), [`FieldVerificationPage.tsx`](../01_Source_Code/Frontend/web/src/pages/FieldVerificationPage.tsx), [`evidence_capture_screen.dart`](../01_Source_Code/Frontend/mobile/lib/features/officer/evidence_capture_screen.dart).
+
+**Demo.** Submit a genuine before/after pair, then reuse one photo on another grievance. Expect a suspicious match naming the earlier submission, and no automatic decision. `scripts/demo_ext04.py` runs an isolated demo server.
+
+---
+
