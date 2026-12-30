@@ -247,7 +247,7 @@ export const PolicyConfigPage: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Input
-                  label="auto_resolve_confidence"
+                  label="Confidence needed to resolve automatically"
                   type="number"
                   step="0.01"
                   min="0.50"
@@ -260,11 +260,11 @@ export const PolicyConfigPage: React.FC = () => {
                       auto_resolve_confidence_min: Number(e.target.value),
                     })
                   }
-                  hint="Minimum policy confidence required for AUTO_RESOLVE"
+                  hint="Below this, the case is not resolved automatically"
                 />
 
                 <Input
-                  label="human_review_floor"
+                  label="Confidence needed to skip human review"
                   type="number"
                   step="0.01"
                   min="0.10"
@@ -277,11 +277,11 @@ export const PolicyConfigPage: React.FC = () => {
                       human_review_confidence_below: Number(e.target.value),
                     })
                   }
-                  hint="Confidence below this floor forces Rule R-05 HUMAN_REVIEW"
+                  hint="Below this, a person must review the case (rule R-05)"
                 />
 
                 <Input
-                  label="rag_min_similarity"
+                  label="Minimum similarity to a past case"
                   type="number"
                   step="0.01"
                   min="0.30"
@@ -298,7 +298,7 @@ export const PolicyConfigPage: React.FC = () => {
                 />
 
                 <Input
-                  label="dup_auto_link_threshold"
+                  label="Similarity needed to link duplicates"
                   type="number"
                   step="0.01"
                   min="0.50"
@@ -315,7 +315,7 @@ export const PolicyConfigPage: React.FC = () => {
                 />
 
                 <Input
-                  label="rag_min_supporting_cases"
+                  label="Past cases needed as support"
                   type="number"
                   min="1"
                   max="10"
@@ -330,7 +330,7 @@ export const PolicyConfigPage: React.FC = () => {
                 />
 
                 <Input
-                  label="reopen_sla_days"
+                  label="Days to fix a reopened case"
                   type="number"
                   min="1"
                   max="14"
