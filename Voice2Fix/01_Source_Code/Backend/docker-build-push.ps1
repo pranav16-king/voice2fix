@@ -9,11 +9,11 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScript
 Set-Location $RepoRoot
 
 Write-Host "Building $ImageRepo`:$Tag from $RepoRoot ..." -ForegroundColor Cyan
-docker build -f Team_Name/01_Source_Code/Backend/Dockerfile -t "$ImageRepo`:$Tag" -t "$ImageRepo`:v1.0.0" .
+docker build -f Voice2Fix/01_Source_Code/Backend/Dockerfile -t "$ImageRepo`:$Tag" -t "$ImageRepo`:v1.0.0" .
 
 Write-Host "Pushing $ImageRepo`:$Tag and $ImageRepo`:v1.0.0 ..." -ForegroundColor Cyan
 docker push "$ImageRepo`:$Tag"
 docker push "$ImageRepo`:v1.0.0"
 
 Write-Host "Done! Run container cleanly with runtime secrets:" -ForegroundColor Green
-Write-Host "  docker run -d --name voice2fix-backend -p 8000:8000 --env-file Team_Name/01_Source_Code/Backend/.env -v voice2fix_data:/app/data $ImageRepo`:$Tag"
+Write-Host "  docker run -d --name voice2fix-backend -p 8000:8000 --env-file Voice2Fix/01_Source_Code/Backend/.env -v voice2fix_data:/app/data $ImageRepo`:$Tag"
