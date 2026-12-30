@@ -13,7 +13,6 @@ import { PageHeader, ErrorBanner } from '../../components/cmd/CommandPrimitives'
 import { SkeletonCard } from '../../components/ui/Primitives';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { useAuthStore } from '../../store/auth';
-import { Categories, Trend } from './OverviewPanels';
 import {
   automatic,
   atRisk,
@@ -27,10 +26,6 @@ import {
 import './overview.css';
 
 const pages = {
-  analytics: [
-    'Analytics & insights',
-    'Grievances received in the selected period, grouped by their current status.',
-  ],
   reports: ['Reports', 'Review resolution rates and export aggregate counts for the selected period.'],
 };
 const groups = ['Summary', 'Department', 'Category', 'Status', 'SLA'] as const;
@@ -99,7 +94,7 @@ function downloadCsv(data: (string | number)[][], name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function InsightsPage({ view }: { view: keyof typeof pages }) {
+export default function InsightsPage({ view = 'reports' }: { view?: keyof typeof pages }) {
   const { user } = useAuthStore();
   const [days, changeDays] = useState(30);
   const [group, changeGroup] = useState<(typeof groups)[number]>('Summary');
@@ -188,12 +183,6 @@ export default function InsightsPage({ view }: { view: keyof typeof pages }) {
             <Tr text="Average resolution time (days)" /> <b>{average}</b> · {durations.length}{' '}
             <Tr text="cases with recorded resolution dates" />
           </div>
-          {view === 'analytics' && (
-            <div className="insight-charts">
-              <Trend rows={rows} days={days} start={start} />
-              <Categories rows={rows} />
-            </div>
-          )}
           {view === 'reports' && (
             <section className="cc-panel">
               <div className="cc-head">

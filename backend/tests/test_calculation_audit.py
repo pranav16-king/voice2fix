@@ -121,8 +121,8 @@ def test_policy_confidence_matches_documented_formula(
     assert res["confidence"]["formula_version"] == "policy-conf-v1"
     if sim == 0.0 and n_cases == 0:
         assert res["confidence"]["missing_evidence"] is True
-        assert res["decision"] == "HUMAN_REVIEW"
-        assert res["rule_applied"] == "R-05"
+        assert res["decision"] == "AUTO_ROUTE"
+        assert res["rule_applied"] == "P-ROUTE"
 
 
 def test_nlp_urgency_substring_and_negation_guards() -> None:

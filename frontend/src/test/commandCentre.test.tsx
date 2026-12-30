@@ -14,8 +14,6 @@ import { AuditTracesPage } from '../pages/cmd/AuditTracesPage';
 import { CaseDetailPage } from '../pages/cmd/CaseDetailPage';
 import { PolicyConfigPage } from '../pages/cmd/PolicyConfigPage';
 import { OverviewPage } from '../pages/cmd/OverviewPage';
-import { PredictiveSlaPage } from '../pages/cmd/PredictiveSlaPage';
-import { ActionsOutboxPage } from '../pages/cmd/ActionsOutboxPage';
 import InsightsPage from '../pages/cmd/InsightsPage';
 import { areaFor, district, midnight, day } from '../pages/cmd/overviewData';
 import { fetchOverviewTickets } from '../api/commandCentre';
@@ -656,95 +654,8 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     expect(screen.getByRole('button',{name:'Export CSV'})).toBeEnabled();
   });
 
-  it('PredictiveSlaPage triggers predictive scan and renders alerts & baselines', async () => {
+  it('DuplicateGroupsMapPage renders Zero Silent Drops cluster', async () => {
     vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
-      if (url.includes('/predict/risk')) {
-        return {
-          data: {
-            risks: [
-              {
-                assessment_id: 'RSK-1',
-                ticket_id: 'GRV-0512',
-                risk: 0.91,
-                band: 'CRITICAL',
-                data_confidence: 0.84,
-                sample_size_n: 38,
-                basis_text: 'Ward 8 Drainage P75=4.2d',
-                explanation: 'Suction crew backlog exceeds 150% capacity.',
-              },
-            ],
-            baselines: [
-              {
-                category_id: 'C008',
-                category: 'Drainage and Flooding',
-                sample_size_n: 38,
-                sla_days: 2,
-                p50_days: 2.1,
-                p75_days: 4.2,
-                p90_days: 6.0,
-                breach_rate: 0.58,
-              },
-            ],
-          },
-        };
-      }
-      if (url.includes('/alerts')) {
-        return {
-          data: {
-            alerts: [
-              {
-                alert_id: 'ALT-1',
-                ticket_id: 'GRV-0512',
-                level: 'L2',
-                state: 'OPEN',
-                title: 'Pre-breach warning for Drainage Choke',
-                message: '91% breach risk 24h before SLA deadline.',
-              },
-            ],
-          },
-        };
-      }
-      return { data: [] };
-    });
-
-    const scanSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
-      data: { message: 'Scanned 12 open tickets', scanned_count: 12 },
-    });
-
-    renderWithProviders(<PredictiveSlaPage />, '/cmd/sla');
-
-    await waitFor(() => {
-      expect(screen.getByText('Pre-breach warning for Drainage Choke')).toBeInTheDocument();
-    });
-    expect(screen.getByText('Ward 8 Drainage P75=4.2d')).toBeInTheDocument();
-    expect(screen.getByText('Drainage and Flooding')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Run Predictive Scan Now/i }));
-    await waitFor(() => {
-      expect(scanSpy).toHaveBeenCalledWith('/predict/scan', {});
-    });
-  });
-
-  it('ActionsOutboxPage approves HIGH-risk action request and DuplicateGroupsMapPage renders Zero Silent Drops cluster', async () => {
-    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
-      if (url.includes('/approvals')) {
-        return {
-          data: {
-            approvals: [
-              {
-                approval_id: 'APR-1',
-                call_id: 'CALL-1',
-                tool: 'escalate_ticket_priority',
-                ticket_id: 'GRV-0401',
-                requested_by: 'agent:predictive',
-                reasoning: 'Escalate high-voltage wire hazard to L3 executive engineer.',
-                params: { level: 'L3' },
-                status: 'PENDING',
-              },
-            ],
-          },
-        };
-      }
       if (url.includes('/incidents')) {
         return {
           data: {
@@ -780,23 +691,6 @@ describe('Voice2Fix Command Centre Phase 2', () => {
       }
       return { data: [] };
     });
-
-    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
-      data: { message: 'Approved APR-1' },
-    });
-
-    renderWithProviders(<ActionsOutboxPage />, '/cmd/actions');
-
-    await waitFor(() => {
-      expect(screen.getByText('APR-1')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: /Approve/i }));
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith('/approvals/APR-1/approve', { reason: '' });
-    });
-
-    cleanup();
 
     renderWithProviders(<DuplicateGroupsMapPage />, '/cmd/duplicates');
     await waitFor(() => {

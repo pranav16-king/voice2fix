@@ -2,7 +2,7 @@ import '../../theme/workspace.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, ChartColumn, ChartPie, Workflow,
+  ChartColumn, ChartPie,
   AlertTriangle,
   Check,
   ChevronDown,
@@ -40,9 +40,6 @@ const COMMAND_CENTRE_NAV: NavItem[] = [
   { to: '/cmd/queue', label: 'Grievances', icon: Inbox },
   { to: '/cmd/cases', label: 'Cases & Evidence', icon: FolderSearch },
   { to: '/cmd/duplicates', label: 'Map & duplicates', icon: MapPin },
-  { to: '/cmd/analytics', label: 'Analytics', icon: ChartColumn },
-  { to: '/cmd/sla', label: 'Predictive SLA', icon: Activity },
-  { to: '/cmd/actions', label: 'Workflows', icon: Workflow },
   { to: '/cmd/assets', label: 'Departments & Assets', icon: Database },
   { to: '/cmd/audit', label: 'Observability', icon: FileText },
   { to: '/cmd/reports', label: 'Reports', icon: ChartPie },

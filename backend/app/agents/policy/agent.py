@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,7 +27,19 @@ from app.core.priority import (
     resolve_priority_thresholds,
 )
 from app.core.tracing import observe_agent, record_local_span, trace_span
-from app.db.models import CategoryMaster, Department, Incident, PolicyConfig, PolicyDecision, Ticket, TicketTimeline
+from app.db.models import (
+    CategoryMaster,
+    ChatSessionMessage,
+    Department,
+    Draft,
+    Incident,
+    PolicyConfig,
+    PolicyDecision,
+    Ticket,
+    TicketTimeline,
+)
+
+logger = logging.getLogger("voice2fix.policy")
 
 _URGENCY_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 _URGENCY_VAL = {"LOW": 0.25, "MEDIUM": 0.50, "HIGH": 0.75, "CRITICAL": 1.0}
@@ -47,6 +60,40 @@ _RULE_TEXTS = {
 
 def _clamp(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, float(val)))
+
+
+def _resolve_ticket_source(db: Session, ticket: Ticket) -> str:
+    """Resolve ticket origin channel ('whatsapp' or 'mobile') for security audit logging."""
+    snap = ticket.analysis_snapshot_json if isinstance(ticket.analysis_snapshot_json, dict) else {}
+    for key in ("input_source", "source", "channel"):
+        val = str(snap.get(key) or "").strip().lower()
+        if val in {"whatsapp", "mobile"}:
+            return val
+    if ticket.draft_id:
+        try:
+            draft = db.get(Draft, ticket.draft_id)
+            if draft is not None:
+                payload = draft.payload_json if isinstance(draft.payload_json, dict) else {}
+                for key in ("input_source", "source", "channel"):
+                    val = str(payload.get(key) or "").strip().lower()
+                    if val in {"whatsapp", "mobile"}:
+                        return val
+                if draft.session_id:
+                    msgs = (
+                        db.query(ChatSessionMessage)
+                        .filter(ChatSessionMessage.session_id == draft.session_id)
+                        .order_by(ChatSessionMessage.created_at.desc())
+                        .limit(5)
+                        .all()
+                    )
+                    for msg in msgs:
+                        meta = msg.metadata_json if isinstance(msg.metadata_json, dict) else {}
+                        ch = str(meta.get("channel") or "").strip().lower()
+                        if ch in {"whatsapp", "mobile"}:
+                            return ch
+        except Exception as exc:
+            logger.warning("Could not resolve source channel for ticket %s (%s)", ticket.ticket_id, type(exc).__name__)
+    return "mobile"
 
 
 def get_active_policy_config(db: Session) -> PolicyConfig:
@@ -244,10 +291,11 @@ def evaluate_policy(
                 try:
                     from app.services.ai_security import analyze_and_guard_input
 
+                    ticket_source = _resolve_ticket_source(db, ticket)
                     analyze_and_guard_input(
                         db,
                         text=ticket.description_scrubbed or ticket.summary_en or "",
-                        source="mobile",
+                        source=ticket_source,
                         authenticated_role="citizen",
                         grievance_id=ticket.ticket_id,
                         lang=ticket.language or "en",
@@ -255,8 +303,12 @@ def evaluate_policy(
                         persist=True,
                         trace_id=resolved_trace,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to record policy-stage security event for %s (%s)",
+                        ticket.ticket_id,
+                        type(exc).__name__,
+                    )
             text_sensitivity_hint = is_possibly_sensitive or detect_possibly_sensitive(
                 cleaned_text, ticket.description_scrubbed or "", master_row
             )
@@ -346,20 +398,30 @@ def evaluate_policy(
                 check_conf = _clamp(float(cross_res.get("confidence", 0.0)), 0.0, 1.0)
                 final_conf = round(_clamp(min(intake_confidence, check_conf) * rag_confidence_scale, 0.0, 1.0), 4)
 
-                if not fits or final_conf < human_floor:
+                dept_row = db.get(Department, master_row.responsible_department_id)
+                dept_active = (
+                    dept_row is not None
+                    and bool(getattr(dept_row, "is_active", True))
+                    and dept_row.department_id != "D009"
+                )
+                if not dept_active:
                     decision_str = "HUMAN_REVIEW"
-                    rule_applied = "R-05"
+                    rule_applied = "R-07"
                     reasoning = (
-                        f"Final confidence {final_conf:.2f} below floor {human_floor:.2f} or cross-check disagreed; "
-                        f"rule R-05 sends to human review. AI-generated, unverified."
+                        f"Responsible department {master_row.responsible_department_id} is inactive or requires "
+                        f"manual coordination; routed to human review. AI-generated, unverified."
+                    )
+                elif not fits or final_conf < human_floor:
+                    # Only sensitive cases require Command Centre human review; non-sensitive mapped
+                    # grievances still auto-route to the responsible department (AI never auto-resolves).
+                    decision_str = "AUTO_ROUTE"
+                    rule_applied = "P-ROUTE"
+                    reasoning = (
+                        f"Non-sensitive category {master_row.category_id} auto-routed to {master_row.responsible_department} "
+                        f"(SLA {master_row.sla_days}d, conf={final_conf:.2f} below auto-resolve floor {human_floor:.2f}); "
+                        f"department owns closure. AI-generated, unverified."
                     )
                 else:
-                    dept_row = db.get(Department, master_row.responsible_department_id)
-                    dept_active = (
-                        dept_row is not None
-                        and bool(getattr(dept_row, "is_active", True))
-                        and dept_row.department_id != "D009"
-                    )
                     urg_ok = _URGENCY_RANK.get(ticket.urgency.upper(), 2) <= _URGENCY_RANK.get(max_auto_urg, 2)
                     auto_eligible = (
                         auto_resolve_enabled
@@ -372,14 +434,7 @@ def evaluate_policy(
                         and urg_ok
                         and not ticket.was_disputed
                     )
-                    if not dept_active:
-                        decision_str = "HUMAN_REVIEW"
-                        rule_applied = "R-07"
-                        reasoning = (
-                            f"Responsible department {master_row.responsible_department_id} is inactive or requires "
-                            f"manual coordination; routed to human review. AI-generated, unverified."
-                        )
-                    elif auto_eligible:
+                    if auto_eligible:
                         decision_str = "AUTO_RESOLVE"
                         rule_applied = "P-AUTO"
                         reasoning = (
@@ -414,10 +469,14 @@ def evaluate_policy(
         restricted_flag = bool(sensitive_flag or identity_flag or is_possibly_sensitive or ticket.restricted)
         if master_row:
             default = master_row.default_priority.upper()
-            if (not master_row.auto_resolution_allowed or default == "CRITICAL") and decision_str.startswith("AUTO"):
-                decision_str = "HUMAN_REVIEW"
-                rule_applied = "R-06"
-                reasoning = "Master policy requires human review for critical or non-automatable cases."
+            if (not master_row.auto_resolution_allowed or default == "CRITICAL") and decision_str == "AUTO_RESOLVE":
+                decision_str = "AUTO_ROUTE"
+                rule_applied = "P-ROUTE"
+                reasoning = (
+                    f"Master policy disables auto-resolution for {master_row.category_id} "
+                    f"(auto_resolution_allowed={master_row.auto_resolution_allowed}, default_priority={default}); "
+                    f"auto-routed to {master_row.responsible_department} for department closure. AI-generated, unverified."
+                )
 
         conf_breakdown = {
             "intake": round(intake_confidence, 4),

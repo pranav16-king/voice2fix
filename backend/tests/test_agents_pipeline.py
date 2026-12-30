@@ -175,11 +175,11 @@ def test_full_draft_modify_confirm_workorder_dispute_loop(env_client: TestClient
     ticket_id = pipe["ticket_id"]
     assert ticket_id.startswith("GRV-")
     assert pipe["department_id"] == "D001"
-    # With the exact documented confidence formula C = min(I, V) * R, empty RAG (R=0.50)
-    # honestly stays below 0.60 and routes to HUMAN_REVIEW (R-05) instead of inflating to 79%.
+    # Non-sensitive mapped categories always AUTO_ROUTE (never stalled in HUMAN_REVIEW);
+    # low/empty RAG evidence keeps confidence honest and blocks AUTO_RESOLVE only.
     if pipe["policy"]["confidence"].get("missing_evidence"):
-        assert pipe["policy"]["decision"] == "HUMAN_REVIEW"
-        assert pipe["policy"]["rule_applied"] == "R-05"
+        assert pipe["policy"]["decision"] == "AUTO_ROUTE"
+        assert pipe["policy"]["rule_applied"] == "P-ROUTE"
     else:
         assert pipe["policy"]["decision"] in {"AUTO_ROUTE", "AUTO_RESOLVE"}
     assert pipe["rag_evidence"]["verified"] is False

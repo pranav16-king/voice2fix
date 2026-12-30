@@ -323,16 +323,10 @@ def classify(session, data, original, cleaned, progress):
         ):
             row = leaves[leaf.selected]
             protected = danger or row["sensitive"] or row["identity_hiding"]
-            review = (
-                protected
-                or not row["auto_resolution_allowed"]
-                or row["default_priority"] == "CRITICAL"
-            )
+            review = bool(protected)
             status = (
                 "PROTECTED_REVIEW"
                 if protected
-                else "HUMAN_REVIEW"
-                if review
                 else "AWAITING_CONFIRMATION"
             )
             return dict(

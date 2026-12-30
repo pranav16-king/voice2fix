@@ -195,14 +195,14 @@ export const OverviewPage: React.FC = () => {
       tone: 'red',
       count: rows.filter(late).length,
       text: 'Overdue cases',
-      href: '/cmd/sla',
+      href: '/cmd/queue',
     },
     {
       icon: Clock3,
       tone: 'gold',
       count: openAlerts.length,
       text: 'Open escalation alerts',
-      href: '/cmd/sla',
+      href: '/cmd/queue',
     },
     {
       icon: Target,
@@ -356,7 +356,7 @@ export const OverviewPage: React.FC = () => {
                       <Megaphone />
                       <Tr text="SLA & escalation alerts" />
                     </h2>
-                    <Link to="/cmd/sla">
+                    <Link to="/cmd/queue">
                       <Tr text="View all" />
                       <ArrowUpRight />
                     </Link>

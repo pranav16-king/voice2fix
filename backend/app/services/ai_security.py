@@ -152,11 +152,11 @@ def _active_policy_version(db: Session) -> str:
     try:
         from app.db.models import PolicyConfig
 
-        cfg = db.query(PolicyConfig).filter(PolicyConfig.is_active == True).first()  # noqa: E712
+        cfg = db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).first()
         if cfg is not None and cfg.version:
-            return str(cfg.version)
-    except Exception:
-        pass
+            return f"v{cfg.version}"
+    except Exception as exc:
+        logger.warning("Failed to resolve active PolicyConfig version (%s)", type(exc).__name__)
     return _ACTIVE_POLICY_DEFAULT
 
 

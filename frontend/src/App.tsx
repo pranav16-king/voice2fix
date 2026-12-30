@@ -23,12 +23,6 @@ const CaseDetailPage = lazy(() =>
 const DuplicateGroupsMapPage = lazy(() =>
   import('./pages/cmd/DuplicateGroupsMapPage').then((m) => ({ default: m.DuplicateGroupsMapPage })),
 );
-const PredictiveSlaPage = lazy(() =>
-  import('./pages/cmd/PredictiveSlaPage').then((m) => ({ default: m.PredictiveSlaPage })),
-);
-const ActionsOutboxPage = lazy(() =>
-  import('./pages/cmd/ActionsOutboxPage').then((m) => ({ default: m.ActionsOutboxPage })),
-);
 const DepartmentsAssetsPage = lazy(() =>
   import('./pages/cmd/DepartmentsAssetsPage').then((m) => ({ default: m.DepartmentsAssetsPage })),
 );
@@ -116,14 +110,11 @@ export const App: React.FC = () => {
         <Route element={<ProtectedShell allowedRoles={COMMAND_CENTRE_ROLES} />}>
           <Route path="/cmd" element={<Navigate to="/cmd/overview" replace />} />
           <Route path="/cmd/overview" element={<OverviewPage />} />
-          <Route path="/cmd/analytics" element={<InsightsPage view="analytics" />} />
           <Route path="/cmd/reports" element={<InsightsPage view="reports" />} />
           <Route path="/cmd/queue" element={<ReviewQueuePage />} />
           <Route path="/cmd/cases" element={<CaseDetailPage />} />
           <Route path="/cmd/cases/:ticketId/*" element={<CaseDetailPage />} />
           <Route path="/cmd/duplicates" element={<DuplicateGroupsMapPage />} />
-          <Route path="/cmd/sla" element={<PredictiveSlaPage />} />
-          <Route path="/cmd/actions" element={<ActionsOutboxPage />} />
           <Route path="/cmd/assets" element={<DepartmentsAssetsPage />} />
           <Route path="/cmd/audit" element={<AuditTracesPage />} />
           <Route path="/cmd/security" element={<AiSecurityCenterPage />} />

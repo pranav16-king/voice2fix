@@ -167,7 +167,7 @@ def test_draft_and_submitted_ticket_share_exact_snapshot_and_summary(offline_cli
     assert draft_res.status_code == 200
     draft = draft_res.json()["draft"]
     assert draft["category_id"] == "C003"
-    assert draft["department"] == "Water Supply Department"
+    assert draft["department"] == "Water Operations Cell"
     assert draft["priority"] == draft["analysis_snapshot"]["priority"]
     assert draft["priority_score"] == draft["analysis_snapshot"]["priority_score"]
     assert draft["ai_summary"] != raw_text
@@ -187,7 +187,7 @@ def test_draft_and_submitted_ticket_share_exact_snapshot_and_summary(offline_cli
     assert body["priority_score"] == draft["priority_score"]
     assert ticket["priority"] == draft["priority"]
     assert ticket["priority_score"] == draft["priority_score"]
-    assert ticket["department"] == "Water Supply Department"
+    assert ticket["department"] == "Water Operations Cell"
     assert ticket["ai_summary"] != raw_text
     assert ticket["summary_en"] == ticket["ai_summary"]
     assert body["policy"]["confidence"]["intake"] == draft["confidence"]
