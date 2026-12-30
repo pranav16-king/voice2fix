@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from app.core.audit import log_human_audit
+from app.core.config import get_settings
 from app.core.mongo_orm import Session, desc
 from app.core.rbac import SENSITIVE_ROLES
 from app.db.models import (
@@ -35,9 +36,6 @@ from .stats import as_utc, normalize_locality, normalize_taluka
 _RESOLVED_HIST = frozenset({"resolved", "closed"})
 _RESOLVED_LIVE = frozenset({"resolved", "closed", "closed_auto", "completed"})
 
-# Gap thresholds for grouping unclustered archive rows into incident episodes.
-BURST_WINDOW_DAYS = 7
-DISTINCT_GAP_DAYS = 30
 
 # Deterministic domain co-occurrence patterns (hypotheses only, NEVER verified facts).
 _CROSS_CATEGORY_HYPOTHESES: tuple[dict[str, Any], ...] = (
@@ -112,6 +110,12 @@ _CROSS_CATEGORY_HYPOTHESES: tuple[dict[str, Any], ...] = (
 )
 
 
+def _windows() -> tuple[int, int]:
+    """Configured (burst window, clearly-distinct gap) in days."""
+    settings = get_settings()
+    return settings.hotspot_burst_window_days, settings.hotspot_distinct_gap_days
+
+
 def _to_date(val: date | datetime | str | None) -> date | None:
     if val is None:
         return None
@@ -153,7 +157,7 @@ def _build_uncertainty_factors(
         )
     if ambiguous_gaps > 0:
         factors.append(
-            f"{ambiguous_gaps} gap(s) fell between {BURST_WINDOW_DAYS + 1} and {DISTINCT_GAP_DAYS - 1} days without a logged resolution date."
+            f"{ambiguous_gaps} gap(s) fell between {_windows()[0] + 1} and {_windows()[1] - 1} days without a logged resolution date."
         )
     if cross_category:
         factors.append(
@@ -178,6 +182,8 @@ def _load_normalized_cases(
     """Load unified live + archive cases without exposing restricted details to standard officers."""
     can_view_sensitive = actor_role in SENSITIVE_ROLES
     hist_rows = db.query(GrievanceHistory).all()
+    if not get_settings().civic_uses_synthetic_history:
+        hist_rows = [r for r in hist_rows if not str(r.data_origin or "SYNTHETIC").upper().startswith("SYNTHETIC")]
     live_tickets = db.query(Ticket).all()
     live_incidents = {
         i.incident_id: i
@@ -318,6 +324,7 @@ def classify_episode_sequence(cases: list[dict[str, Any]]) -> dict[str, Any]:
     episodes: list[dict[str, Any]] = []
     post_repair_returns = 0
     ambiguous_gaps = 0
+    burst_days, distinct_days = _windows()
 
     for c in ordered:
         sub_d: date = c["submitted_date"]
@@ -346,13 +353,13 @@ def classify_episode_sequence(cases: list[dict[str, Any]]) -> dict[str, Any]:
                 is_post_repair = True
                 gap_days = (sub_d - ep_res).days
                 break
-            if gap_from_last <= BURST_WINDOW_DAYS and (ep_res is None or sub_d <= ep_res):
+            if gap_from_last <= burst_days and (ep_res is None or sub_d <= ep_res):
                 # Multiple reports of the same ongoing issue within burst window.
                 matched_ep = ep
                 break
             # Separated in time beyond burst window -> new incident episode.
             gap_days = gap_from_last
-            if ep_res is None and BURST_WINDOW_DAYS < gap_from_last < DISTINCT_GAP_DAYS:
+            if ep_res is None and burst_days < gap_from_last < distinct_days:
                 ambiguous_gaps += 1
             break
 
@@ -415,7 +422,7 @@ def classify_episode_sequence(cases: list[dict[str, Any]]) -> dict[str, Any]:
             f"{', includes reopened/disputed ticket' if has_reopen else ''}) — "
             f"strong evidence of a recurring underlying problem."
         )
-    elif ind_count >= 3 or span_days >= DISTINCT_GAP_DAYS:
+    elif ind_count >= 3 or span_days >= distinct_days:
         pattern_type = "RECURRING_MULTI_INCIDENT"
         is_recurring = True
         explanation = (
@@ -517,6 +524,7 @@ def _serialize_inspection(row: PreventiveInspection) -> dict[str, Any]:
         "department_ids": list(row.department_ids_json or []),
         "departments": list(row.departments_json or []),
         "status": row.status,
+        "history": list(row.history_json or []),
         "proposed_by": row.proposed_by,
         "reviewed_by": row.reviewed_by,
         "review_note": row.review_note,
@@ -687,8 +695,8 @@ def analyze_recurring_hotspots(
         "lookback_days": lookback_days,
         "reference_end_date": ref_end.isoformat(),
         "data_provenance": "SYNTHETIC_ARCHIVE + LIVE_DATABASE",
-        "burst_window_days": BURST_WINDOW_DAYS,
-        "distinct_gap_days": DISTINCT_GAP_DAYS,
+        "burst_window_days": _windows()[0],
+        "distinct_gap_days": _windows()[1],
         "summary": {
             "recurring_hotspots": len(hotspots),
             "post_repair_hotspots": sum(1 for h in hotspots if h["post_repair_returns"] > 0),
@@ -736,8 +744,8 @@ def compare_burst_vs_recurring(
         ]
     return {
         "data_provenance": report["data_provenance"],
-        "burst_window_days": BURST_WINDOW_DAYS,
-        "distinct_gap_days": DISTINCT_GAP_DAYS,
+        "burst_window_days": _windows()[0],
+        "distinct_gap_days": _windows()[1],
         "single_incident_burst": burst,
         "recurring_hotspot": recurring,
         "why_only_recurring_counts": reasons,
@@ -756,11 +764,15 @@ def review_hotspot_inspection(
 ) -> PreventiveInspection:
     """Create or update an officer-reviewed PreventiveInspection proposal (never auto-dispatches)."""
     action = (decision or "").strip().upper()
-    if action not in {"PROPOSE", "APPROVE", "DISMISS"}:
-        raise ValueError("Decision must be PROPOSE, APPROVE, or DISMISS.")
+    statuses = {"PROPOSE": "PENDING_REVIEW", "APPROVE": "APPROVED", "REJECT": "REJECTED",
+                "DISMISS": "DISMISSED", "COMPLETE": "COMPLETED"}
+    if action not in statuses:
+        raise ValueError("Decision must be PROPOSE, APPROVE, REJECT, DISMISS, or COMPLETE.")
     clean_note = (note or "").strip()
-    if action == "DISMISS" and not clean_note:
-        raise ValueError("A written reason is required to dismiss a preventive inspection proposal.")
+    if action in {"REJECT", "DISMISS"} and not clean_note:
+        raise ValueError("A written reason is required to reject or dismiss a preventive inspection proposal.")
+    if action == "COMPLETE" and not clean_note:
+        raise ValueError("Record what the inspection found.")
 
     report = analyze_recurring_hotspots(
         db,
@@ -780,7 +792,9 @@ def review_hotspot_inspection(
         .first()
     )
     now = datetime.now(timezone.utc)
-    target_status = "PENDING_REVIEW" if action == "PROPOSE" else ("APPROVED" if action == "APPROVE" else "DISMISSED")
+    target_status = statuses[action]
+    if action == "COMPLETE" and (existing is None or existing.status != "APPROVED"):
+        raise ValueError("Only an approved inspection can be completed.")
     cited_ids = sorted(
         {
             cid
@@ -822,6 +836,9 @@ def review_hotspot_inspection(
         row.reviewed_at = None if action == "PROPOSE" else now
         row.updated_at = now
 
+    row.history_json = [*(row.history_json or []), {
+        "status": target_status, "by": reviewer_id, "role": reviewer_role, "note": clean_note, "at": now.isoformat(),
+    }]
     db.flush()
     log_human_audit(
         db,

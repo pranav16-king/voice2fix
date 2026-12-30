@@ -45,7 +45,7 @@ export interface PreventiveInspectionRecord {
   cited_case_ids: string[];
   department_ids: string[];
   departments: string[];
-  status: 'PENDING_REVIEW' | 'APPROVED' | 'DISMISSED';
+  status: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'DISMISSED' | 'COMPLETED';
   proposed_by: string;
   reviewed_by: string | null;
   review_note: string | null;
@@ -161,7 +161,7 @@ export async function compareBurstVsRecurring(params?: {
 
 export async function reviewHotspotInspection(
   hotspotId: string,
-  payload: { decision: 'PROPOSE' | 'APPROVE' | 'DISMISS'; note?: string; lookback_days?: number },
+  payload: { decision: 'PROPOSE' | 'APPROVE' | 'REJECT' | 'DISMISS' | 'COMPLETE'; note?: string; lookback_days?: number },
 ): Promise<PreventiveInspectionRecord> {
   const { data } = await apiClient.post<{ inspection: PreventiveInspectionRecord }>(
     `/hotspots/inspections/${encodeURIComponent(hotspotId)}/review`,

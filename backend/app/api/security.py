@@ -18,6 +18,7 @@ from app.services.ai_security import (
     grievance_security_summary,
     list_security_audit_logs,
     list_security_events,
+    review_security_event,
 )
 
 router = APIRouter(prefix="/api", tags=["ai-security"])
@@ -121,6 +122,24 @@ def security_event_detail(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     detail = get_security_event_detail(db, event_id)
+    if detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Security event '{event_id}' not found.")
+    return detail
+
+
+class EventReview(BaseModel):
+    verdict: Literal["CONFIRMED", "FALSE_POSITIVE"]
+    note: str = Field(min_length=5, max_length=500)
+
+
+@router.post("/admin/security/events/{event_id}/review")
+def security_event_review(
+    event_id: str,
+    body: EventReview,
+    user: User = Depends(require_roles(*STAFF_ROLES)),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    detail = review_security_event(db, event_id, verdict=body.verdict, note=body.note, actor=user)
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Security event '{event_id}' not found.")
     return detail

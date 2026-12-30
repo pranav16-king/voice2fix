@@ -763,6 +763,10 @@ class SecurityEvent(MongoDocument):
     permissions_before_json = field("json", default_factory=list, nullable=False)
     permissions_after_json = field("json", default_factory=list, nullable=False)
     permission_changed = field("bool", default=False, nullable=False)
+    review_status = field("str", default="UNREVIEWED", nullable=False)  # UNREVIEWED | CONFIRMED | FALSE_POSITIVE
+    review_note = field("str", default=None)
+    reviewed_by = field("str", default=None)
+    reviewed_at = field("str", default=None)
     identity_masking_status = field("str", default="CLEAN", nullable=False)  # CLEAN | MASKED
     masked_pii_types_json = field("json", default_factory=list, nullable=False)
     genuine_processing_status = field("str", default="PRESERVED", nullable=False)
@@ -797,7 +801,8 @@ class PreventiveInspection(MongoDocument):
     cited_case_ids_json = field("json", default_factory=list, nullable=False)
     department_ids_json = field("json", default_factory=list, nullable=False)
     departments_json = field("json", default_factory=list, nullable=False)
-    status = field("str", default="PENDING_REVIEW", nullable=False)  # PENDING_REVIEW | APPROVED | DISMISSED
+    status = field("str", default="PENDING_REVIEW", nullable=False)  # PENDING_REVIEW | APPROVED | REJECTED | DISMISSED | COMPLETED
+    history_json = field("json", default_factory=list, nullable=False)
     proposed_by = field("str", default="AI_SYSTEM", nullable=False)
     reviewed_by = field("str", default=None)
     review_note = field("str", default=None)

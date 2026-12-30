@@ -155,6 +155,9 @@ class Settings(BaseSettings):
     evidence_demo_enabled: bool = Field(default=False)
     recurrence_radius_m: int = Field(default=150, ge=1)
     recurrence_text_similarity: int = Field(default=70, ge=0, le=100)
+    # Reports this close together are one incident; this far apart they are clearly separate.
+    hotspot_burst_window_days: int = Field(default=7, ge=1, le=90)
+    hotspot_distinct_gap_days: int = Field(default=30, ge=2, le=365)
 
     # Civic Impact Intelligence: demonstration weights and bands, not official standards
     civic_weight_severity: float = Field(default=0.30, ge=0)
@@ -219,6 +222,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _normalize_derived(self) -> "Settings":
+        if self.hotspot_distinct_gap_days <= self.hotspot_burst_window_days:
+            raise ValueError("HOTSPOT_DISTINCT_GAP_DAYS must be greater than HOTSPOT_BURST_WINDOW_DAYS.")
         if self.embedding_dim is not None and self.embedding_dim <= 0:
             raise ValueError("EMBEDDING_DIM must be a positive integer.")
         self.voice_stt_profile = (self.voice_stt_profile or "balanced").strip().lower()

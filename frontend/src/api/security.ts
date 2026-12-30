@@ -40,6 +40,8 @@ export interface SecurityAnalysisResult {
   ai_model: string;
   processing_ms: number;
   sanitized_trace: Record<string, unknown>;
+  review_status?: string;
+  review_note?: string | null;
   trace_id?: string | null;
   no_side_effects?: boolean;
   tool_authorization_result?: string | null;

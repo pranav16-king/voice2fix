@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.agents.predictive.hotspots import classify_episode_sequence
 from app.core.mongo_orm import Session, func
 
 from app.core.audit import log_ai_audit
@@ -561,7 +562,14 @@ def detect_recurrence_hotspots(db: Session, *, lookback_days: int = 90) -> list[
             continue
         tids = [i.root_ticket_id for i in inc_list if i.root_ticket_id]
         has_reopen = any(tid in reopened_root_ids for tid in tids)
-        flag = "CHRONIC" if (len(inc_list) >= 3 or has_reopen) else "RECURRING_WATCH"
+        # Separate incident records close together in time can still be one episode.
+        episodes = classify_episode_sequence([{
+            "case_id": i.incident_id, "category_id": i.category_id,
+            "submitted_date": i.first_reported_at.date(), "reopened": i.root_ticket_id in reopened_root_ids,
+        } for i in inc_list])["independent_incidents"]
+        if episodes < 2 and not has_reopen:
+            continue
+        flag = "CHRONIC" if (episodes >= 3 or has_reopen) else "RECURRING_WATCH"
         if flag == "CHRONIC":
             for i in inc_list:
                 i.is_chronic = True

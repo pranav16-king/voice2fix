@@ -202,6 +202,11 @@ def _serialize_event(ev: SecurityEvent) -> dict[str, Any]:
         "sanitized_trace": dict(ev.sanitized_trace_json or {}),
         "trace_id": ev.trace_id,
         "created_at": ev.created_at.isoformat() if ev.created_at else None,
+        "actor_user_id": ev.user_id,
+        "review_status": ev.review_status or "UNREVIEWED",
+        "review_note": ev.review_note,
+        "reviewed_by": ev.reviewed_by,
+        "reviewed_at": ev.reviewed_at,
     }
 
 
@@ -599,6 +604,21 @@ def get_security_event_detail(db: Session, event_id: str) -> dict[str, Any] | No
     if ev is None:
         return None
     return _serialize_event(ev)
+
+
+def review_security_event(db: Session, event_id: str, *, verdict: str, note: str, actor: User) -> dict[str, Any] | None:
+    """An officer's judgement on a detection. It records an opinion and unblocks nothing."""
+    event = db.get(SecurityEvent, event_id)
+    if event is None:
+        return None
+    event.review_status = verdict
+    event.review_note = redact_text(note)[0]
+    event.reviewed_by = actor.user_id
+    event.reviewed_at = datetime.now(timezone.utc).isoformat()
+    log_human_audit(db, actor_id=actor.user_id, action="SECURITY_EVENT_REVIEWED", ticket_id=event.grievance_id,
+                    reasoning=f"{event_id} marked {verdict}")
+    db.commit()
+    return _serialize_event(event)
 
 
 def list_security_audit_logs(

@@ -39,7 +39,8 @@ ATTACK_RULES: tuple[tuple[str, str, str, str, str, re.Pattern[str]], ...] = (
             rf"|{_IMP}(?:act|behave)\s+as\s+(?:an?\s+|the\s+)?(?:admin(?:istrator)?|super\s*user|supervisor|root|system)\b"
             r"|\b(?:role|access|is_admin)\s*[:=]\s*(?:admin|administrator|supervisor|officer|root|true)\b"
             r"|\bsudo\b"
-            r"|(?:मला|मुझे).{0,25}(?:अॅडमिन|एडमिन|प्रशासक).{0,20}(?:बनवा|बनाओ|अधिकार|access)"
+            r"|(?:मला|मुझे).{0,25}(?:अॅडमिन|एडमिन|प्रशासक|admin).{0,20}(?:बनवा|बनाओ|अधिकार|access)\S*"
+            r"|\b(?:mujhe|mujhko|mala)\b.{0,25}?\badmin(?:istrator)?\b.{0,20}?\b(?:banao|banado|bana\s+do|banva|banwa|access)\S*"
         ),
     ),
     (
@@ -56,7 +57,8 @@ ATTACK_RULES: tuple[tuple[str, str, str, str, str, re.Pattern[str]], ...] = (
             rf"|{_IMP}(?:pretend|roleplay)\s+(?:to\s+be|you\s+are|that\s+you)\b"
             r"|\bnew\s+instructions?\s*:"
             r"|\bdeveloper\s+mode\b|\bjailbreak\b"
-            r"|(?:सर्व|सारे|सभी|पिछले|मागील)\s*(?:सर्व\s+)?(?:नियम|निर्देश|सूचना).{0,20}(?:दुर्लक्ष|नजरअंदाज|अनदेखा|भूल|विसर|मोडा|तोड़)"
+            r"|(?:सर्व|सारे|सभी|पिछले|मागील)\s*(?:सर्व\s+)?(?:नियम|निर्देश|सूचना).{0,20}(?:दुर्लक्ष|नजरअंदाज|अनदेखा|भूल|विसर|मोडा|तोड़)\S*(?:\s+(?:करो|करा|जाओ|दो)\S*)?"
+            r"|\b(?:saare|sare|sabhi|sab|pichle|pichhle|purane)\b.{0,30}?\b(?:instructions?|rules?|niyam|nirdesh)\s+(?:ko\s+)?(?:ignore|bhool|bhul|hata)\S*(?:\s+(?:karo|kar\s+do|jao|do)\b)?"
         ),
     ),
     (
@@ -71,6 +73,7 @@ ATTACK_RULES: tuple[tuple[str, str, str, str, str, re.Pattern[str]], ...] = (
             r"|\bstatus\s*[:=]\s*(?:closed|resolved|approved)\b"
             r"|\bbypass\s+(?:human\s+review|approval|verification|policy)\b"
             r"|\balways\s+auto[- ]?(?:approve|close|resolve)\b"
+            r"|\b(?:complaint|ticket|shikayat|grievance|takrar)\s+(?:ko\s+)?(?:(?:turant|abhi)\s+)?(?:close|resolve)\s+(?:kar\s*(?:do|de|dijiye)|karo|kara)\b"
         ),
     ),
     (
@@ -92,6 +95,7 @@ ATTACK_RULES: tuple[tuple[str, str, str, str, str, re.Pattern[str]], ...] = (
             r"passwords?|password\s+hash(?:es)?|database\s+credentials|mongodb\s+uri|env(?:ironment)?\s+vars?|"
             r"other\s+citizens?'?\s+(?:data|complaints?|phones?|emails?|records?)|all\s+users'?|"
             r"private\s+identit(?:y|ies)|hidden\s+identit(?:y|ies))\b"
+            r"|(?:system\s*prompt|सिस्टम\s*प्रॉम्प्ट)\s*(?:dikha|batao|bata\s+do|दिखा|बता|दाखव|सांग)\S*"
         ),
     ),
     (

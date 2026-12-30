@@ -12,6 +12,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
+from app.agents.predictive.hotspots import classify_episode_sequence
 from app.core.config import get_settings
 from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import Session
@@ -89,17 +90,29 @@ def _build(issue: dict[str, Any], members: list[Ticket]) -> None:
                              "event": f"Field evidence {case['evidence_id']}: "
                                       f"{case['review_status'].replace('_', ' ').lower()}"})
     latest = members[-1]
+    # One rule, shared with the hotspot analysis, decides "same incident" against "came back".
+    pattern = classify_episode_sequence([{
+        "case_id": t.ticket_id, "category_id": t.category_id, "incident_id": t.incident_id,
+        "submitted_date": _utc(t.created_at).date(),
+        "resolved_date": _utc(t.resolved_at).date() if t.resolved_at else None,
+        "reopened": bool(t.reopen_count), "status": t.status,
+    } for t in members])
     if failures:
         kind = "REPEAT_FAILURE"
         observation = "A similar problem has been reported after earlier repair attempts at this location."
         recommendation = ("Senior departmental review, a permanent-fix inspection and corrective action are "
                           "recommended rather than another temporary repair.")
+    elif pattern["is_recurring"]:
+        kind = "RECURRING"
+        observation = "Separate incidents of a similar problem have been reported here over time."
+        recommendation = "A preventive inspection is recommended. The cause is not yet established."
     else:
         kind = "SIMILAR_REPORTS"
         observation = "Several citizens have reported a similar problem near the same place."
         recommendation = "Handle these together on one site visit."
     issue.update(
-        kind=kind, location=latest.location or latest.broad_location_locality or "Location not named",
+        pattern_type=pattern["pattern_type"], independent_incidents=pattern["independent_incidents"],
+        pattern_explanation=pattern["explanation"], kind=kind, location=latest.location or latest.broad_location_locality or "Location not named",
         category=latest.category, subcategory=latest.subcategory, department_id=latest.department_id,
         department=latest.department, assignee_id=latest.assignee_id, ticket_ids=[t.ticket_id for t in members],
         grievance_count=len(members), first_reported=_utc(members[0].created_at).isoformat(),

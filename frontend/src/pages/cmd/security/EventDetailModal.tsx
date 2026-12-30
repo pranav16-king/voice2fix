@@ -16,6 +16,7 @@ import {
   processingStatusTone,
   severityTone,
 } from './shared';
+import { EventReviewBox } from './EventReviewBox';
 
 export const EventDetailModal: React.FC<{
   eventId: string | null;
@@ -235,6 +236,7 @@ export const EventDetailModal: React.FC<{
             </div>
           ) : null}
 
+          <EventReviewBox event={detail} />
           <PermissionComparePanel result={detail} />
           <TraceJsonPanel trace={detail.sanitized_trace} />
         </div>

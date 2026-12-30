@@ -42,6 +42,17 @@ const INSPECTION_TONE: Record<string, 'neutral' | 'success' | 'warning' | 'dange
   PENDING_REVIEW: 'warning',
   APPROVED: 'success',
   DISMISSED: 'neutral',
+  REJECTED: 'danger',
+  COMPLETED: 'success',
+};
+
+type Decision = 'APPROVE' | 'REJECT' | 'DISMISS' | 'COMPLETE';
+
+const DECISIONS: Record<Decision, { title: string; confirm: string; note: string }> = {
+  APPROVE: { title: 'Approve preventive inspection', confirm: 'Confirm Approval', note: 'Officer review note (optional)' },
+  REJECT: { title: 'Reject the hypothesis', confirm: 'Confirm Rejection', note: 'Why the finding is wrong (required)' },
+  DISMISS: { title: 'Dismiss preventive inspection', confirm: 'Confirm Dismissal', note: 'Reason for dismissal (required)' },
+  COMPLETE: { title: 'Record the inspection', confirm: 'Save Findings', note: 'What the inspection found (required)' },
 };
 
 export const RecurringHotspotsPanel: React.FC = () => {
@@ -52,7 +63,7 @@ export const RecurringHotspotsPanel: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string>('');
   const [reviewTarget, setReviewTarget] = useState<{
     hotspot: RecurringHotspot;
-    decision: 'APPROVE' | 'DISMISS';
+    decision: Decision;
   } | null>(null);
   const [reviewNote, setReviewNote] = useState<string>('');
 
@@ -77,7 +88,7 @@ export const RecurringHotspotsPanel: React.FC = () => {
       note,
     }: {
       hotspotId: string;
-      decision: 'PROPOSE' | 'APPROVE' | 'DISMISS';
+      decision: Decision;
       note: string;
     }) => reviewHotspotInspection(hotspotId, { decision, note, lookback_days: lookbackDays }),
     onSuccess: (insp) => {
@@ -319,6 +330,28 @@ export const RecurringHotspotsPanel: React.FC = () => {
                     >
                       <Tr text="Approve inspection" />
                     </Button>
+                    {insp?.status === 'APPROVED' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setReviewTarget({ hotspot: h, decision: 'COMPLETE' });
+                          setReviewNote('');
+                        }}
+                      >
+                        <Tr text="Record inspection" />
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setReviewTarget({ hotspot: h, decision: 'REJECT' });
+                        setReviewNote('');
+                      }}
+                    >
+                      <Tr text="Reject" />
+                    </Button>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -432,11 +465,7 @@ export const RecurringHotspotsPanel: React.FC = () => {
       <Modal
         open={Boolean(reviewTarget)}
         onClose={() => setReviewTarget(null)}
-        title={
-          reviewTarget?.decision === 'APPROVE'
-            ? 'Approve preventive inspection'
-            : 'Dismiss preventive inspection'
-        }
+        title={DECISIONS[reviewTarget?.decision ?? 'APPROVE'].title}
         subtitle={
           reviewTarget
             ? `${reviewTarget.hotspot.locality} · ${reviewTarget.hotspot.proposed_inspection.title}`
@@ -456,26 +485,17 @@ export const RecurringHotspotsPanel: React.FC = () => {
           }}
         >
           <Textarea
-            label={
-              reviewTarget?.decision === 'DISMISS'
-                ? 'Reason for dismissal (required)'
-                : 'Officer review note (optional)'
-            }
-            required={reviewTarget?.decision === 'DISMISS'}
+            label={DECISIONS[reviewTarget?.decision ?? 'APPROVE'].note}
+            required={reviewTarget?.decision !== 'APPROVE'}
             value={reviewNote}
             onChange={(e) => setReviewNote(e.target.value)}
-            placeholder={
-              reviewTarget?.decision === 'DISMISS'
-                ? 'Verified unrelated construction work / resolved asset replacement...'
-                : 'Schedule joint field pressure test before next resurfacing...'
-            }
           />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setReviewTarget(null)}>
               <Tr text="Cancel" />
             </Button>
             <Button type="submit" loading={reviewMutation.isPending}>
-              <Tr text={reviewTarget?.decision === 'APPROVE' ? 'Confirm Approval' : 'Confirm Dismissal'} />
+              <Tr text={DECISIONS[reviewTarget?.decision ?? 'APPROVE'].confirm} />
             </Button>
           </div>
         </form>
