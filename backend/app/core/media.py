@@ -12,6 +12,7 @@ from typing import Any
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import get_settings
+from app.services import evidence_storage
 from app.core.mongo_orm import Session
 from app.db.models import Attachment
 
@@ -171,6 +172,10 @@ def store_media_attachment(
     cloudinary_public_id: str | None = None
 
     cloud_main = _upload_cloudinary(processed["clean_bytes"], f"{att_id}_{short_hash}")
+    # The complaint and field photos must survive a redeploy, so keep them whatever the host.
+    evidence_storage.put(main_filename, processed["clean_bytes"])
+    evidence_storage.put(thumb_filename, processed["thumb_bytes"])
+
     if cloud_main is not None:
         storage_backend = "cloudinary"
         file_uri = str(cloud_main["secure_url"])
@@ -227,6 +232,10 @@ def resolve_local_media_path(filename: str) -> Path:
     settings = get_settings()
     uploads_root = settings.uploads_dir.resolve()
     target = (uploads_root / filename).resolve()
+    if target.parent == uploads_root and not target.is_file():
+        data = evidence_storage.get(filename)
+        if data is not None:
+            _save_local(filename, data)
     if target.parent != uploads_root or not target.is_file():
         raise FileNotFoundError(f"Media file '{filename}' not found.")
     return target

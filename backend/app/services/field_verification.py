@@ -22,9 +22,10 @@ from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import Session
 from app.core.rbac import SENSITIVE_ROLES
 from app.db.models import Attachment, Ticket, User
-from app.services import response_requests as requests
+from app.services import evidence_storage, response_requests as requests, tasks
 
 MATCHED, SUSPICIOUS, UNCERTAIN = "MATCHED", "SUSPICIOUS", "UNCERTAIN"
+INSUFFICIENT = "INSUFFICIENT"  # an overall result only: the photos cannot be judged
 PENDING, APPROVED, REJECTED = "PENDING_REVIEW", "APPROVED", "REJECTED"
 MORE, REINSPECT, ESCALATED, SUPERSEDED = (
     "MORE_EVIDENCE_REQUIRED", "REINSPECTION_REQUIRED", "ESCALATED", "SUPERSEDED")
@@ -80,12 +81,51 @@ def blocks_resolution(ticket: Ticket) -> str | None:
         if requests.has_open_evidence_request(ticket.ticket_id):
             return f"'{ticket.ticket_id}' is waiting for the requested field verification evidence."
         return None
-    latest = versions[-1]
+    # One verdict per task (and one for evidence about the grievance as a whole): all must pass.
+    for latest in _latest_by_task(versions).values():
+        reason = _why_not_approved(ticket, latest)
+        if reason:
+            return reason
+    return None
+
+
+def _latest_by_task(versions: list[dict]) -> dict[str | None, dict]:
+    return {doc.get("task_id"): doc for doc in versions}  # versions arrive oldest first
+
+
+def _why_not_approved(ticket: Ticket, latest: dict) -> str | None:
+    about = f" (task {latest['task_id']})" if latest.get("task_id") else ""
     if latest["review_status"] != APPROVED:
-        return (f"Field evidence {latest['evidence_id']} for '{ticket.ticket_id}' is "
+        return (f"Field evidence {latest['evidence_id']}{about} for '{ticket.ticket_id}' is "
                 f"{latest['review_status'].replace('_', ' ').lower()}; a reviewer must approve it first.")
     if int(ticket.reopen_count or 0) > latest["reopen_count"]:
         return f"'{ticket.ticket_id}' was reopened after that approval; new field evidence is needed."
+    return None
+
+
+def blocks_task(ticket: Ticket, task_id: str) -> str | None:
+    """Why this task may not be verified as completed yet."""
+    latest = _latest_by_task(for_ticket(ticket.ticket_id)).get(task_id)
+    return _why_not_approved(ticket, latest) if latest else None
+
+
+def _task_for(ticket: Ticket, user: User, task_id: str | None) -> dict[str, Any] | None:
+    """The task this evidence belongs to. A helping department is limited to its own tasks."""
+    flow = tasks.load(ticket.ticket_id)
+    mine = [t for t in (flow or {}).get("tasks", [])
+            if user.role == "department" and t["department_id"] == user.department_id
+            and t["status"] != "CANCELLED"]
+    if task_id:
+        task = next((t for t in (flow or {}).get("tasks", []) if t["task_id"] == task_id), None)
+        if task is None:
+            raise EvidenceError("That task does not belong to this grievance.", 404)
+        if user.role == "department" and task["department_id"] != user.department_id:
+            raise EvidenceError("That task belongs to another department.", 403)
+        return task
+    if user.role == "department" and ticket.department_id != user.department_id:
+        if len(mine) != 1:
+            raise EvidenceError("Choose which of your department's tasks this evidence is for.", 422)
+        return mine[0]
     return None
 
 
@@ -100,7 +140,9 @@ def complaint_photos(db: Session, ticket: Ticket) -> list[Attachment]:
 
 def _local_bytes(att: Attachment) -> bytes | None:
     path = get_settings().uploads_dir / att.filename
-    return path.read_bytes() if path.is_file() else None
+    if path.is_file():
+        return path.read_bytes()
+    return evidence_storage.get(att.filename)
 
 
 def _utc(value: datetime | str | None) -> datetime | None:
@@ -288,16 +330,26 @@ def _check_time(findings: list[dict], ticket: Ticket, completion: date, photos: 
 def _check_ai(findings: list[dict], ticket: Ticket, raws: list[tuple[str, bytes]]) -> dict[str, Any]:
     context = ticket.summary_en or ticket.description_scrubbed or ticket.category
     result = get_llm_client().compare_images(raws, context=context)
-    if result is None:
-        _finding(findings, UNCERTAIN, "ai", "AI visual assessment was not available, so what changed between the "
-                                           "photos has not been assessed. A reviewer must compare them.")
-        return {"available": False}
+    if result is None or result.get("failure"):
+        reason = (result or {}).get("failure", "provider_error")
+        why = {"not_configured": "no vision provider is configured", "timeout": "the vision provider timed out",
+               "invalid_response": "the vision provider returned an unusable answer",
+               "unsupported_image": "a photo could not be prepared for the model",
+               "provider_error": "the vision provider failed"}.get(reason, "the vision provider failed")
+        _finding(findings, UNCERTAIN, "ai", f"AI visual assessment was not available ({why}), so what changed between "
+                                           "the photos has not been assessed. A reviewer must compare them.")
+        return {"available": False, "reason": reason}
     for key, label in (("before_matches_complaint", "The before photo matches the complaint"),
                        ("same_location", "The before and after photos show the same place"),
                        ("improvement", "The after photo shows an improvement")):
         answer = result.get(key, "unclear")
         category = {"yes": MATCHED, "no": SUSPICIOUS}.get(answer, UNCERTAIN)
-        _finding(findings, category, f"ai:{key}", f"AI observation - {label.lower()}: {answer}.")
+        note = ""
+        if result.get("confidence") == "low" and category == MATCHED:
+            category, note = UNCERTAIN, " The model reported low confidence."
+        if key in result.get("disagreements", []):
+            category, note = UNCERTAIN, " The vision models disagreed."
+        _finding(findings, category, f"ai:{key}", f"AI observation - {label.lower()}: {answer}.{note}")
     return {"available": True, **result}
 
 
@@ -305,7 +357,7 @@ def _check_ai(findings: list[dict], ticket: Ticket, raws: list[tuple[str, bytes]
 def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any]], description: str,
            completion_date: date, latitude: float | None = None, longitude: float | None = None,
            accuracy_m: float | None = None, device_captured_at: str | None = None,
-           remarks: str = "") -> dict[str, Any]:
+           remarks: str = "", task_id: str | None = None) -> dict[str, Any]:
     """files: [{role, name, content_type, raw}] with exactly one 'before' and one 'after'."""
     roles = [f["role"] for f in files]
     if roles.count("before") != 1 or roles.count("after") != 1:
@@ -314,9 +366,12 @@ def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any
         raise EvidenceError("Give both latitude and longitude, or neither.", 422)
     if latitude is not None and not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise EvidenceError("The coordinates are not valid.", 422)
+    task = _task_for(ticket, user, task_id)
+    task_id = task["task_id"] if task else None
     versions = for_ticket(ticket.ticket_id)
-    if versions and versions[-1]["review_status"] == APPROVED and versions[-1]["reopen_count"] >= int(
-            ticket.reopen_count or 0):
+    latest = _latest_by_task(versions).get(task_id)
+    if (latest and latest["review_status"] == APPROVED and latest["reopen_count"] >= int(ticket.reopen_count or 0)
+            and (task is None or task["status"] != "REJECTED")):
         raise EvidenceError("Approved evidence cannot be changed. New evidence is accepted if the grievance reopens.")
 
     limit = get_settings().max_upload_bytes
@@ -342,7 +397,9 @@ def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any
                 uploaded_by=user.user_id, ticket_id=ticket.ticket_id, commit=False)
         except MediaValidationError as exc:
             raise EvidenceError(f"{photo['role']} photo: {exc}", 422) from exc
-        (originals / f"{photo['photo_id']}_{photo['print']['sha256'][:16]}").write_bytes(item["raw"])
+        original = f"{photo['photo_id']}_{photo['print']['sha256'][:16]}"
+        (originals / original).write_bytes(item["raw"])
+        evidence_storage.put(f"original/{original}", item["raw"])
         photo.update(att_id=stored["att_id"], file_uri=stored["file_uri"], thumbnail_uri=stored["thumbnail_uri"])
         photo["raw"] = item["raw"]
 
@@ -368,17 +425,22 @@ def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any
     ai = _check_ai(findings, ticket, [(label, data) for label, data in raws if data])
 
     categories = {f["category"] for f in findings}
-    overall = SUSPICIOUS if SUSPICIOUS in categories else UNCERTAIN if UNCERTAIN in categories else MATCHED
+    unreadable = any(p["print"]["quality_issues"] for p in photos if p["role"] in {"before", "after"})
+    overall = (SUSPICIOUS if SUSPICIOUS in categories else INSUFFICIENT if unreadable
+               else UNCERTAIN if UNCERTAIN in categories else MATCHED)
     action = {
         SUSPICIOUS: "Human reviewer inspection required. Consider requesting a fresh photo showing the surroundings.",
         UNCERTAIN: "Review the photos; request more evidence if the missing points matter.",
         MATCHED: "Checks found no concern. A reviewer still has to approve.",
+        INSUFFICIENT: "A before or after photo is too poor to judge. Ask for a clearer one.",
     }[overall]
     for photo in photos:
         photo.pop("raw")
     doc = {
         "_id": evidence_id, "evidence_id": evidence_id, "ticket_id": ticket.ticket_id, "version": len(versions) + 1,
-        "department_id": ticket.department_id, "department": ticket.department, "category": ticket.category,
+        "department_id": task["department_id"] if task else ticket.department_id,
+        "department": task["department"] if task else ticket.department, "category": ticket.category,
+        "task_id": task_id, "task_title": task["title"] if task else None,
         "officer_id": user.user_id, "officer_name": user.full_name, "created_at": uploaded.isoformat(),
         "description": description, "completion_date": completion_date.isoformat(), "remarks": remarks,
         "device_captured_at": device_captured_at, "reopen_count": int(ticket.reopen_count or 0),
@@ -404,13 +466,15 @@ def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any
                               "sha256": photo["print"]["sha256"], "created_at": uploaded.isoformat(),
                               "print": photo["print"]})
     for older in versions:
+        if older.get("task_id") != task_id:
+            continue
         if older["review_status"] != APPROVED and older["review_status"] != SUPERSEDED:
             _update(older, SUPERSEDED, user, f"Replaced by {evidence_id}.", "SUPERSEDED")
     requests.answer_evidence_requests(db, ticket, user, evidence_id)
     requests.record(db, ticket, "EVIDENCE_SUBMITTED", user,
                     f"Field evidence {evidence_id} v{doc['version']} submitted; checks: {overall}.",
                     evidence_id=evidence_id)
-    senior = requests.senior_for(db, ticket.department_id)
+    senior = requests.senior_for(db, doc["department_id"])
     requests.notify(db, ticket, senior, key=evidence_id,
                     message=f"Field evidence {evidence_id} for {ticket.ticket_id} is waiting for review ({overall}).")
     db.commit()

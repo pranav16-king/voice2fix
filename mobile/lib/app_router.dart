@@ -9,6 +9,7 @@ import 'features/auth/forgot_password_screen.dart';
 import 'features/auth/login_screen.dart';
 import 'features/auth/register_screen.dart';
 import 'features/complaint/complaint_detail_screen.dart';
+import 'features/officer/officer_tasks_screen.dart';
 import 'features/shell/main_shell_screen.dart';
 import 'features/splash/splash_screen.dart';
 
@@ -92,7 +93,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/app',
         name: 'app',
-        builder: (context, state) => const MainShellScreen(),
+        builder: (context, state) => AuthNotifier.staffRoles
+                .contains(ref.read(authProvider).user?.role.toLowerCase())
+            ? const OfficerTasksScreen()
+            : const MainShellScreen(),
       ),
       GoRoute(
         path: '/complaint/:id',

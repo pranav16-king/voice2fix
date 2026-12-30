@@ -9,6 +9,7 @@ interface Finding { category: 'MATCHED' | 'SUSPICIOUS' | 'UNCERTAIN'; check: str
 interface Match { role: string; match_type: string; score: number; matched_evidence_id?: string; matched_ticket_id?: string; matched_at?: string; matched_thumbnail_uri?: string }
 export interface EvidenceCase {
   evidence_id: string; ticket_id: string; version: number; review_status: string; overall: string;
+  task_id?: string | null; task_title?: string | null;
   officer_name: string; created_at: string; description: string; completion_date: string; remarks: string;
   recommended_action: string; caveat: string; can_review: boolean; photos: Photo[];
   findings: Finding[]; matches: Match[];
@@ -78,13 +79,13 @@ export const EvidenceDetail: React.FC<{ ticketId: string; evidenceId?: string }>
               <select className="rounded-md border border-line bg-surface p-1" value={current.evidence_id}
                 onChange={(e) => setPicked(e.target.value)}>
                 {data.submissions.map((s) => (
-                  <option key={s.evidence_id} value={s.evidence_id}>v{s.version} · {label(s.review_status)}</option>
+                  <option key={s.evidence_id} value={s.evidence_id}>v{s.version} · {s.task_title ?? 'Whole grievance'} · {label(s.review_status)}</option>
                 ))}
               </select>
             </label>
           )}
           <div className={cardClass}>
-            <p className="text-sm"><strong>{current.evidence_id}</strong> · {label(current.review_status)} · submitted by {current.officer_name} on {formatIstShort(current.created_at)}</p>
+            <p className="text-sm"><strong>{current.evidence_id}</strong> · {label(current.review_status)} {current.task_title ? ` · task: ${current.task_title}` : ''} · submitted by {current.officer_name} on {formatIstShort(current.created_at)}</p>
             <p className="text-sm">{current.description} (repair date {current.completion_date})</p>
             {current.remarks && <p className="text-sm opacity-70">{current.remarks}</p>}
             <p className="mt-2 text-sm"><strong>Recommended:</strong> {current.recommended_action}</p>

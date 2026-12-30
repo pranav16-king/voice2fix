@@ -133,7 +133,7 @@ class AuthNotifier extends Notifier<AuthState> {
       if (!ref.mounted) return false;
       final user = _extractUser(response.data);
       if (user != null) {
-        if (!_isCitizenRole(user.role)) {
+        if (!_isSupportedRole(user.role)) {
           await _storage.clearSession();
           if (!ref.mounted) return false;
           state = const AuthState(
@@ -156,7 +156,7 @@ class AuthNotifier extends Notifier<AuthState> {
         return true;
       }
       if (cachedUser != null) {
-        if (!_isCitizenRole(cachedUser.role)) {
+        if (!_isSupportedRole(cachedUser.role)) {
           await _storage.clearSession();
           if (!ref.mounted) return false;
           state = const AuthState(
@@ -188,7 +188,7 @@ class AuthNotifier extends Notifier<AuthState> {
       if ((e.isTimeout || e.isNetworkError) &&
           cachedUser != null &&
           !isJwtExpired(token)) {
-        if (!_isCitizenRole(cachedUser.role)) {
+        if (!_isSupportedRole(cachedUser.role)) {
           await _storage.clearSession();
           if (!ref.mounted) return false;
           state = const AuthState(
@@ -209,7 +209,7 @@ class AuthNotifier extends Notifier<AuthState> {
     } catch (_) {
       if (!ref.mounted) return false;
       if (cachedUser != null && !isJwtExpired(token)) {
-        if (!_isCitizenRole(cachedUser.role)) {
+        if (!_isSupportedRole(cachedUser.role)) {
           await _storage.clearSession();
           if (!ref.mounted) return false;
           state = const AuthState(
@@ -271,7 +271,7 @@ class AuthNotifier extends Notifier<AuthState> {
         );
       }
 
-      if (!_isCitizenRole(user.role)) {
+      if (!_isSupportedRole(user.role)) {
         await _storage.clearSession();
         if (!ref.mounted) return false;
         state = const AuthState(
@@ -667,9 +667,15 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  static bool _isCitizenRole(String? role) {
-    return (role ?? '').trim().toLowerCase() == 'citizen';
+  /// Citizens get the citizen app; officers get their field task list.
+  static bool _isSupportedRole(String? role) {
+    final value = (role ?? '').trim().toLowerCase();
+    return value == 'citizen' || staffRoles.contains(value);
   }
+
+  static const Set<String> staffRoles = <String>{
+    'department', 'officer', 'supervisor', 'sensitive_cell', 'admin',
+  };
 
   /// Returns true when [token] is a 3-part JWT whose `exp` claim is at or
   /// before [now]. Opaque non-JWT tokens return false so server verification

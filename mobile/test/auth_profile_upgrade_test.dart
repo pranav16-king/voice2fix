@@ -143,7 +143,67 @@ void main() {
   });
 
   group('SessionStorage & AuthNotifier security upgrades', () {
-    test('rejects non-citizen role on login and clears any stored token',
+    test('rejects a role the app does not serve on login and clears any stored token',
+        () async {
+      final prefs = await SharedPreferences.getInstance();
+      final secure = _InMemorySecureStorage(<String, String>{
+        'voice2fix_jwt_token': 'old-citizen-token',
+        'voice2fix_user_profile': jsonEncode(const UserProfile(
+          id: 'old',
+          fullName: 'Old Citizen',
+          email: 'old@example.com',
+          mobileNumber: '9876543210',
+        ).toJson()),
+      });
+      final storage = SessionStorage(secureStorage: secure, prefs: prefs);
+      final mockApi = MockApiClient();
+
+      when(
+        () => mockApi.post<dynamic>(
+          '/api/auth/login',
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((_) async => Response<dynamic>(
+            requestOptions: RequestOptions(path: '/api/auth/login'),
+            statusCode: 200,
+            data: <String, dynamic>{
+              'access_token': 'officer-token',
+              'user': <String, dynamic>{
+                'user_id': 'OFF-1',
+                'full_name': 'Officer Rao',
+                'email': 'officer@gov.in',
+                'mobile_number': '9999999999',
+                'role': 'contractor',
+              },
+            },
+          ));
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          sessionStorageProvider.overrideWithValue(storage),
+          apiClientProvider.overrideWithValue(mockApi),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container.read(authProvider.notifier).login(
+            email: 'officer@gov.in',
+            password: 'Password123',
+            rememberMe: true,
+          );
+
+      expect(ok, isFalse);
+      final state = container.read(authProvider);
+      expect(state.status, AuthStatus.unauthenticated);
+      expect(state.errorMessage, contains('web portal'));
+      expect(secure.data['voice2fix_jwt_token'], isNull);
+      expect(secure.data['voice2fix_user_profile'], isNull);
+      expect(storage.cachedToken, isNull);
+    });
+
+    test('signs an officer in to the field task list',
         () async {
       final prefs = await SharedPreferences.getInstance();
       final secure = _InMemorySecureStorage(<String, String>{
@@ -194,13 +254,10 @@ void main() {
             rememberMe: true,
           );
 
-      expect(ok, isFalse);
+      expect(ok, isTrue);
       final state = container.read(authProvider);
-      expect(state.status, AuthStatus.unauthenticated);
-      expect(state.errorMessage, contains('web portal'));
-      expect(secure.data['voice2fix_jwt_token'], isNull);
-      expect(secure.data['voice2fix_user_profile'], isNull);
-      expect(storage.cachedToken, isNull);
+      expect(state.status, AuthStatus.authenticated);
+      expect(AuthNotifier.staffRoles, contains(state.user?.role));
     });
 
     test('rememberMe=false keeps token in memory only and clears prior storage',

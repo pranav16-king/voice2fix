@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient, getApiErrorMessage } from '../../api/client';
 import { buttonClass, cardClass, ErrorNote, inputClass } from './shared';
 
@@ -8,6 +8,15 @@ export const SubmitEvidenceForm: React.FC<{ onDone: (ticketId: string) => void }
   const [ticketId, setTicketId] = useState('');
   const [gps, setGps] = useState<{ latitude: number; longitude: number; accuracy: number } | null>(null);
   const [gpsNote, setGpsNote] = useState('Location not added.');
+
+  const [lookup, setLookup] = useState('');
+  const tasks = useQuery({
+    queryKey: ['evidence-tasks', lookup],
+    enabled: lookup !== '',
+    retry: false,
+    queryFn: async () => (await apiClient.get<{ tasks?: Array<{ task_id: string; title: string; department: string }> }>(
+      `/grievances/${encodeURIComponent(lookup)}/evidence`)).data.tasks ?? [],
+  });
 
   const send = useMutation({
     mutationFn: async (form: FormData) =>
@@ -40,6 +49,7 @@ export const SubmitEvidenceForm: React.FC<{ onDone: (ticketId: string) => void }
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     form.delete('ticket_id');
+    if (!form.get('task_id')) form.delete('task_id');
     if (gps) {
       form.set('latitude', String(gps.latitude));
       form.set('longitude', String(gps.longitude));
@@ -51,11 +61,19 @@ export const SubmitEvidenceForm: React.FC<{ onDone: (ticketId: string) => void }
   return (
     <form className={`${cardClass} grid gap-3 md:grid-cols-2`} onSubmit={submit}>
       <label className="text-sm">Grievance ID
-        <input name="ticket_id" required className={inputClass} value={ticketId} onChange={(e) => setTicketId(e.target.value)} />
+        <input name="ticket_id" required className={inputClass} value={ticketId} onChange={(e) => setTicketId(e.target.value)} onBlur={() => setLookup(ticketId.trim())} />
       </label>
       <label className="text-sm">Repair completion date
         <input name="completion_date" type="date" required className={inputClass} />
       </label>
+      {(tasks.data?.length ?? 0) > 0 && (
+        <label className="text-sm md:col-span-2">Which task is this evidence for?
+          <select name="task_id" className={inputClass} defaultValue="">
+            <option value="">The grievance as a whole</option>
+            {tasks.data?.map((t) => <option key={t.task_id} value={t.task_id}>{t.title} ({t.department})</option>)}
+          </select>
+        </label>
+      )}
       <label className="text-sm">Before repair photo
         <input name="before" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required className={inputClass} />
       </label>

@@ -144,7 +144,7 @@ def test_timestamp_results(api, captured, completed, expected):
 
 def test_without_a_vision_model_nothing_visual_is_claimed(api):
     case = _send(api)
-    assert case["ai"] == {"available": False} and case["overall"] == "UNCERTAIN"
+    assert case["ai"] == {"available": False, "reason": "not_configured"} and case["overall"] == "UNCERTAIN"
     assert case["review_status"] == "PENDING_REVIEW"
 
 

@@ -145,6 +145,9 @@ class Settings(BaseSettings):
     escalation_demo_enabled: bool = Field(default=False)
     # Extension 03: a task is locked after more transfers than this, inside the window, with no progress.
     # Extension 04: field verification
+    evidence_storage_backend: str = Field(default="mongo", pattern="^(mongo|local)$")
+    # Ask every configured vision provider and report disagreements (costs one call per provider).
+    vision_cross_check: bool = Field(default=False)
     evidence_location_match_m: int = Field(default=100, ge=1)
     evidence_location_approx_m: int = Field(default=300, ge=1)
     evidence_phash_max_distance: int = Field(default=6, ge=0, le=32)

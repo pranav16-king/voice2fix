@@ -526,6 +526,12 @@ def verify(db: Session, ticket: Ticket, task_id: str, *, approve: bool, note: st
             raise TaskError("Someone other than the submitter must verify the work.", 403)
         if not approve and len(note.strip()) < 5:
             raise TaskError("Say what still needs to be done.", 422)
+        if approve:
+            from app.services.field_verification import blocks_task
+
+            blocked = blocks_task(ticket, task_id)
+            if blocked:
+                raise TaskError(blocked)
         now = _now().isoformat()
         task["updated_at"] = now
         if approve:

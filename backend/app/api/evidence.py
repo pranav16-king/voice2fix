@@ -78,6 +78,7 @@ async def submit_evidence(
     accuracy_m: float | None = Form(default=None, ge=0),
     device_captured_at: str | None = Form(default=None, max_length=40),
     remarks: str = Form(default="", max_length=500),
+    task_id: str | None = Form(default=None, max_length=64),
     user: User = Depends(require_department_or_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -91,7 +92,7 @@ async def submit_evidence(
     try:
         doc = evidence.submit(db, ticket, user, files=files, description=description, completion_date=completion_date,
                               latitude=latitude, longitude=longitude, accuracy_m=accuracy_m,
-                              device_captured_at=device_captured_at, remarks=remarks)
+                              device_captured_at=device_captured_at, remarks=remarks, task_id=task_id)
     except _ERRORS as exc:
         db.rollback()
         raise _http(exc) from exc
@@ -112,6 +113,12 @@ def ticket_evidence(ticket_id: str, user: User = Depends(require_department_or_s
                              for a in evidence.complaint_photos(db, ticket)],
         "submissions": [_view(d, user) for d in evidence.for_ticket(ticket_id)],
         "blocked_reason": evidence.blocks_resolution(ticket),
+        # Tasks this user may attach evidence to.
+        "tasks": [{"task_id": t["task_id"], "title": t["title"], "department": t["department"],
+                   "status": t["status"]}
+                  for t in (tasks.load(ticket_id) or {}).get("tasks", [])
+                  if t["status"] != "CANCELLED"
+                  and (user.role != "department" or t["department_id"] == user.department_id)],
     }
 
 
@@ -127,6 +134,7 @@ def evidence_queue(filter: str = "all", user: User = Depends(require_department_
         rows.append({k: doc[k] for k in ("evidence_id", "ticket_id", "version", "department", "department_id",
                                          "officer_name", "category", "created_at", "review_status", "overall",
                                          "priority")}
+                    | {"task_id": doc.get("task_id")}
                     | {"duplicate_warning": reuse, "location_status": doc["location"]["status"],
                        "timestamp_status": doc["timestamps"]["status"]})
     views = {
@@ -134,7 +142,7 @@ def evidence_queue(filter: str = "all", user: User = Depends(require_department_
         "pending": lambda r: r["review_status"] in {"PENDING_REVIEW", "ESCALATED"},
         "matched": lambda r: r["overall"] == "MATCHED",
         "suspicious": lambda r: r["overall"] == "SUSPICIOUS",
-        "uncertain": lambda r: r["overall"] == "UNCERTAIN",
+        "uncertain": lambda r: r["overall"] in {"UNCERTAIN", "INSUFFICIENT"},
         "more": lambda r: r["review_status"] in {"MORE_EVIDENCE_REQUIRED", "REINSPECTION_REQUIRED"},
         "approved": lambda r: r["review_status"] == "APPROVED",
         "rejected": lambda r: r["review_status"] == "REJECTED",
