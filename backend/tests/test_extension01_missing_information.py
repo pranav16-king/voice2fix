@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.core.database import get_session_factory, session_scope
 from app.core.mongo import get_mongo_database
 from app.db.models import Ticket, TicketTimeline
+from app.services.multi_issue_extractor import combine_required_fields
 from app.services import reliability
 from tests.test_multi_dept_orchestrator import _submit, orch_env  # noqa: F401
 
@@ -13,6 +14,27 @@ FIELDS = [
     {"name": "road_type", "type": "choice", "label": "Road type", "required": True, "categories": ["C001"],
      "allowed_values": ["Main road", "Lane"]},
 ]
+
+
+def test_policy_defined_fields_are_extracted_validated_and_asked_independently():
+    issues = [{"category": "ROAD_DAMAGE", "category_id": "C001"}]
+    definitions = [
+        {"name": "meter_serial", "type": "text", "label": "Meter serial", "required": True,
+         "question": "What is the meter serial?", "categories": ["C001"]},
+        {"name": "road_type", "type": "choice", "label": "Road type", "required": True,
+         "allowed_values": ["Main road", "Lane"], "categories": ["C001"]},
+    ]
+    result = combine_required_fields(
+        issues, [], text="Meter serial: MS-7. Road type: lane.", field_definitions=definitions,
+    )
+    assert result["missing_fields"] == []
+    assert result["provided_fields"] == {"meter_serial": "MS-7", "road_type": "Lane"}
+
+    invalid = combine_required_fields(
+        issues, [], text="Meter serial: MS-7. Road type: highway.", field_definitions=definitions,
+    )
+    assert invalid["missing_fields"] == ["road_type"]
+    assert invalid["questions"] == ["Please provide road type."]
 
 
 def _apply(client, h, **extra):

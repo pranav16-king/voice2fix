@@ -76,6 +76,85 @@ class Department(MongoDocument):
     updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
 
 
+class OfficerRoutingProfile(MongoDocument):
+    """Availability and eligibility inputs for transparent workload-aware assignment."""
+
+    __collection__ = "officer_routing_profiles"
+    __pk__ = "user_id"
+    __unique_fields__ = (("user_id",),)
+
+    user_id = field("str", primary_key=True, nullable=False)
+    department_id = field("str", default="", nullable=False)
+    availability = field("str", default="AVAILABLE", nullable=False)
+    max_active_tasks = field("int", default=8, nullable=False)
+    skill_category_ids_json = field("json", default_factory=list, nullable=False)
+    jurisdiction_ids_json = field("json", default_factory=list, nullable=False)
+    updated_by = field("str", default="SYSTEM", nullable=False)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
+class DepartmentHierarchyPolicy(MongoDocument):
+    """Versioned escalation/approval chain configured for one department."""
+
+    __collection__ = "department_hierarchy_policies"
+    __pk__ = "hierarchy_id"
+    __unique_fields__ = (("hierarchy_id",), ("department_id", "version"))
+
+    hierarchy_id = field("str", primary_key=True, nullable=False)
+    department_id = field("str", default="", nullable=False)
+    version = field("int", default=1, nullable=False)
+    levels_json = field("json", default_factory=list, nullable=False)
+    active = field("bool", default=True, nullable=False)
+    updated_by = field("str", default="SYSTEM", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class CivicAsset(MongoDocument):
+    """Registered public asset record backing a civic asset passport/digital twin."""
+
+    __collection__ = "civic_assets"
+    __pk__ = "asset_id"
+    __unique_fields__ = (("asset_id",),)
+
+    asset_id = field("str", primary_key=True, nullable=False)
+    asset_type = field("str", default="", nullable=False)
+    name = field("str", default="", nullable=False)
+    department_id = field("str", default="", nullable=False)
+    ward_id = field("str", default="", nullable=False)
+    location_id = field("str", default="", nullable=False)
+    latitude = field("float", default=None)
+    longitude = field("float", default=None)
+    criticality = field("str", default="MEDIUM", nullable=False)
+    condition_score = field("float", default=100.0, nullable=False)
+    status = field("str", default="ACTIVE", nullable=False)
+    installed_at = field("datetime", default=None)
+    last_inspected_at = field("datetime", default=None)
+    next_inspection_at = field("datetime", default=None)
+    metadata_json = field("json", default_factory=dict, nullable=False)
+    created_by = field("str", default="", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
+class CivicAssetEvent(MongoDocument):
+    """Append-only maintenance, inspection and grievance linkage for a civic asset."""
+
+    __collection__ = "civic_asset_events"
+    __pk__ = "event_id"
+    __unique_fields__ = (("event_id",),)
+
+    event_id = field("str", primary_key=True, nullable=False)
+    asset_id = field("str", default="", nullable=False)
+    event_type = field("str", default="INSPECTION", nullable=False)
+    ticket_id = field("str", default=None)
+    work_order_id = field("str", default=None)
+    condition_score = field("float", default=None)
+    summary = field("str", default="", nullable=False)
+    evidence_urls_json = field("json", default_factory=list, nullable=False)
+    actor_id = field("str", default="", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
 class CategoryMaster(MongoDocument):
     __collection__ = "category_master"
     __pk__ = "category_id"
@@ -275,6 +354,7 @@ class Ticket(MongoDocument):
     location_id = field("str", default="UNKNOWN", nullable=False)
     latitude = field("float", default=None)
     longitude = field("float", default=None)
+    asset_id = field("str", default=None)
     sentiment_json = field("json", default_factory=dict, nullable=False)
     sensitive = field("bool", default=False, nullable=False)
     identity_hiding = field("bool", default=False, nullable=False)
@@ -808,6 +888,7 @@ class PreventiveInspection(MongoDocument):
     __unique_fields__ = (("inspection_id",),)
 
     inspection_id = field("str", primary_key=True, nullable=False)
+    asset_id = field("str", default=None)
     hotspot_id = field("str", default="", nullable=False)
     locality = field("str", default="", nullable=False)
     normalized_locality = field("str", default="", nullable=False)

@@ -77,6 +77,7 @@ async def submit_evidence(
     longitude: float | None = Form(default=None),
     accuracy_m: float | None = Form(default=None, ge=0),
     device_captured_at: str | None = Form(default=None, max_length=40),
+    repair_type: str = Form(default="PERMANENT", pattern="^(?i:temporary|permanent)$"),
     remarks: str = Form(default="", max_length=500),
     task_id: str | None = Form(default=None, max_length=64),
     user: User = Depends(require_department_or_staff),
@@ -92,7 +93,8 @@ async def submit_evidence(
     try:
         doc = evidence.submit(db, ticket, user, files=files, description=description, completion_date=completion_date,
                               latitude=latitude, longitude=longitude, accuracy_m=accuracy_m,
-                              device_captured_at=device_captured_at, remarks=remarks, task_id=task_id)
+                              device_captured_at=device_captured_at, remarks=remarks, task_id=task_id,
+                              repair_type=repair_type)
     except _ERRORS as exc:
         db.rollback()
         raise _http(exc) from exc
@@ -134,7 +136,7 @@ def evidence_queue(filter: str = "all", user: User = Depends(require_department_
         rows.append({k: doc[k] for k in ("evidence_id", "ticket_id", "version", "department", "department_id",
                                          "officer_name", "category", "created_at", "review_status", "overall",
                                          "priority")}
-                    | {"task_id": doc.get("task_id")}
+                    | {"task_id": doc.get("task_id"), "repair_type": doc.get("repair_type", "PERMANENT")}
                     | {"duplicate_warning": reuse, "location_status": doc["location"]["status"],
                        "timestamp_status": doc["timestamps"]["status"]})
     views = {

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskBoard } from '../components/tasks/TaskBoard';
@@ -52,5 +52,21 @@ describe('TaskBoard', () => {
     expect(await screen.findByText(/Water already passed this task away/)).toBeTruthy();
     expect(screen.queryByText('Transfer task')).toBeNull();
     expect(screen.getByText('Approve reassignment')).toBeTruthy();
+  });
+
+  it('lets staff review and save a dependency change through the task API', async () => {
+    const put = vi.spyOn(apiClient, 'put').mockResolvedValue({ data: {} } as never);
+    show([
+      task({ task_id: 'GRV-1-T1', title: 'Inspect road', status: 'READY' }),
+      task({ task_id: 'GRV-1-T2', title: 'Repair pipe', status: 'BLOCKED', depends_on: ['GRV-1-T1'] }),
+    ]);
+    const cards = await screen.findAllByRole('article');
+    fireEvent.click(within(cards[1]).getByRole('button', { name: 'Edit dependencies' }));
+    fireEvent.click(screen.getByLabelText('Inspect road · Water'));
+    fireEvent.change(screen.getByLabelText('Reason for removing dependency'), { target: { value: 'The sequence was entered incorrectly.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save dependencies' }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/tasks/GRV-1-T2/dependencies', {
+      depends_on: [], reason: 'The sequence was entered incorrectly.',
+    }));
   });
 });

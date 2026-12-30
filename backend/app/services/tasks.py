@@ -13,6 +13,8 @@ notifications) are published only after that write succeeds.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 import threading
 import uuid
@@ -28,6 +30,7 @@ from app.core.config import get_settings
 from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import Session
 from app.db.models import Alert, CategoryMaster, Department, Ticket, TicketTimeline, User
+from app.services.routing import officer_recommendations
 
 BLOCKED, READY, IN_PROGRESS = "BLOCKED", "READY", "IN_PROGRESS"
 COMPLETED, ON_HOLD, CANCELLED = "COMPLETED", "ON_HOLD", "CANCELLED"
@@ -83,7 +86,7 @@ def _flows():
     collection = database["grievance_workflows"]
     if id(database) not in _indexed:
         _indexed.add(id(database))
-        for keys in ("tasks.task_id", "tasks.department_id", "tasks.status", "tasks.transfers.transfer_id"):
+        for keys in ("tasks.task_id", "tasks.department_id", "tasks.owner_user_id", "tasks.status", "tasks.transfers.transfer_id"):
             collection.create_index(keys)
     return collection
 
@@ -91,6 +94,7 @@ def _flows():
 def _normalize(doc: dict[str, Any]) -> dict[str, Any]:
     """Fill fields that workflows written by the first version do not have."""
     doc.setdefault("escalations", [])
+    doc.setdefault("state_snapshots", [])
     for task in doc.get("tasks", []):
         for key, value in (("progress", []), ("completion", None), ("pending_transfer", None), ("requires_evidence", False),
                            ("ready_at", None), ("verified_by", None), ("loop_reset_at", None), ("overdue_flagged", None),
@@ -114,6 +118,51 @@ def _normalize(doc: dict[str, Any]) -> dict[str, Any]:
 def load(ticket_id: str) -> dict[str, Any] | None:
     doc = _flows().find_one({"_id": ticket_id})
     return _normalize(doc) if doc else None
+
+
+def _append_state_snapshot(doc: dict[str, Any], events: list[dict[str, Any]], actor: User | None) -> None:
+    """Keep a versioned workflow state and hash chain alongside the append-only event log."""
+    snapshots = doc.setdefault("state_snapshots", [])
+    state = {"tasks": copy.deepcopy(doc.get("tasks", [])), "escalations": copy.deepcopy(doc.get("escalations", []))}
+    snapshot = {
+        "version": int(doc["version"]),
+        "at": _now().isoformat(),
+        "actor_id": actor.user_id if actor else "system",
+        "event_ids": [event["event_id"] for event in events],
+        "state": state,
+        "previous_hash": snapshots[-1].get("snapshot_hash") if snapshots else None,
+    }
+    canonical = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    snapshot["snapshot_hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    snapshots.append(snapshot)
+
+
+def replay(ticket_id: str) -> dict[str, Any]:
+    """Return recorded states and events, validating the stored snapshot chain."""
+    doc = load(ticket_id)
+    if doc is None:
+        raise TaskError("No departmental workflow exists for this grievance.", 404)
+    snapshots = list(doc.get("state_snapshots") or [])
+    previous_hash: str | None = None
+    chain_valid = True
+    for snapshot in snapshots:
+        payload = {key: value for key, value in snapshot.items() if key != "snapshot_hash"}
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        expected_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if snapshot.get("previous_hash") != previous_hash or snapshot.get("snapshot_hash") != expected_hash:
+            chain_valid = False
+            break
+        previous_hash = snapshot.get("snapshot_hash")
+    complete = bool(snapshots) and int(snapshots[0].get("version", 0)) == 1 and len(snapshots) == int(doc.get("version", 0))
+    return {
+        "ticket_id": ticket_id,
+        "current_version": int(doc.get("version", 0)),
+        "replay_complete": complete,
+        "snapshot_chain_valid": chain_valid,
+        "history_note": None if complete else "Full state replay starts with the first recorded snapshot; older versions may predate snapshot capture.",
+        "events": copy.deepcopy(doc.get("events", [])),
+        "snapshots": snapshots,
+    }
 
 
 def all_workflows() -> list[dict[str, Any]]:
@@ -224,6 +273,7 @@ def _mutate(
             return doc  # replayed request: nothing to record
         doc["version"] += 1
         doc["events"] = doc["events"] + events
+        _append_state_snapshot(doc, events, actor)
         with _write_lock:
             if stored is None:
                 try:
@@ -238,18 +288,45 @@ def _mutate(
 
 
 # --- Side effects -------------------------------------------------------------------------
-def _owner_for(db: Session, department_id: str, owner_user_id: str | None = None) -> User | None:
+def _owner_for(
+    db: Session,
+    department_id: str,
+    owner_user_id: str | None = None,
+    *,
+    category_id: str | None = None,
+    location_id: str | None = None,
+    reserved_load: dict[str, int] | None = None,
+) -> User | None:
     users = db.query(User).filter(User.role == "department").all()
     members = sorted((u for u in users if u.is_active and u.department_id == department_id), key=lambda u: u.user_id)
+    result = officer_recommendations(
+        db, department_id, category_id=category_id, location_id=location_id, reserved_load=reserved_load
+    )
+    eligible = {row["user_id"] for row in result["candidates"]}
     if owner_user_id:
         chosen = next((u for u in members if u.user_id == owner_user_id), None)
         if chosen is None:
             raise TaskError("That officer does not belong to the department.", 422)
+        if chosen.user_id not in eligible:
+            reason = next(
+                (row["reason"] for row in result["excluded_candidates"] if row["user_id"] == chosen.user_id),
+                "The officer is not currently eligible for assignment.",
+            )
+            raise TaskError(reason, 409)
         return chosen
-    return members[0] if members else None
+    recommended = result.get("recommended_officer_id")
+    return next((u for u in members if u.user_id == recommended), None)
 
 
 def _senior(db: Session, department_id: str) -> User | None:
+    from app.services import escalation as ladder
+
+    if ladder._department_levels(db, department_id):
+        return ladder._find_owner(
+            db,
+            SimpleNamespace(department_id=department_id, category_id="", location_id=""),
+            ladder.level_count(db, department_id),
+        )
     department = db.get(Department, department_id)
     named = db.get(User, department.supervisor_id) if department and department.supervisor_id else None
     if named is not None and named.is_active:
@@ -365,6 +442,7 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
     def change(doc: dict[str, Any], events: list[dict]) -> None:
         keys: dict[str, str] = {}
         created: list[tuple[dict, list[str]]] = []
+        reserved_load: dict[str, int] = {}
         for spec in specs:
             department = db.get(Department, spec.get("department_id") or "")
             if department is None or not department.is_active:
@@ -385,7 +463,16 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
                     _event(events, "TASK_LINKED", actor, f"{same['title']} linked to work order {linked}.", same)
                 keys[spec.get("key") or title] = same["task_id"]
                 continue
-            owner = _owner_for(db, department.department_id, spec.get("owner_user_id"))
+            owner = _owner_for(
+                db,
+                department.department_id,
+                spec.get("owner_user_id"),
+                category_id=(row.category_id if row else spec.get("category_id")),
+                location_id=ticket.location_id,
+                reserved_load=reserved_load,
+            )
+            if owner is not None:
+                reserved_load[owner.user_id] = reserved_load.get(owner.user_id, 0) + 1
             days = int(spec.get("sla_days") or (row.sla_days if row else ticket.sla_days) or 3)
             now = _now()
             task = {
@@ -586,8 +673,14 @@ def update_details(db: Session, ticket: Ticket, task_id: str, changes: dict[str,
             raise TaskError(f"A {task['status']} task cannot be edited.")
         wanted = {k: v for k, v in changes.items() if v is not None}
         if "owner_user_id" in wanted:
-            owner = _owner_for(db, task["department_id"], wanted["owner_user_id"])
-            wanted["owner_label"] = owner.full_name
+            owner = _owner_for(
+                db,
+                task["department_id"],
+                wanted["owner_user_id"],
+                category_id=task.get("category_id"),
+                location_id=ticket.location_id,
+            )
+            wanted["owner_label"] = owner.full_name if owner else f"{task['department']} - Duty Officer"
         if "deadline" in wanted:
             wanted["sla_days"] = None  # an explicit date is not recalculated later
         previous = {k: task.get(k) for k, v in wanted.items() if task.get(k) != v}
@@ -675,7 +768,13 @@ def transfer(db: Session, ticket: Ticket, task_id: str, *, to_department_id: str
             _lock_for_loop(doc, events, task, actor, f"More than {settings.task_loop_max_transfers} transfers were requested "
                            f"within {settings.task_loop_window_days} days with no recorded progress.")
             return
-        owner = _owner_for(db, target.department_id, owner_user_id)
+        owner = _owner_for(
+            db,
+            target.department_id,
+            owner_user_id,
+            category_id=task.get("category_id"),
+            location_id=ticket.location_id,
+        )
         record = {
             "transfer_id": f"TRF-{uuid.uuid4().hex[:10].upper()}", "task_id": task_id, "ticket_id": ticket.ticket_id,
             "status": "PENDING", "request_id": request_id, "description": description.strip(),
@@ -788,7 +887,14 @@ def decide_escalation(db: Session, ticket: Ticket, escalation_id: str, action: s
                 allowed = {d.department_id for d in capable_departments(db, task)} | {task["department_id"]}
                 if department is None or not department.is_active or department.department_id not in allowed:
                     raise TaskError("That department cannot take this task.", 422)
-                owner = _owner_for(db, department.department_id, owner_user_id)
+                owner = _owner_for(
+                    db,
+                    department.department_id,
+                    owner_user_id,
+                    category_id=task.get("category_id"),
+                    location_id=db.get(Ticket, task["ticket_id"]).location_id
+                    if db.get(Ticket, task["ticket_id"]) else None,
+                )
                 task.update(department_id=department.department_id, department=department.department_name,
                             owner_user_id=owner.user_id if owner else None,
                             owner_label=owner.full_name if owner else f"{department.department_name} - Duty Officer")
@@ -862,16 +968,17 @@ def _escalate_task(db: Session, events: list[dict], task: dict[str, Any], due: s
                                         "owner_user_id": task["owner_user_id"], "owner_label": task["owner_label"]}
     level = record["level"]
     previous = {"level": level, "owner_label": record["owner_label"], "deadline": due}
-    if level >= ladder.TOP_LEVEL:
+    top_level = ladder.level_count(db, task["department_id"])
+    if level >= top_level:
         record.update(needs_human=True, history=[*record["history"], {**previous, "at": now.isoformat(), "outcome": "HUMAN"}])
         task["escalation"] = record
         _event(events, "TASK_NEEDS_HUMAN", None,
-               f"{task['title']}: the Senior Officer deadline was missed. A person must decide what happens next.",
+               f"{task['title']}: the {ladder.level_name(db, task['department_id'], level)} deadline was missed. A person must decide what happens next.",
                task, previous=previous, new_owner_id=record["owner_user_id"])
         return
     owner = ladder._find_owner(db, SimpleNamespace(department_id=task["department_id"]), level + 1)
-    label = f"{ladder.LEVEL_NAMES[level + 1]}: {owner.full_name if owner else 'not yet appointed'}"
-    deadline = (now + ladder._level_window(level + 1)).isoformat()
+    label = f"{ladder.level_name(db, task['department_id'], level + 1)}: {owner.full_name if owner else 'not yet appointed'}"
+    deadline = (now + ladder.configured_level_window(db, task["department_id"], level + 1)).isoformat()
     record.update(level=level + 1, owner_user_id=owner.user_id if owner else None, owner_label=label, due_at=deadline,
                   history=[*record["history"], {**previous, "at": now.isoformat(), "outcome": label}])
     task["escalation"] = record

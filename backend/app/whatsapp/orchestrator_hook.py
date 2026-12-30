@@ -16,6 +16,7 @@ from typing import Any
 from app.core.mongo_orm import Session
 from app.db.models import CategoryMaster, ChatSession, ChatSessionMessage, Department, Draft, Ticket, User
 from app.services.multi_issue_extractor import combine_required_fields, extract_multi_issues
+from app.services.policy_schema import check_value
 from app.services.orchestrator import (
     OrchestrationError,
     create_or_get_orchestrated_grievance,
@@ -129,26 +130,26 @@ def _format_created_reply(bundle: dict[str, Any], lang: str) -> str:
 
 def _format_missing_prompt(dept_names: list[str], questions: list[str], lang: str) -> str:
     dept_line = ", ".join(dept_names) if dept_names else "multiple departments"
-    q_lines = "\n".join(f"{idx}. {q}" for idx, q in enumerate(questions[:6], start=1))
+    q_lines = "\n".join(f"{idx}. {q}" for idx, q in enumerate(questions[:1], start=1))
     if lang == "mr":
         return (
             f"🧩 *बहु-विभागीय तक्रार ओळखली*\n"
             f"संबंधित विभाग: *{dept_line}*\n\n"
-            f"सर्व विभागांसाठी फक्त खालील उर्वरित माहिती द्या:\n{q_lines}\n\n"
-            f"_सर्व उत्तरे एकाच मेसेजमध्ये पाठवा किंवा वगळण्यासाठी *skip* लिहा._"
+            f"सर्व विभागांसाठी फक्त खालील आवश्यक माहिती द्या:\n{q_lines}\n\n"
+            f"_एका वेळी एकच उत्तर द्या. रद्द करण्यासाठी *cancel* लिहा._"
         )
     if lang == "hi":
         return (
             f"🧩 *बहु-विभागीय शिकायत पहचानी गई*\n"
             f"संबंधित विभाग: *{dept_line}*\n\n"
-            f"कृपया केवल ये शेष जानकारी दें:\n{q_lines}\n\n"
-            f"_सभी उत्तर एक ही संदेश में भेजें या छोड़ने के लिए *skip* लिखें।_"
+            f"कृपया केवल यह आवश्यक जानकारी दें:\n{q_lines}\n\n"
+            f"_एक बार में एक उत्तर दें। रद्द करने के लिए *cancel* लिखें।_"
         )
     return (
         f"🧩 *Multi-Department Complaint Detected*\n"
         f"Involved departments: *{dept_line}*\n\n"
-        f"To register all tasks under one tracking ID, please share only the missing details:\n{q_lines}\n\n"
-        f"_Reply in one message, type *skip* to submit as-is, or *cancel* to exit._"
+        f"To register all tasks under one tracking ID, please share this required detail:\n{q_lines}\n\n"
+        f"_Reply with one answer. Type *cancel* to stop._"
     )
 
 
@@ -183,25 +184,45 @@ def try_handle_multi_dept_message(
         issues = [i for i in ((extraction or {}).get("issues") or []) if isinstance(i, dict)]
         provided_fields = dict(pending.get("provided_fields") or {})
         prev_missing = [str(f) for f in (pending.get("missing_fields") or []) if str(f).strip()]
-        skip_now = bool(_SKIP_RE.match(clean))
+        definitions = {
+            str(definition.get("name") or ""): definition
+            for definition in (policy.get("field_definitions") or []) if isinstance(definition, dict)
+        }
+        awaiting = str(pending.get("awaiting_field") or (prev_missing[0] if len(prev_missing) == 1 else ""))
+        if _SKIP_RE.match(clean):
+            field = awaiting or (prev_missing[0] if prev_missing else "required detail")
+            question = next(iter(combine_required_fields(
+                issues, rules, existing_fields=provided_fields, text=base_text,
+                field_definitions=policy.get("field_definitions") or [],
+            ).get("questions") or []), f"Please provide {field.replace('_', ' ')}.")
+            reply = f"This detail is required by the active policy. Reply with it or type *cancel* to stop.\n{question}"
+            return reply, {_PENDING_KEY: pending}
 
-        if not skip_now:
-            combined_text = f"{base_text}\n{clean}".strip()
-            refreshed = combine_required_fields(issues, rules, existing_fields=provided_fields, text=combined_text)
-            provided_fields.update(refreshed.get("provided_fields") or {})
-            still_missing = list(refreshed.get("missing_fields") or [])
-            # If citizen answered a single asked field directly without a keyword (e.g., "P-42" or "Shivaji Nagar")
-            if len(prev_missing) == 1 and prev_missing[0] in still_missing:
-                provided_fields[prev_missing[0]] = clean[:160]
-                refreshed = combine_required_fields(issues, rules, existing_fields=provided_fields, text=combined_text)
-                still_missing = list(refreshed.get("missing_fields") or [])
+        combined_text = base_text
+        if awaiting and awaiting in prev_missing:
+            definition = definitions.get(awaiting)
+            if definition is not None:
+                answer, validation_error = check_value(definition, clean)
+                if validation_error:
+                    question = str(definition.get("question") or definition.get("description") or f"Please provide {definition.get('label') or awaiting}.")
+                    return f"{validation_error}\n{_format_missing_prompt(_dept_names_for_issues(db, issues, policy), [question], lang)}", {
+                        _PENDING_KEY: pending
+                    }
+                provided_fields[awaiting] = answer
+            else:
+                provided_fields[awaiting] = clean[:160]
         else:
-            combined_text = base_text
-            refreshed = {"questions": [], "missing_fields": []}
-            # Never let "skip" bypass mandatory location/area/district fields.
-            still_missing = [f for f in prev_missing if f in {"location", "area", "district"}]
+            # Older pending sessions may predate the one-question-at-a-time state.
+            combined_text = f"{base_text}\n{clean}".strip()
 
-        if still_missing and not skip_now:
+        refreshed = combine_required_fields(
+            issues, rules, existing_fields=provided_fields, text=combined_text,
+            field_definitions=policy.get("field_definitions") or [],
+        )
+        provided_fields.update(refreshed.get("provided_fields") or {})
+        still_missing = list(refreshed.get("missing_fields") or [])
+
+        if still_missing:
             dept_names = _dept_names_for_issues(db, issues, policy)
             reply = _format_missing_prompt(dept_names, list(refreshed.get("questions") or []), lang)
             return reply, {
@@ -210,6 +231,7 @@ def try_handle_multi_dept_message(
                     "extraction": extraction,
                     "provided_fields": provided_fields,
                     "missing_fields": still_missing,
+                    "awaiting_field": still_missing[0],
                 }
             }
 
@@ -264,7 +286,10 @@ def try_handle_multi_dept_message(
     if loc.get("landmark"):
         existing_fields["nearest_landmark"] = loc["landmark"]
 
-    combined = combine_required_fields(issues, rules, existing_fields=existing_fields, text=clean)
+    combined = combine_required_fields(
+        issues, rules, existing_fields=existing_fields, text=clean,
+        field_definitions=policy.get("field_definitions") or [],
+    )
     missing_fields = list(combined.get("missing_fields") or [])
     provided_fields = {**existing_fields, **(combined.get("provided_fields") or {})}
 
@@ -276,6 +301,7 @@ def try_handle_multi_dept_message(
                 "extraction": extraction,
                 "provided_fields": provided_fields,
                 "missing_fields": missing_fields,
+                "awaiting_field": missing_fields[0],
             }
         }
 

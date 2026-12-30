@@ -23,6 +23,7 @@ from app.core.nlp import (
 from app.core.redact import redact_text
 from app.db.models import CategoryMaster
 from app.services.ai_security import analyze_and_guard_input
+from app.services.policy_schema import applies as policy_field_applies, check_value as check_policy_field
 
 logger = logging.getLogger(__name__)
 
@@ -997,11 +998,30 @@ def _detect_field_from_text(canon: str, text: str, existing: dict[str, Any]) -> 
     return None
 
 
+def _extract_policy_field_value(text: str, definition: dict[str, Any]) -> Any:
+    """Read a custom value only when the citizen explicitly names its label or key."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    names = [str(definition.get("label") or ""), str(definition.get("name") or "")]
+    for name in names:
+        words = name.replace("_", " ").strip()
+        if not words:
+            continue
+        match = re.search(
+            rf"(?i)(?<!\w){re.escape(words)}\s*(?::|=|\bis\b)\s*([^\n.!?;]{{1,200}})", raw
+        )
+        if match:
+            return match.group(1).strip(" ,")
+    return None
+
+
 def combine_required_fields(
     issues: list[dict[str, Any]],
     policy_rules: list[dict[str, Any]],
     existing_fields: dict[str, Any] | None = None,
     text: str = "",
+    field_definitions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Merge required intake fields across matched policy rules without duplicates."""
     existing = dict(existing_fields or {})
@@ -1011,6 +1031,10 @@ def combine_required_fields(
 
     required_fields: list[str] = []
     seen_canon: set[str] = set()
+    definitions = {
+        _canonical_field_name(str(item.get("name") or "")): item
+        for item in (field_definitions or []) if isinstance(item, dict) and item.get("name")
+    }
 
     for rule in policy_rules or []:
         if not isinstance(rule, dict):
@@ -1040,6 +1064,26 @@ def combine_required_fields(
                 seen_canon.add(canon)
                 required_fields.append(canon)
 
+    # A required schema definition can apply even when a rule does not repeat its name.
+    for definition in definitions.values():
+        if not definition.get("required"):
+            continue
+        canon = _canonical_field_name(str(definition.get("name") or ""))
+        if not canon:
+            continue
+        relevant = [
+            issue for issue in (issues or [])
+            if policy_field_applies(
+                definition,
+                category=str(issue.get("category") or ""),
+                category_id=str(issue.get("category_id") or ""),
+                values=existing,
+            )
+        ]
+        if relevant and canon not in seen_canon:
+            seen_canon.add(canon)
+            required_fields.append(canon)
+
     provided_fields: dict[str, Any] = {}
     missing_fields: list[str] = []
     questions: list[str] = []
@@ -1049,11 +1093,24 @@ def combine_required_fields(
         val = _has_existing_value(existing, canon, canon)
         if val is None:
             val = _detect_field_from_text(canon, text, existing)
+        definition = definitions.get(canon)
+        if val is None and definition is not None:
+            val = _extract_policy_field_value(text, definition)
+        if val is not None and definition is not None:
+            val, validation_error = check_policy_field(definition, val)
+            if validation_error:
+                val = None
         if val is not None:
             provided_fields[canon] = val
         else:
             missing_fields.append(canon)
-            q = _FIELD_QUESTIONS.get(canon) or f"Please provide {canon.replace('_', ' ')}."
+            q = (
+                str(definition.get("question") or "").strip()
+                if definition is not None else ""
+            ) or (
+                str(definition.get("description") or "").strip()
+                if definition is not None else ""
+            ) or _FIELD_QUESTIONS.get(canon) or f"Please provide {canon.replace('_', ' ')}."
             if q not in seen_questions:
                 seen_questions.add(q)
                 questions.append(q)

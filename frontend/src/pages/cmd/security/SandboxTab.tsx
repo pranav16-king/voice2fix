@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import {
   runSecuritySandboxTest,
+  runSecuritySandboxScenario,
   type SecurityAnalysisResult,
+  type SandboxScenarioResult,
   type SecurityInputSource,
   type SecurityRole,
 } from '../../../api/security';
@@ -20,6 +22,7 @@ import { EmptyState, ErrorBanner } from '../../../components/cmd/CommandPrimitiv
 import {
   Button,
   Card,
+  Input,
   Select,
   SkeletonCard,
   StatusChip,
@@ -44,6 +47,10 @@ export const SandboxTab: React.FC = () => {
   const [text, setText] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [result, setResult] = useState<SecurityAnalysisResult | null>(null);
+  const [scenarioTicketId, setScenarioTicketId] = useState('');
+  const [candidatePolicyJson, setCandidatePolicyJson] = useState('');
+  const [scenarioValidationError, setScenarioValidationError] = useState('');
+  const [scenarioResult, setScenarioResult] = useState<SandboxScenarioResult | null>(null);
 
   const trBanner = useTr(
     'Sandbox tests run against the live security pipeline in strict isolation: they never create grievances, modify user roles, or execute backend mutations.',
@@ -53,6 +60,15 @@ export const SandboxTab: React.FC = () => {
     mutationFn: runSecuritySandboxTest,
     onSuccess: (data) => {
       setResult(data);
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'security', 'overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'security', 'audit'] });
+    },
+  });
+  const scenarioMutation = useMutation({
+    mutationFn: runSecuritySandboxScenario,
+    onSuccess: (data) => {
+      setResult(data.security);
+      setScenarioResult(data);
       void queryClient.invalidateQueries({ queryKey: ['cmd', 'security', 'overview'] });
       void queryClient.invalidateQueries({ queryKey: ['cmd', 'security', 'audit'] });
     },
@@ -79,7 +95,12 @@ export const SandboxTab: React.FC = () => {
     setText('');
     setValidationError(null);
     setResult(null);
+    setScenarioTicketId('');
+    setCandidatePolicyJson('');
+    setScenarioValidationError('');
+    setScenarioResult(null);
     testMutation.reset();
+    scenarioMutation.reset();
   };
 
   const applyPreset = (preset: SandboxPreset) => {
@@ -210,6 +231,29 @@ export const SandboxTab: React.FC = () => {
               message={getApiErrorMessage(testMutation.error, 'Sandbox test request failed')}
             />
           ) : null}
+          <form className="flex flex-col gap-2 border-t border-line pt-3" onSubmit={(event) => {
+            event.preventDefault();
+            if (!text.trim() || !scenarioTicketId.trim()) return;
+            let candidatePolicy: Record<string, unknown> | undefined;
+            if (candidatePolicyJson.trim()) {
+              try {
+                const parsed: unknown = JSON.parse(candidatePolicyJson);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Policy must be a JSON object.');
+                candidatePolicy = parsed as Record<string, unknown>;
+              } catch {
+                setScenarioValidationError('Enter a valid policy JSON object or leave this field empty.');
+                return;
+              }
+            }
+            setScenarioValidationError('');
+            scenarioMutation.mutate({ input_source: source, text: text.trim(), simulated_role: simulatedRole, ticket_id: scenarioTicketId.trim(), candidate_policy: candidatePolicy });
+          }}>
+            <p className="m-0 text-xs text-muted">Run prompt-defense analysis and the grievance dependency simulation together. This combined scenario is admin-only.</p>
+            <Input label="Existing grievance ID" value={scenarioTicketId} onChange={(event) => setScenarioTicketId(event.target.value)} placeholder="GRV-…" required />
+            <Textarea label="Candidate policy JSON (optional; preview only)" value={candidatePolicyJson} onChange={(event) => setCandidatePolicyJson(event.target.value)} placeholder="Paste candidate orchestration policy JSON" error={scenarioValidationError || undefined} className="min-h-[90px]" />
+            <Button type="submit" size="sm" variant="secondary" loading={scenarioMutation.isPending} disabled={!text.trim()}>Run isolated workflow scenario</Button>
+            {scenarioMutation.error && <p role="alert" className="m-0 text-sm text-danger">{getApiErrorMessage(scenarioMutation.error, 'Scenario simulation failed')}</p>}
+          </form>
         </Card>
 
         {/* Right: Result Dashboard */}
@@ -225,7 +269,7 @@ export const SandboxTab: React.FC = () => {
             ) : null}
           </div>
 
-          {testMutation.isPending ? (
+          {testMutation.isPending || scenarioMutation.isPending ? (
             <SkeletonCard lines={8} />
           ) : !result ? (
             <EmptyState
@@ -404,6 +448,12 @@ export const SandboxTab: React.FC = () => {
               <TraceJsonPanel trace={result.sanitized_trace} />
             </div>
           )}
+          {scenarioResult && <div className="rounded-[10px] border border-line bg-raised p-3" aria-label="Isolated workflow simulation result">
+            <h3 className="m-0 text-sm font-semibold">Workflow simulation · {scenarioResult.workflow.parent_status} · {scenarioResult.workflow.progress_pct}% complete</h3>
+            <p className="mt-1 text-xs text-muted">{scenarioResult.simulation_note}</p>
+            {scenarioResult.workflow.tasks.map((task) => <div key={task.work_order_id} className="border-t border-line py-2 text-xs"><strong>{task.work_order_id}</strong> · {task.current_status} → {task.simulated_status}{task.waiting_for.length ? <span className="block text-muted">Waiting for: {task.waiting_for.map((waiting) => `${waiting.work_order_id}${waiting.department ? ` (${waiting.department})` : ''}`).join(', ')}</span> : null}</div>)}
+            {scenarioResult.policy_impact && <div className="border-t border-line pt-2 text-xs"><strong>Candidate policy preview</strong><p className="m-0 mt-1">{scenarioResult.policy_impact.valid ? 'Valid' : 'Needs correction'} · {scenarioResult.policy_impact.affected_work_orders ?? 0} work orders affected · {scenarioResult.policy_impact.unchanged_work_orders ?? 0} unchanged</p>{scenarioResult.policy_impact.errors?.map((error) => <p key={error} className="m-0 text-danger">{error}</p>)}</div>}
+          </div>}
         </Card>
       </div>
     </div>

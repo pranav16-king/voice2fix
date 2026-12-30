@@ -100,6 +100,9 @@ def _why_not_approved(ticket: Ticket, latest: dict) -> str | None:
                 f"{latest['review_status'].replace('_', ' ').lower()}; a reviewer must approve it first.")
     if int(ticket.reopen_count or 0) > latest["reopen_count"]:
         return f"'{ticket.ticket_id}' was reopened after that approval; new field evidence is needed."
+    if str(latest.get("repair_type") or "PERMANENT").upper() == "TEMPORARY":
+        return (f"Field evidence {latest['evidence_id']}{about} records a temporary repair. "
+                "Submit and approve permanent repair evidence before closing the grievance.")
     return None
 
 
@@ -357,7 +360,7 @@ def _check_ai(findings: list[dict], ticket: Ticket, raws: list[tuple[str, bytes]
 def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any]], description: str,
            completion_date: date, latitude: float | None = None, longitude: float | None = None,
            accuracy_m: float | None = None, device_captured_at: str | None = None,
-           remarks: str = "", task_id: str | None = None) -> dict[str, Any]:
+           remarks: str = "", task_id: str | None = None, repair_type: str = "PERMANENT") -> dict[str, Any]:
     """files: [{role, name, content_type, raw}] with exactly one 'before' and one 'after'."""
     roles = [f["role"] for f in files]
     if roles.count("before") != 1 or roles.count("after") != 1:
@@ -366,11 +369,15 @@ def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any
         raise EvidenceError("Give both latitude and longitude, or neither.", 422)
     if latitude is not None and not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise EvidenceError("The coordinates are not valid.", 422)
+    repair_type = str(repair_type or "PERMANENT").strip().upper()
+    if repair_type not in {"TEMPORARY", "PERMANENT"}:
+        raise EvidenceError("Repair type must be temporary or permanent.", 422)
     task = _task_for(ticket, user, task_id)
     task_id = task["task_id"] if task else None
     versions = for_ticket(ticket.ticket_id)
     latest = _latest_by_task(versions).get(task_id)
-    if (latest and latest["review_status"] == APPROVED and latest["reopen_count"] >= int(ticket.reopen_count or 0)
+    if (latest and latest["review_status"] == APPROVED and latest.get("repair_type", "PERMANENT") != "TEMPORARY"
+            and latest["reopen_count"] >= int(ticket.reopen_count or 0)
             and (task is None or task["status"] != "REJECTED")):
         raise EvidenceError("Approved evidence cannot be changed. New evidence is accepted if the grievance reopens.")
 
@@ -442,7 +449,8 @@ def submit(db: Session, ticket: Ticket, user: User, *, files: list[dict[str, Any
         "department": task["department"] if task else ticket.department, "category": ticket.category,
         "task_id": task_id, "task_title": task["title"] if task else None,
         "officer_id": user.user_id, "officer_name": user.full_name, "created_at": uploaded.isoformat(),
-        "description": description, "completion_date": completion_date.isoformat(), "remarks": remarks,
+        "description": description, "completion_date": completion_date.isoformat(), "repair_type": repair_type,
+        "remarks": remarks,
         "device_captured_at": device_captured_at, "reopen_count": int(ticket.reopen_count or 0),
         "photos": [{k: v for k, v in p.items() if k != "print"} | {
             "sha256": p["print"]["sha256"], "quality_issues": p["print"]["quality_issues"]} for p in photos],

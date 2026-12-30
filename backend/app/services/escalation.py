@@ -22,7 +22,7 @@ from app.core.config import get_settings
 from app.core.emailer import send_email
 from app.core.mongo import get_mongo_database_required
 from app.core.mongo_orm import Session
-from app.db.models import Department, Notification, Ticket, TicketTimeline, User
+from app.db.models import Department, DepartmentHierarchyPolicy, Notification, Ticket, TicketTimeline, User
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,37 @@ def _level_window(level: int) -> timedelta:
     return timedelta(hours=hours)
 
 
+def _department_levels(db: Session, department_id: str) -> list[dict[str, Any]] | None:
+    policy = db.query(DepartmentHierarchyPolicy).filter(
+        DepartmentHierarchyPolicy.department_id == department_id,
+        DepartmentHierarchyPolicy.active == True,  # noqa: E712
+    ).order_by(DepartmentHierarchyPolicy.version.desc()).first()
+    levels = policy.levels_json if policy is not None else None
+    return [row for row in levels if isinstance(row, dict)] if isinstance(levels, list) and levels else None
+
+
+def level_count(db: Session, department_id: str) -> int:
+    """Number of configured escalation steps; legacy departments retain the three-step ladder."""
+    return len(_department_levels(db, department_id) or []) or TOP_LEVEL
+
+
+def level_name(db: Session, department_id: str, level: int) -> str:
+    levels = _department_levels(db, department_id)
+    if levels and 1 <= level <= len(levels):
+        return str(levels[level - 1].get("label") or f"Level {level}")
+    return LEVEL_NAMES.get(level, f"Level {level}")
+
+
+def configured_level_window(db: Session, department_id: str, level: int) -> timedelta:
+    levels = _department_levels(db, department_id)
+    if levels and 1 <= level <= len(levels):
+        try:
+            return timedelta(hours=max(1, min(720, int(levels[level - 1].get("response_hours") or 24))))
+        except (TypeError, ValueError):
+            return timedelta(hours=24)
+    return _level_window(min(max(level, 1), TOP_LEVEL))
+
+
 def get_state(ticket_id: str) -> dict[str, Any] | None:
     return _states().find_one({"_id": ticket_id})
 
@@ -103,6 +134,36 @@ def _ensure_state(ticket: Ticket) -> dict[str, Any]:
 
 def _find_owner(db: Session, ticket: Ticket, level: int) -> User | None:
     """Pick the user responsible for a level; prefer one from the ticket's department."""
+    configured = _department_levels(db, str(ticket.department_id or ""))
+    if configured:
+        if not 1 <= level <= len(configured):
+            return None
+        stage = configured[level - 1]
+        role = str(stage.get("role") or "department").strip().lower()
+        user_ids = [str(value) for value in stage.get("user_ids") or [] if str(value).strip()]
+        if role in {"department", "officer"}:
+            from app.services.routing import officer_recommendations
+
+            available = officer_recommendations(
+                db,
+                str(ticket.department_id or ""),
+                category_id=getattr(ticket, "category_id", None),
+                location_id=getattr(ticket, "location_id", None),
+            )
+            eligible = {row["user_id"] for row in available["candidates"]}
+            if user_ids:
+                return next((db.get(User, user_id) for user_id in user_ids if user_id in eligible), None)
+            recommended = available.get("recommended_officer_id")
+            return db.get(User, recommended) if recommended else None
+        if user_ids:
+            return next((
+                candidate for user_id in user_ids
+                if (candidate := db.get(User, user_id)) is not None
+                and candidate.is_active and candidate.role == role
+            ), None)
+        users = [candidate for candidate in db.query(User).filter(User.role == role).all() if candidate.is_active]
+        users.sort(key=lambda candidate: (candidate.department_id != ticket.department_id, candidate.user_id))
+        return users[0] if users else None
     if level == 2:
         department = db.get(Department, ticket.department_id)
         if department is not None and department.supervisor_id:
@@ -230,15 +291,18 @@ def _escalate(
     try:
         while True:
             level = int(state["level"])
-            exhausted = level >= TOP_LEVEL
-            new_level = min(level + 1, TOP_LEVEL)
+            max_level = level_count(db, str(ticket.department_id or ""))
+            exhausted = level >= max_level
+            new_level = min(level + 1, max_level)
             owner = None if exhausted else _find_owner(db, ticket, new_level)
             owner_label = (
                 state["owner_label"]
                 if exhausted
-                else f"{LEVEL_NAMES[new_level]}: {owner.full_name if owner else 'not yet appointed'}"
+                else f"{level_name(db, str(ticket.department_id or ''), new_level)}: {owner.full_name if owner else 'not yet appointed'}"
             )
-            deadline = _utc(ticket.sla_deadline) if exhausted else now + _level_window(new_level)
+            deadline = _utc(ticket.sla_deadline) if exhausted else now + configured_level_window(
+                db, str(ticket.department_id or ""), new_level
+            )
             # Compare-and-set: if another trigger moved the level meanwhile, re-read and retry.
             moved = _states().update_one(
                 {"_id": ticket.ticket_id, "level": level, "needs_human": state["needs_human"]},
@@ -268,11 +332,11 @@ def _escalate(
         ticket.sla_deadline = deadline
         ticket.updated_at = _now()
         # With nobody appointed at the new level, a senior account is told so the case is not silent.
-        notify_to = owner or _find_owner(db, ticket, TOP_LEVEL)
+        notify_to = owner or _find_owner(db, ticket, level_count(db, str(ticket.department_id or "")))
         message = (
             f"Grievance {ticket.ticket_id}: {reason} Previous owner: {state['owner_label']}. "
             + (
-                "The Senior Officer level is exhausted. A human decision is required."
+                "The configured hierarchy is exhausted. A human decision is required."
                 if exhausted
                 else f"New deadline: {_iso(deadline)}."
             )
@@ -310,7 +374,7 @@ def process_missed_deadline(
         ticket,
         key=f"{ticket.ticket_id}:SLA:{deadline.isoformat(timespec='seconds')}",
         trigger="MISSED_SLA",
-        reason=f"{LEVEL_NAMES[level]} missed the deadline of {deadline.isoformat(timespec='minutes')}.",
+        reason=f"{level_name(db, str(ticket.department_id or ''), level)} missed the deadline of {deadline.isoformat(timespec='minutes')}.",
         now=now,
         previous_deadline=deadline,
         actor="SYSTEM",
@@ -453,7 +517,7 @@ def status_label(ticket: Ticket, state: dict[str, Any] | None) -> str:
     return "Reopened" if ticket.status == "REOPENED" else "Open"
 
 
-def summary(ticket: Ticket) -> dict[str, Any]:
+def summary(ticket: Ticket, db: Session | None = None) -> dict[str, Any]:
     """Current position plus full history, oldest first."""
     state = get_state(ticket.ticket_id)
     level = int(state["level"]) if state else 1
@@ -465,7 +529,8 @@ def summary(ticket: Ticket) -> dict[str, Any]:
         "status": ticket.status,
         "label": status_label(ticket, state),
         "level": level,
-        "level_name": LEVEL_NAMES[level],
+        "level_count": level_count(db, str(ticket.department_id or "")) if db is not None else TOP_LEVEL,
+        "level_name": level_name(db, str(ticket.department_id or ""), level) if db is not None else LEVEL_NAMES.get(level, f"Level {level}"),
         "owner": state["owner_label"] if state else (ticket.assignee_id or "Duty Officer"),
         "deadline": _iso(deadline),
         "seconds_remaining": int((deadline - _now()).total_seconds()) if deadline else None,

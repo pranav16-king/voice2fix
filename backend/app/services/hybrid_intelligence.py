@@ -823,6 +823,7 @@ def analyze_grievance_hybrid(
         list(policy.get("rules") or []),
         existing_fields=existing_merged,
         text=analysis_text,
+        field_definitions=policy.get("field_definitions") or [],
     )
     missing_fields = list(req_bundle.get("missing_fields") or [])
     questions = list(req_bundle.get("questions") or [])

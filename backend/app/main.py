@@ -27,6 +27,7 @@ from app.agents.predictive.agent import run_predictive_scan
 from app.agents.action.agent import ToolGatewayError
 from app.api import (
     accountability,
+    civic_assets,
     civic_intelligence,
     evidence,
     escalations,
@@ -338,6 +339,7 @@ def create_app() -> FastAPI:
         security.router,
         connectivity.router,
         department_portal.router,
+        civic_assets.router,
         assets_3d.router,
         whatsapp_router,
     ):

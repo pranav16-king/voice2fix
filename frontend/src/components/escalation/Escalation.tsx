@@ -24,6 +24,7 @@ interface EscalationEvent {
 interface EscalationSummary {
   label: string;
   level: number;
+  level_count?: number;
   level_name: string;
   owner: string;
   deadline: string | null;
@@ -98,7 +99,7 @@ export const EscalationPanel: React.FC<{ ticketId: string }> = ({ ticketId }) =>
       <dl className="grid gap-2 sm:grid-cols-4">
         {[
           ['Current officer', data.owner],
-          ['Level', `${data.level} of 3 · ${data.level_name}`],
+          ['Level', `${data.level} of ${data.level_count ?? 3} · ${data.level_name}`],
           ['Deadline', when(data.deadline)],
           ['Time', data.label === 'Resolved' ? '—' : (countdown?.text ?? '—')],
         ].map(([name, value]) => (

@@ -50,10 +50,14 @@ def pending_fields(db: Session, ticket: Ticket, policy: dict[str, Any] | None = 
         for name in wanted:
             definition = definitions.get(name)
             if definition is not None:
-                if name in collected or not applies(definition, category=category, category_id=category_id, values=collected):
+                if not applies(definition, category=category, category_id=category_id, values=collected):
                     continue
+                if name in collected:
+                    _clean, error = check_value(definition, collected[name])
+                    if error is None:
+                        continue
                 entry = {"name": name, "type": definition["type"], "label": definition["label"],
-                         "question": definition.get("description") or f"{definition['label']}?",
+                         "question": definition.get("question") or definition.get("description") or f"{definition['label']}?",
                          "allowed_values": definition.get("allowed_values") or []}
             else:
                 missing = orchestrator._missing_fields_for_wo(

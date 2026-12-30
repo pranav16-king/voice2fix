@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient, getApiErrorMessage } from '../api/client';
 import { buttonClass, cardClass, ErrorNote, inputClass, label } from '../components/evidence/shared';
@@ -7,7 +7,7 @@ import { formatIstShort } from '../utils/formatters';
 
 interface Summary {
   ticket_id: string; complaint: string; parent_department_id: string; parent_department_name: string;
-  parent_officer_name: string | null; selection_reason: string; parent_case_status: string; coordination_status: string;
+  parent_officer_id: string | null; parent_officer_name: string | null; selection_reason: string; parent_case_status: string; coordination_status: string;
   overall_priority: string; overall_sla_deadline: string | null; parent_sla_breached: boolean;
   critical_task_overdue: boolean; assigned_execution_departments: string[]; total_tasks: number;
   completed_tasks: number; blocked_tasks: number; overdue_tasks: number; completion_percent: number;
@@ -94,10 +94,23 @@ const CaseDetail: React.FC<{ id: string; onClose: () => void }> = ({ id, onClose
   const role = useAuthStore((s) => s.user?.role);
   const [note, setNote] = useState('');
   const [department, setDepartment] = useState('');
+  const [ownerUserId, setOwnerUserId] = useState('');
   const detail = useQuery({
     queryKey: ['parent-cases', id],
     queryFn: async () => (await apiClient.get<Detail>(`/parent-cases/${id}`)).data,
   });
+  const officers = useQuery({
+    queryKey: ['parent-case-officers', department],
+    enabled: department.trim().length >= 2,
+    queryFn: async () => (await apiClient.get<{ officers: { user_id: string; name: string }[] }>(
+      `/tasks/officers?department_id=${encodeURIComponent(department.trim())}`)).data.officers,
+    retry: false,
+  });
+  useEffect(() => {
+    if (!detail.data) return;
+    setDepartment(detail.data.parent_department_id);
+    setOwnerUserId(detail.data.parent_officer_id ?? '');
+  }, [detail.data?.ticket_id, detail.data?.parent_department_id, detail.data?.parent_officer_id]);
   const done = () => {
     setNote('');
     void client.invalidateQueries({ queryKey: ['parent-cases'] });
@@ -108,7 +121,9 @@ const CaseDetail: React.FC<{ id: string; onClose: () => void }> = ({ id, onClose
     onSuccess: done,
   });
   const change = useMutation({
-    mutationFn: async () => apiClient.put(`/parent-cases/${id}/department`, { department_id: department, reason: note }),
+    mutationFn: async () => apiClient.put(`/parent-cases/${id}/department`, {
+      department_id: department.trim(), owner_user_id: ownerUserId || null, reason: note.trim(),
+    }),
     onSuccess: done,
   });
   const item = detail.data;
@@ -124,7 +139,7 @@ const CaseDetail: React.FC<{ id: string; onClose: () => void }> = ({ id, onClose
         <div className="mt-2 flex flex-col gap-3">
           <p className="text-sm">{item.complaint}</p>
           <p className="text-sm">
-            <strong>Parent department:</strong> {item.parent_department_name} · officer {item.parent_officer_name ?? 'not named'}
+            <strong>Accountable owner:</strong> {item.parent_department_name} · {item.parent_officer_name ?? 'department duty officer'}
           </p>
           <p className="text-sm opacity-70">{item.selection_reason}</p>
           <p className="text-sm">
@@ -154,15 +169,27 @@ const CaseDetail: React.FC<{ id: string; onClose: () => void }> = ({ id, onClose
             </button>
           )}
           {(role === 'supervisor' || role === 'admin') && (
-            <div className="flex flex-wrap items-end gap-2">
+            <div className="flex flex-col gap-2 rounded-md border border-line p-3">
+              <strong className="text-sm">Update accountable owner</strong>
+              <div className="flex flex-wrap items-end gap-2">
               <label className="text-sm">
-                New parent department ID
+                Parent department ID
                 <input className={inputClass} value={department} onChange={(e) => setDepartment(e.target.value)} />
               </label>
-              <button type="button" className={buttonClass} disabled={!department.trim() || note.trim().length < 5}
+              <label className="text-sm">
+                Responsible officer
+                <select className={inputClass} value={ownerUserId} onChange={(e) => setOwnerUserId(e.target.value)}>
+                  <option value="">Use department routing recommendation</option>
+                  {(officers.data ?? []).map((officer) => <option key={officer.user_id} value={officer.user_id}>{officer.name}</option>)}
+                </select>
+              </label>
+              <button type="button" className={buttonClass} disabled={!department.trim() || note.trim().length < 5 || change.isPending}
                 onClick={() => change.mutate()}>
-                Change parent department
+                Save accountable owner
               </button>
+              </div>
+              {officers.isError && <ErrorNote message={getApiErrorMessage(officers.error, 'Department officers could not be loaded')} />}
+              <p className="m-0 text-xs opacity-70">Officer choices are validated against the selected department’s active routing profile by the server.</p>
             </div>
           )}
           <details className="text-sm">

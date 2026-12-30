@@ -11,6 +11,7 @@ export interface EvidenceCase {
   evidence_id: string; ticket_id: string; version: number; review_status: string; overall: string;
   task_id?: string | null; task_title?: string | null;
   officer_name: string; created_at: string; description: string; completion_date: string; remarks: string;
+  repair_type?: 'TEMPORARY' | 'PERMANENT';
   recommended_action: string; caveat: string; can_review: boolean; photos: Photo[];
   findings: Finding[]; matches: Match[];
   location: { status: string; distance_m: number | null; tolerance_m: number };
@@ -86,7 +87,7 @@ export const EvidenceDetail: React.FC<{ ticketId: string; evidenceId?: string }>
           )}
           <div className={cardClass}>
             <p className="text-sm"><strong>{current.evidence_id}</strong> · {label(current.review_status)} {current.task_title ? ` · task: ${current.task_title}` : ''} · submitted by {current.officer_name} on {formatIstShort(current.created_at)}</p>
-            <p className="text-sm">{current.description} (repair date {current.completion_date})</p>
+            <p className="text-sm">{current.description} (repair date {current.completion_date}; {current.repair_type === 'TEMPORARY' ? 'temporary repair' : 'permanent repair'})</p>
             {current.remarks && <p className="text-sm opacity-70">{current.remarks}</p>}
             <p className="mt-2 text-sm"><strong>Recommended:</strong> {current.recommended_action}</p>
             <p className="text-sm opacity-70">{current.caveat}</p>

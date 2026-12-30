@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Activity, Bot, Clock, History, UserRound, Users } from 'lucide-react';
+import { Activity, Bot, Clock, History, Lightbulb, Play, UserRound, Users } from 'lucide-react';
+import { apiClient, getApiErrorMessage } from '../../../api/client';
 import { Tr } from '../../../i18n/TranslatorProvider';
 import { ActorBadge, Button } from '../../../components/ui/Primitives';
 import { formatPercent } from '../../../utils/formatters';
@@ -24,6 +25,28 @@ export default function Timeline({ c }: { c: CaseRecord }) {
   const events = c.timeline.filter(filters[filter]);
   const pages = Math.ceil(events.length / pageSize);
   const index = Math.max(0, Math.min(page, pages - 1));
+  const [replay, setReplay] = useState<{
+    replay_complete: boolean; snapshot_chain_valid: boolean; history_note?: string | null;
+    snapshots: Array<{ version: number; at: string; actor_id: string; snapshot_hash: string; state: { tasks: Array<{ task_id: string; title: string; status: string }> } }>;
+  } | null>(null);
+  const [copilot, setCopilot] = useState<{
+    summary: string; explanation: string; next_actions: Array<{ priority: string; task_id: string; action: string; reason: string }>;
+  } | null>(null);
+  const [toolError, setToolError] = useState('');
+  const [loading, setLoading] = useState<'replay' | 'copilot' | null>(null);
+  const loadTool = async (tool: 'replay' | 'copilot') => {
+    setLoading(tool);
+    setToolError('');
+    try {
+      const { data } = await apiClient.get(`/grievances/${encodeURIComponent(c.ticket_id)}/${tool}`);
+      if (tool === 'replay') setReplay(data);
+      else setCopilot(data);
+    } catch (error) {
+      setToolError(getApiErrorMessage(error, `Could not load ${tool}`));
+    } finally {
+      setLoading(null);
+    }
+  };
   return (
     <>
       <Metrics
@@ -35,6 +58,45 @@ export default function Timeline({ c }: { c: CaseRecord }) {
         ]}
       />
       <Panel title="Case timeline" icon={History}>
+        <div className="case-buttons" aria-label="Staff case tools">
+          <Button size="sm" variant="secondary" loading={loading === 'replay'} onClick={() => void loadTool('replay')} icon={<Play aria-hidden="true" />}>
+            Replay workflow
+          </Button>
+          <Button size="sm" variant="secondary" loading={loading === 'copilot'} onClick={() => void loadTool('copilot')} icon={<Lightbulb aria-hidden="true" />}>
+            Officer copilot
+          </Button>
+        </div>
+        {toolError && <p role="alert" className="text-block">{toolError}</p>}
+        {replay && (
+          <section className="case-copy" aria-label="Grievance workflow replay">
+            <h3>Workflow replay · {replay.replay_complete ? 'complete' : 'partial'}</h3>
+            <p role="status">Snapshot chain: {replay.snapshot_chain_valid ? 'valid' : 'integrity check failed'}. {replay.history_note}</p>
+            {replay.snapshots.map((snapshot) => (
+              <details key={snapshot.version}>
+                <summary>Version {snapshot.version} · {when(snapshot.at)} · {snapshot.state.tasks.length} task(s)</summary>
+                <Facts rows={[
+                  ['Recorded by', snapshot.actor_id],
+                  ['Snapshot hash', snapshot.snapshot_hash],
+                  ...snapshot.state.tasks.map((task) => [task.title, humanize(task.status)] as [string, string]),
+                ]} />
+              </details>
+            ))}
+          </section>
+        )}
+        {copilot && (
+          <section className="case-copy" aria-label="Officer copilot recommendations">
+            <h3>Officer copilot · review suggestions</h3>
+            <p>{copilot.summary}</p>
+            {!copilot.next_actions.length ? <small>No immediate task action is suggested from the recorded workflow.</small> : copilot.next_actions.map((item, itemIndex) => (
+              <div key={`${item.task_id}-${itemIndex}`}>
+                <strong>{item.priority} · {item.task_id}</strong>
+                <p>{item.action}</p>
+                <small>{item.reason}</small>
+              </div>
+            ))}
+            <small>{copilot.explanation}</small>
+          </section>
+        )}
         <div className="case-buttons">
           {Object.entries(filters).map(([key, test]) => (
             <button

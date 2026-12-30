@@ -1045,8 +1045,12 @@ def _missing_fields_for_wo(
     required_fields: list[str],
     collected_fields: dict[str, Any],
     context_text: str,
+    field_definitions: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    if not required_fields:
+    if not required_fields and not any(
+        isinstance(definition, dict) and definition.get("required")
+        for definition in (field_definitions or [])
+    ):
         return []
     combined = combine_required_fields(
         [{
@@ -1062,6 +1066,7 @@ def _missing_fields_for_wo(
         }],
         existing_fields=collected_fields,
         text=context_text,
+        field_definitions=field_definitions,
     )
     return list(combined.get("missing_fields") or [])
 
@@ -1520,6 +1525,7 @@ def create_or_get_orchestrated_grievance(
             required_fields=plan["required_fields"],
             collected_fields=merged_fields,
             context_text=f"{scoped_ctx} {loc_context_text}".strip(),
+            field_definitions=policy.get("field_definitions") or [],
         )
         if sensitive_gate:
             init_status = STATUS_PENDING_APPROVAL
@@ -1806,6 +1812,7 @@ def approve_routing(db: Session, ticket: Ticket, actor: User, note: str = "") ->
                     required_fields=req_fields,
                     collected_fields=collected,
                     context_text=f"{wo.source_context or ''} {loc_text}".strip(),
+                    field_definitions=policy.get("field_definitions") or [],
                 )
                 wo.status = STATUS_AWAITING_INFORMATION if missing else STATUS_READY
             wo.notes = _append_note(wo.notes, note or "Routing approved by authorized officer.")
@@ -1989,6 +1996,7 @@ def add_issue_to_grievance(db: Session, ticket: Ticket, payload: dict[str, Any],
         required_fields=req_fields,
         collected_fields=collected,
         context_text=f"{iss_row.source_text} {ticket.location or ''}".strip(),
+        field_definitions=policy.get("field_definitions") or [],
     )
     init_status = (
         STATUS_PENDING_APPROVAL
@@ -2963,7 +2971,7 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
 
             req_fields = [str(f).strip() for f in (rule.get("required_fields") or []) if str(f).strip()]
             missing_fields: list[str] = []
-            if req_fields:
+            if req_fields or (new_policy.get("field_definitions") or []):
                 collected, combined_text = _collect_existing_ticket_fields(ticket, wo)
                 missing_fields = _missing_fields_for_wo(
                     issue_category=cat_code or "",
@@ -2972,6 +2980,7 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
                     required_fields=req_fields,
                     collected_fields=collected,
                     context_text=combined_text,
+                    field_definitions=new_policy.get("field_definitions") or [],
                 )
 
             new_status = wo.status

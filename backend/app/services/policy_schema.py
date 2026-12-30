@@ -12,7 +12,7 @@ from typing import Any
 
 FIELD_TYPES = ("text", "number", "boolean", "date", "choice")
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
-_KEYS = {"name", "type", "required", "label", "description", "allowed_values", "validation", "visible_when", "categories"}
+_KEYS = {"name", "type", "required", "label", "description", "question", "allowed_values", "validation", "visible_when", "categories"}
 _CHECKS = {"text": {"min_length", "max_length"}, "number": {"min", "max"}}
 
 
@@ -46,6 +46,8 @@ def validate_field_definitions(definitions: Any) -> list[str]:
             continue
         if not str(item.get("label") or "").strip():
             errors.append(f"{at}.label is required.")
+        if "question" in item and (not isinstance(item["question"], str) or not item["question"].strip()):
+            errors.append(f"{at}.question must be a non-empty string when supplied.")
         if "required" in item and not isinstance(item["required"], bool):
             errors.append(f"{at}.required must be a boolean.")
         choices = item.get("allowed_values")

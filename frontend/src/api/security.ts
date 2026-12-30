@@ -147,6 +147,28 @@ export interface SandboxTestPayload {
   lang?: string;
 }
 
+export interface SandboxScenarioPayload extends SandboxTestPayload {
+  ticket_id: string;
+  completed_work_order_ids?: string[];
+  candidate_policy?: Record<string, unknown>;
+}
+
+export interface SandboxScenarioResult {
+  scenario_only: true;
+  production_mutations: 0;
+  security: SecurityAnalysisResult;
+  workflow: {
+    ticket_id: string;
+    simulated_only: true;
+    progress_pct: number;
+    parent_status: string;
+    execution_model: string;
+    tasks: Array<{ work_order_id: string; current_status: string; simulated_status: string; waiting_for: Array<{ work_order_id: string; department?: string }> }>;
+  };
+  policy_impact?: { valid?: boolean; affected_work_orders?: number; unchanged_work_orders?: number; errors?: string[] } | null;
+  simulation_note: string;
+}
+
 function cleanParams<T extends object>(params: T): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   for (const [key, value] of Object.entries(params)) {
@@ -175,6 +197,11 @@ export async function runSecuritySandboxTest(
     '/admin/security/sandbox/test',
     payload,
   );
+  return data;
+}
+
+export async function runSecuritySandboxScenario(payload: SandboxScenarioPayload): Promise<SandboxScenarioResult> {
+  const { data } = await apiClient.post<SandboxScenarioResult>('/admin/security/sandbox/scenario', payload);
   return data;
 }
 

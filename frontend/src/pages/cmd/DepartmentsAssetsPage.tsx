@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useAuthStore } from '../../store/auth';
 import { TaxonomyReview } from './TaxonomyReview';
+import { CivicAssetsPanel } from './CivicAssetsPanel';
+import { OfficerHierarchyPanel } from './OfficerHierarchyPanel';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
@@ -39,12 +41,14 @@ import {
   StatusChip,
 } from '../../components/ui/Primitives';
 
-type AssetsTab = 'departments' | 'categories' | 'history' | 'manifests' | 'intake';
+type AssetsTab = 'departments' | 'categories' | 'history' | 'manifests' | 'intake' | 'civic-assets' | 'routing';
 
 export const DepartmentsAssetsPage: React.FC = () => {
   const queryClient = useQueryClient();
   const isAdmin = useAuthStore((state) => state.user?.role === 'admin');
   const intakeLabel = useTr('Intake rules');
+  const civicAssetsLabel = useTr('Civic Assets');
+  const routingLabel = useTr('Routing & Hierarchy');
   const [activeTab, setActiveTab] = useState<AssetsTab>('departments');
 
   // Add Department Modal State
@@ -294,7 +298,9 @@ export const DepartmentsAssetsPage: React.FC = () => {
             ...(isAdmin ? [{ id: 'intake', label: intakeLabel, count: categories.length, Icon: ShieldAlert }] : []),
             { id: 'history', label: trTabHist, count: assets?.live_counts.grievance_history ?? historyRes?.total ?? 0, Icon: History },
             { id: 'manifests', label: trTabAssets, count: assets?.assets.length ?? 0, Icon: Database },
-          ] as Array<{ id: AssetsTab; label: string; count: number; Icon: typeof Building2 }>
+            { id: 'civic-assets', label: civicAssetsLabel, Icon: Building2 },
+            ...(isAdmin ? [{ id: 'routing', label: routingLabel, Icon: ShieldAlert }] : []),
+          ] as Array<{ id: AssetsTab; label: string; count?: number; Icon: typeof Building2 }>
         ).map(({ id, label, count, Icon }) => {
           const active = activeTab === id;
           return (
@@ -312,19 +318,23 @@ export const DepartmentsAssetsPage: React.FC = () => {
             >
               <Icon className="w-4 h-4" strokeWidth={1.75} />
               <span>{label}</span>
-              <span
-                className={`font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] tabular-nums ${
-                  active ? 'bg-surface/20 text-on-accent' : 'bg-raised text-ink'
-                }`}
-              >
-                {count}
-              </span>
+              {count !== undefined && (
+                <span
+                  className={`font-mono-code text-[11px] px-1.5 py-0.5 rounded-[6px] tabular-nums ${
+                    active ? 'bg-surface/20 text-on-accent' : 'bg-raised text-ink'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
       {isAdmin && activeTab === 'intake' && <TaxonomyReview />}
+      {activeTab === 'civic-assets' && <CivicAssetsPanel />}
+      {isAdmin && activeTab === 'routing' && <OfficerHierarchyPanel departments={departments} />}
 
       {/* 1. Department Directory */}
       {activeTab === 'departments' && (

@@ -18,11 +18,21 @@ from app.core.config import Settings, get_settings
 from app.core.database import session_scope
 from app.core.llm import LLMClient
 from app.db.models import Notification, Ticket
+from app.services import field_verification
 from app.services import response_requests
 from scripts import demo_ext04 as demo
 from scripts import demo_images as art
 
 NOW = datetime.now(timezone.utc)
+
+
+def test_temporary_repair_evidence_does_not_allow_closure():
+    ticket = Ticket(ticket_id="GRV-TEMP-1", reopen_count=0)
+    evidence = {"evidence_id": "EVD-TEMP", "review_status": "APPROVED", "reopen_count": 0,
+                "repair_type": "TEMPORARY"}
+    assert "permanent repair evidence" in field_verification._why_not_approved(ticket, evidence)
+    evidence["repair_type"] = "PERMANENT"
+    assert field_verification._why_not_approved(ticket, evidence) is None
 
 
 @pytest.fixture

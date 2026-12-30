@@ -9,7 +9,7 @@ from app.core.image_forensics import fingerprint
 from app.core.llm import get_llm_client
 from app.core.media import resolve_local_media_path
 from app.core.mongo_orm import Session
-from app.db.models import Attachment, CategoryMaster
+from app.db.models import Attachment, CategoryMaster, Department
 
 
 def _taxonomy_rows(db: Session) -> list[dict[str, Any]]:
@@ -113,6 +113,36 @@ def analyze_civic_photo(
         for row in taxonomy
         if row.get("category_id") in matched_category_ids
     ]
+    # Fuse place data locally. Ward/locality values are never added to the external vision prompt.
+    location_values = {
+        str(value).strip().casefold()
+        for key, value in (location_context or {}).items()
+        if key in {"ward", "locality", "taluka", "location_id"} and str(value).strip()
+    }
+    for recommendation in assignment_recommendations:
+        department_id = recommendation.get("department_id")
+        department = db.get(Department, str(department_id)) if department_id else None
+        raw_jurisdictions = department.jurisdictions_json if department else []
+        jurisdiction_values = (
+            {str(value).strip().casefold() for value in raw_jurisdictions if str(value).strip()}
+            if isinstance(raw_jurisdictions, list) else set()
+        )
+        if department and department.jurisdiction_mapping:
+            jurisdiction_values.update(
+                token.strip().casefold()
+                for token in department.jurisdiction_mapping.replace(";", ",").split(",")
+                if token.strip()
+            )
+        recommendation["jurisdiction_match"] = (
+            "MATCH" if location_values and jurisdiction_values & location_values
+            else "NO_MATCH" if location_values and jurisdiction_values
+            else "NOT_CONFIGURED"
+        )
+        recommendation["jurisdiction_reason"] = (
+            "Reported locality matches this department's configured service area."
+            if recommendation["jurisdiction_match"] == "MATCH"
+            else "The location needs staff review against this department's service area."
+        )
 
     return {
         **ai,
@@ -131,6 +161,14 @@ def analyze_civic_photo(
         "recommended_departments": departments,
         "assignment_recommendations": assignment_recommendations,
         "reported_location_context": dict(location_context or {}),
+        "multimodal_fusion": {
+            "image_used": True,
+            "complaint_text_or_voice_transcript_used": bool(draft_context.strip()),
+            "location_used_locally": bool(location_values),
+            "method": "vision-language image/text triage with local jurisdiction and category fusion",
+            "structured_location_context_shared_with_external_provider": False,
+            "all_claims_are_provisional": True,
+        },
         "multi_issue_detected": len(issue_rows) > 1,
         "multi_department_review_required": len(departments) > 1,
         "emergency_review_required": emergency_review_required,

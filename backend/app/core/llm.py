@@ -853,7 +853,8 @@ class LLMClient:
                 f"Allowed category and department registry (JSON): {json.dumps(taxonomy, ensure_ascii=False)}\n"
                 'Return JSON with: observation (neutral short summary), detected_issues (array of up to 6 objects each '
                 'with category, subcategory, visible_objects (array), observation, severity, emergency_risk, confidence, '
-                'explanation), suggested_category, suggested_subcategory, confidence, inspection_report (short), '
+                'explanation, visual_regions (array of up to 3 approximate boxes with integer x, y, width, height '
+                'normalized from 0 to 1000)), suggested_category, suggested_subcategory, confidence, inspection_report (short), '
                 'limitations (array), contains_faces. Keep all claims grounded in visible pixels.'
             )
 
@@ -901,6 +902,20 @@ class LLMClient:
                         issue_confidence = round(max(0.0, min(1.0, float(issue_confidence))), 3)
                     except (TypeError, ValueError):
                         issue_confidence = round(conf, 3)
+                    regions: list[dict[str, int]] = []
+                    raw_regions = item.get("visual_regions")
+                    if isinstance(raw_regions, list):
+                        for region in raw_regions[:3]:
+                            if not isinstance(region, dict):
+                                continue
+                            try:
+                                x, y = int(region.get("x")), int(region.get("y"))
+                                width, height = int(region.get("width")), int(region.get("height"))
+                            except (TypeError, ValueError):
+                                continue
+                            if 0 <= x <= 1000 and 0 <= y <= 1000 and 1 <= width <= 1000 and 1 <= height <= 1000 \
+                                    and x + width <= 1000 and y + height <= 1000:
+                                regions.append({"x": x, "y": y, "width": width, "height": height})
                     safe_issues.append({
                         "category_id": taxonomy_row.get("category_id") if taxonomy_row else None,
                         "category": taxonomy_row.get("category") if taxonomy_row else None,
@@ -914,6 +929,7 @@ class LLMClient:
                         "emergency_risk": risk if risk in {"YES", "NO", "UNCLEAR"} else "UNCLEAR",
                         "confidence": issue_confidence,
                         "explanation": str(item.get("explanation") or "")[:500],
+                        "visual_regions": regions,
                     })
             suggested = match_category(parsed.get("suggested_category"), parsed.get("suggested_subcategory"))
             return {

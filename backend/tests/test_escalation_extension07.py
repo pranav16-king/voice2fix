@@ -13,7 +13,7 @@ from app.agents.action.agent import PolicyGuardrailError
 from app.core.config import get_settings
 from app.core.database import init_db, session_scope
 from app.core.security import create_access_token
-from app.db.models import Department, Ticket, User
+from app.db.models import Department, DepartmentHierarchyPolicy, Ticket, User
 from app.main import create_app
 from app.services import escalation
 
@@ -247,3 +247,37 @@ def test_a_ticket_resolved_during_a_scan_is_not_escalated(env):
         _resolve()  # another officer, another session
         assert escalation.process_missed_deadline(db, stale) is None
     assert escalation.get_state(TICKET) is None
+
+
+def test_configured_hierarchy_can_have_more_than_three_levels(env):
+    with session_scope() as db:
+        db.add(User(
+            user_id="U-COMM", full_name="Commissioner", email="commissioner@example.test",
+            normalized_email="commissioner@example.test", mobile_number="9000000000",
+            normalized_mobile="9000000000", pseudonym="P-U-COMM", role="admin",
+        ))
+        db.add(DepartmentHierarchyPolicy(
+            hierarchy_id="D001:v1", department_id="D001", version=1, active=True, updated_by="U-ADM",
+            levels_json=[
+                {"label": "Duty Officer", "role": "department", "user_ids": ["U-DUTY"], "response_hours": 12},
+                {"label": "Supervisor", "role": "supervisor", "user_ids": ["U-SUP"], "response_hours": 24},
+                {"label": "Senior Officer", "role": "admin", "user_ids": ["U-ADM"], "response_hours": 36},
+                {"label": "Commissioner", "role": "admin", "user_ids": ["U-COMM"], "response_hours": 48},
+            ],
+        ))
+
+    events = []
+    for expected_level in (2, 3, 4, 4):
+        with session_scope() as db:
+            ticket = db.get(Ticket, TICKET)
+            moment = ticket.sla_deadline + timedelta(minutes=1)
+            event = escalation.process_missed_deadline(db, ticket, now=moment)
+            events.append(event)
+            assert event["to_level"] == expected_level
+
+    assert [event["event_type"] for event in events] == ["ESCALATED", "ESCALATED", "ESCALATED", "HUMAN_INTERVENTION_REQUIRED"]
+    with session_scope() as db:
+        data = escalation.summary(db.get(Ticket, TICKET), db)
+    assert data["level"] == 4
+    assert data["level_name"] == "Commissioner"
+    assert data["needs_human"] is True

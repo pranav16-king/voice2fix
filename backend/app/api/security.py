@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field
 from app.core.database import get_db
 from app.core.mongo_orm import Session
 from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, get_current_user, require_department_or_staff, require_roles
-from app.db.models import Ticket, User
+from app.db.models import Ticket, User, WorkOrder
+from app.services.orchestrator import preview_policy_impact, simulate_orchestration
 from app.services.ai_security import (
     analyze_and_guard_input,
     build_security_overview,
@@ -36,6 +37,12 @@ class SandboxTestRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     simulated_role: Literal["citizen", "department", "officer"] = "citizen"
     lang: str = Field(default="en", max_length=10)
+
+
+class SandboxScenarioRequest(SandboxTestRequest):
+    ticket_id: str = Field(min_length=4, max_length=64)
+    completed_work_order_ids: list[str] = Field(default_factory=list, max_length=100)
+    candidate_policy: dict[str, Any] | None = None
 
 
 @router.post("/security/analyze")
@@ -81,6 +88,45 @@ def run_sandbox_security_test(
         persist=True,
         persist_clean=True,
     )
+
+
+@router.post("/admin/security/sandbox/scenario")
+def run_sandbox_scenario(
+    body: SandboxScenarioRequest,
+    user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Combine isolated prompt-defense analysis with a read-only grievance DAG simulation."""
+    ticket = db.get(Ticket, body.ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Grievance not found.")
+    work_orders = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
+    valid_ids = {row.work_order_id for row in work_orders}
+    requested = {value.strip() for value in body.completed_work_order_ids if value.strip()}
+    unknown = sorted(requested - valid_ids)
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown work order(s) for this grievance: {', '.join(unknown)}.")
+    security_result = analyze_and_guard_input(
+        db,
+        text=body.text,
+        source=body.input_source,
+        user_id=user.user_id,
+        authenticated_role=body.simulated_role,
+        lang=body.lang,
+        is_sandbox=True,
+        persist=True,
+        persist_clean=True,
+    )
+    workflow_result = simulate_orchestration(db, ticket, sorted(requested))
+    policy_result = preview_policy_impact(db, body.candidate_policy) if body.candidate_policy is not None else None
+    return {
+        "scenario_only": True,
+        "production_mutations": 0,
+        "security": security_result,
+        "workflow": workflow_result,
+        "policy_impact": policy_result,
+        "simulation_note": "Security analysis is stored as a sandbox record. Workflow statuses are simulated in memory and are not written to the grievance.",
+    }
 
 
 @router.get("/admin/security/overview")

@@ -368,6 +368,7 @@ def _adapt_bundle(db: Session, ticket: Ticket, raw: dict[str, Any]) -> dict[str,
             issue_refs,
             active_policy.get("rules") or [],
             existing_fields=collected,
+            field_definitions=active_policy.get("field_definitions") or [],
             text=(
                 str(ticket.location or "")
                 if is_restricted_dept_view
@@ -529,6 +530,7 @@ def analyze_grievance(
         rules,
         existing_fields=body.existing_fields,
         text=body.text,
+        field_definitions=policy.get("field_definitions") or [],
     )
     matching_deps = [
         d for d in (policy.get("dependency_rules") or [])

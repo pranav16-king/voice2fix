@@ -153,6 +153,9 @@ export const TaskBoard: React.FC<{ ticketId: string }> = ({ ticketId }) => {
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(BLANK);
   const [decision, setDecision] = useState({ id: '', remarks: '', to: '' });
+  const [dependencyTask, setDependencyTask] = useState('');
+  const [dependencyDraft, setDependencyDraft] = useState<string[]>([]);
+  const [dependencyReason, setDependencyReason] = useState('');
   const base = `/grievances/${encodeURIComponent(ticketId)}/tasks`;
   const key = ['tasks', ticketId, user?.id];
   const { data } = useQuery({
@@ -195,6 +198,24 @@ export const TaskBoard: React.FC<{ ticketId: string }> = ({ ticketId }) => {
       setBusy(false);
       await cache.invalidateQueries({ queryKey: key });
       await cache.invalidateQueries({ queryKey: ['my-tasks'] });
+      await cache.invalidateQueries({ queryKey: ['task-board'] });
+    }
+  };
+  const saveDependencies = async (taskId: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await apiClient.put(`/tasks/${encodeURIComponent(taskId)}/dependencies`, {
+        depends_on: dependencyDraft,
+        reason: dependencyReason.trim(),
+      });
+      setDependencyTask('');
+      setDependencyReason('');
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Task dependencies could not be updated'));
+    } finally {
+      setBusy(false);
+      await cache.invalidateQueries({ queryKey: key });
       await cache.invalidateQueries({ queryKey: ['task-board'] });
     }
   };
@@ -254,6 +275,13 @@ export const TaskBoard: React.FC<{ ticketId: string }> = ({ ticketId }) => {
                 )}
 
                 <div className="flex flex-wrap gap-2">
+                  {staff && !closed && !locked && (
+                    <Button size="sm" variant="secondary" onClick={() => {
+                      setDependencyTask(dependencyTask === t.task_id ? '' : t.task_id);
+                      setDependencyDraft([...t.depends_on]);
+                      setDependencyReason('');
+                    }}>Edit dependencies</Button>
+                  )}
                   {staff && t.status === 'DRAFT' && <Button size="sm" disabled={busy} onClick={() => send(`${url}/activate`, {})}>Publish task</Button>}
                   {staff && t.status === 'UNDER_REVIEW' && (
                     <>
@@ -278,6 +306,34 @@ export const TaskBoard: React.FC<{ ticketId: string }> = ({ ticketId }) => {
                     </>
                   )}
                 </div>
+
+                {dependencyTask === t.task_id && (
+                  <div className="flex flex-col gap-2 rounded-md border border-line bg-raised/40 p-3">
+                    <strong>Edit prerequisites</strong>
+                    <p className="m-0 text-xs opacity-75">Choose the tasks that must be verified before this task can start. The server rejects cycles and unknown task IDs.</p>
+                    <div className="grid gap-1 sm:grid-cols-2">
+                      {data.tasks.filter((candidate) => candidate.task_id !== t.task_id).map((candidate) => (
+                        <label key={candidate.task_id} className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" checked={dependencyDraft.includes(candidate.task_id)}
+                            onChange={(event) => setDependencyDraft((current) => event.target.checked
+                              ? [...current, candidate.task_id]
+                              : current.filter((id) => id !== candidate.task_id))} />
+                          <span>{candidate.title} · {candidate.department}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {t.depends_on.some((id) => !dependencyDraft.includes(id)) && (
+                      <input className={INPUT} aria-label="Reason for removing dependency" minLength={5}
+                        placeholder="Reason for removing a prerequisite (supervisor/admin required)"
+                        value={dependencyReason} onChange={(event) => setDependencyReason(event.target.value)} />
+                    )}
+                    <div className="flex gap-2">
+                      <Button size="sm" disabled={busy || (t.depends_on.some((id) => !dependencyDraft.includes(id)) && dependencyReason.trim().length < 5)}
+                        onClick={() => void saveDependencies(t.task_id)}>Save dependencies</Button>
+                      <Button size="sm" variant="secondary" onClick={() => { setDependencyTask(''); setDependencyReason(''); }}>Cancel</Button>
+                    </div>
+                  </div>
+                )}
 
                 {(active === 'progress' || active === 'complete') && (
                   <div className="flex flex-wrap gap-2">

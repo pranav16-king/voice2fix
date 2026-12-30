@@ -78,6 +78,35 @@ function Photo({
   );
 }
 
+function RegionPreview({
+  title,
+  path,
+  regions,
+}: {
+  title: string;
+  path?: string | null;
+  regions: NonNullable<CivicVisionReport['detected_issues']>[number]['visual_regions'];
+}) {
+  const source = mediaPath(path);
+  if (!source || !regions?.length) return null;
+  return (
+    <figure className="m-0 mt-3 max-w-md">
+      <div className="relative overflow-hidden rounded-lg border border-line">
+        <img src={source} alt={`${title}, with provisional visual regions marked`} className="block h-auto w-full" loading="lazy" />
+        {regions.map((region, index) => (
+          <div
+            key={`${region.x}-${region.y}-${index}`}
+            className="pointer-events-none absolute border-2 border-warning bg-warning/10"
+            style={{ left: `${region.x / 10}%`, top: `${region.y / 10}%`, width: `${region.width / 10}%`, height: `${region.height / 10}%` }}
+            aria-hidden="true"
+          />
+        ))}
+      </div>
+      <figcaption className="mt-1 text-xs text-muted">Approximate AI regions only. An officer must confirm the issue against the full photo.</figcaption>
+    </figure>
+  );
+}
+
 export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () => void }) {
   const { user } = useAuthStore();
   const { before, after } = photos(c);
@@ -263,6 +292,9 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
                     </small>
                     {issue.observation && <p>{issue.observation}</p>}
                     {issue.explanation && <small>{issue.explanation}</small>}
+                    {!!issue.visual_regions?.length && (
+                      <RegionPreview title={a.filename} path={a.file_uri} regions={issue.visual_regions} />
+                    )}
                   </div>
                 ))}
                 {note.image_quality && (
@@ -280,6 +312,15 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
                   </small>
                 )}
                 {note.image_authenticity?.note && <small>{note.image_authenticity.note}</small>}
+                {note.multimodal_fusion && (
+                  <small>
+                    Evidence fusion: {[
+                      note.multimodal_fusion.image_used && 'photo',
+                      note.multimodal_fusion.complaint_text_or_voice_transcript_used && 'complaint text/transcript',
+                      note.multimodal_fusion.location_used_locally && 'local jurisdiction context',
+                    ].filter(Boolean).join(' + ')}. Location context is matched locally; findings remain provisional.
+                  </small>
+                )}
                 {note.human_review?.note && <small>Officer note: {note.human_review.note}</small>}
                 {canReview && pending && (
                   <div className="case-copy">

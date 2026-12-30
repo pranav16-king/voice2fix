@@ -8,7 +8,6 @@ import {
   FilePlus2,
   GitBranch,
   History,
-  Info,
   Layers,
   Lock,
   Network,
@@ -48,6 +47,7 @@ import { useAuthStore } from '../../store/auth';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
 import { ErrorBanner } from '../cmd/CommandPrimitives';
+import { PolicyFieldBuilder } from './PolicyFieldBuilder';
 import { Button, Card, SkeletonCard, StatusChip, type StatusTone } from '../ui/Primitives';
 
 type TabKey = 'work-orders' | 'dependencies' | 'policy' | 'history';
@@ -745,20 +745,33 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
         </div>
       )}
 
-      {/* Closure blockers notice */}
-      {!isAlreadyClosed && !data.can_close && closureBlockers.length > 0 && (
-        <div
-          role="note"
-          className="rounded-[8px] border border-line bg-raised/50 px-3 py-2 text-[12px] text-muted flex items-start gap-2"
-        >
-          <Info className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="min-w-0">
-            <span className="font-semibold text-ink">
-              <Tr text="Closure blocked" />:{' '}
-            </span>
-            <span>{closureBlockers.join(' · ')}</span>
+      {/* Resolution readiness uses only server-verified work-order state. */}
+      {!isAlreadyClosed && (
+        <section className="rounded-[8px] border border-line bg-raised/40 p-3" aria-label="Resolution readiness checklist">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="m-0 text-sm font-semibold">Resolution readiness</h3>
+            <StatusChip label={data.can_close ? 'Ready to close' : 'Requirements pending'} tone={data.can_close ? 'success' : 'warning'} />
           </div>
-        </div>
+          <p className="mb-2 mt-1 text-xs text-muted">Each item reflects the live verification state. Staff cannot manually check off an incomplete requirement.</p>
+          {workOrders.filter((workOrder) => workOrder.is_mandatory && workOrder.status !== 'CANCELLED').length > 0 ? (
+            <ul className="m-0 flex flex-col gap-1.5 p-0 text-sm">
+              {workOrders.filter((workOrder) => workOrder.is_mandatory && workOrder.status !== 'CANCELLED').map((workOrder) => {
+                const verified = workOrder.status === 'VERIFIED';
+                return (
+                  <li key={workOrder.work_order_id} className="flex items-start gap-2">
+                    {verified
+                      ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-allow" aria-label="Verified" />
+                      : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-ask" aria-label="Pending verification" />}
+                    <span>{workOrder.work_order_id} · {workOrder.department} · {humanize(workOrder.status)}{workOrder.verified_at ? ` · ${formatIstShort(workOrder.verified_at)}` : ''}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="m-0 text-sm text-muted">No mandatory department work orders are recorded for this grievance.</p>
+          )}
+          {closureBlockers.length > 0 && <p className="mb-0 mt-2 text-xs text-muted">Open blockers: {closureBlockers.join(' · ')}</p>}
+        </section>
       )}
 
       {/* KPI Strip */}
@@ -1908,6 +1921,16 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
 
               {isSenior ? (
                 <div className="flex flex-col gap-2.5">
+                  <PolicyFieldBuilder
+                    value={policyDraft}
+                    disabled={policyBusy}
+                    onChange={(next) => {
+                      setPolicyDraft(next);
+                      setPolicyDraftDirty(true);
+                      setPolicyPreview(null);
+                      setPolicyError('');
+                    }}
+                  />
                   <label className="flex flex-col gap-1 text-[12.5px]">
                     <span className="font-semibold text-ink">
                       <Tr text="Orchestration policy JSON" />

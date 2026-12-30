@@ -57,6 +57,139 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
     }
   }
 
+  Future<void> _requestTransfer(Map<String, dynamic> task) async {
+    final options = (task['transfer_options'] as List<dynamic>? ?? const <dynamic>[])
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+    if (options.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No eligible receiving department is available for this task.')),
+      );
+      return;
+    }
+    final reason = TextEditingController();
+    String? selected = options.first['department_id']?.toString();
+    final result = await showDialog<({String departmentId, String reason})>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Request task hand-off'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              DropdownButtonFormField<String>(
+                value: selected,
+                decoration: const InputDecoration(labelText: 'Receiving department'),
+                items: options.map((row) => DropdownMenuItem<String>(
+                  value: row['department_id'].toString(),
+                  child: Text(row['department'].toString(), overflow: TextOverflow.ellipsis),
+                )).toList(),
+                onChanged: (value) => setDialogState(() => selected = value),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reason,
+                onChanged: (_) => setDialogState(() {}),
+                minLines: 2,
+                maxLines: 4,
+                maxLength: 500,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for hand-off',
+                  hintText: 'Explain why this department should take the task.',
+                ),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: selected == null || reason.text.trim().length < 5
+                  ? null
+                  : () => Navigator.of(dialogContext).pop((
+                      departmentId: selected!, reason: reason.text.trim(),
+                    )),
+              child: const Text('Review request'),
+            ),
+          ],
+        ),
+      ),
+    );
+    reason.dispose();
+    if (result == null) return;
+    try {
+      await ref.read(apiClientProvider).post<dynamic>(
+        '/api/tasks/${task['task_id']}/transfer',
+        data: <String, dynamic>{
+          'department_id': result.departmentId,
+          'reason': result.reason,
+          'description': '',
+        },
+      );
+      await _load();
+    } on ApiException catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
+  Future<void> _answerTransfer(Map<String, dynamic> task, {required bool accept}) async {
+    final transferId = task['pending_transfer_id']?.toString();
+    if (transferId == null || transferId.isEmpty) return;
+    String note = '';
+    if (!accept) {
+      final controller = TextEditingController();
+      final result = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Decline hand-off'),
+            content: TextField(
+              controller: controller,
+              onChanged: (_) => setDialogState(() {}),
+              minLines: 2,
+              maxLines: 4,
+              maxLength: 500,
+              decoration: const InputDecoration(labelText: 'Reason (required)'),
+            ),
+            actions: <Widget>[
+              TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: controller.text.trim().length < 5
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(controller.text.trim()),
+                child: const Text('Decline'),
+              ),
+            ],
+          ),
+        ),
+      );
+      controller.dispose();
+      if (result == null) return;
+      note = result;
+    } else {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Accept hand-off?'),
+          content: const Text('Your department will become responsible for this task if you accept.'),
+          actions: <Widget>[
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('Accept')),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    try {
+      await ref.read(apiClientProvider).post<dynamic>(
+        '/api/transfers/$transferId/${accept ? 'accept' : 'reject'}',
+        data: <String, dynamic>{'note': note},
+      );
+      await _load();
+    } on ApiException catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
   Future<String?> _upload(Map<String, dynamic> task, CapturedEvidence evidence) async {
     try {
       await ref.read(apiClientProvider).uploadMultipart<dynamic>(
@@ -120,6 +253,9 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
           task: tasks[index],
           onStatus: (status) => _setStatus(tasks[index], status),
           onEvidence: () => _capture(tasks[index]),
+          onTransfer: () => _requestTransfer(tasks[index]),
+          onAcceptTransfer: () => _answerTransfer(tasks[index], accept: true),
+          onRejectTransfer: () => _answerTransfer(tasks[index], accept: false),
         ),
       ),
     );
@@ -132,11 +268,17 @@ class OfficerTaskCard extends StatelessWidget {
     required this.task,
     required this.onStatus,
     required this.onEvidence,
+    required this.onTransfer,
+    required this.onAcceptTransfer,
+    required this.onRejectTransfer,
   });
 
   final Map<String, dynamic> task;
   final void Function(String status) onStatus;
   final VoidCallback onEvidence;
+  final VoidCallback onTransfer;
+  final VoidCallback onAcceptTransfer;
+  final VoidCallback onRejectTransfer;
 
   static String words(String value) =>
       value.isEmpty ? value : value[0] + value.substring(1).toLowerCase().replaceAll('_', ' ');
@@ -148,6 +290,9 @@ class OfficerTaskCard extends StatelessWidget {
     final level = task['escalation_level'] as int? ?? 0;
     final deadline = task['deadline']?.toString() ?? '';
     final working = status == 'IN_PROGRESS';
+    final incomingTransfer = task['incoming_transfer'] == true;
+    final transferId = task['pending_transfer_id']?.toString();
+    final transferOptions = task['transfer_options'] as List<dynamic>? ?? const <dynamic>[];
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -161,17 +306,27 @@ class OfficerTaskCard extends StatelessWidget {
             if (waiting.isNotEmpty) Text('Waiting for: $waiting'),
             if (level > 0) Text('Escalated (level $level)'),
             if (task['needs_human'] == true) const Text('A senior officer must act'),
+            if (incomingTransfer) ...[
+              const SizedBox(height: 8),
+              Text('Incoming from ${task['transfer_from'] ?? 'another department'}: ${task['transfer_reason'] ?? ''}'),
+            ] else if (transferId != null && transferId.isNotEmpty)
+              Text('Hand-off pending to ${task['transfer_target'] ?? 'receiving department'}'),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                if (status == 'READY' || status == 'ASSIGNED' || status == 'REJECTED')
+                if (!incomingTransfer && (status == 'READY' || status == 'ASSIGNED' || status == 'REJECTED'))
                   FilledButton(onPressed: () => onStatus('IN_PROGRESS'), child: const Text('Start work')),
-                if (working)
+                if (!incomingTransfer && working)
                   FilledButton(onPressed: () => onStatus('COMPLETED'), child: const Text('Work finished')),
-                if (working || status == 'UNDER_REVIEW')
+                if (!incomingTransfer && (working || status == 'UNDER_REVIEW'))
                   OutlinedButton(onPressed: onEvidence, child: const Text('Add photos')),
+                if (incomingTransfer) ...[
+                  FilledButton(onPressed: onAcceptTransfer, child: const Text('Accept hand-off')),
+                  OutlinedButton(onPressed: onRejectTransfer, child: const Text('Decline hand-off')),
+                ] else if ((transferId == null || transferId.isEmpty) && transferOptions.isNotEmpty && status != 'HANDOFF_LOOP_DETECTED')
+                  OutlinedButton(onPressed: onTransfer, child: const Text('Request hand-off')),
               ],
             ),
           ],

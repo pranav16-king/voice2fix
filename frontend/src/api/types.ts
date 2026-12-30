@@ -108,6 +108,7 @@ export interface CivicVisionIssue {
   emergency_risk?: 'YES' | 'NO' | 'UNCLEAR';
   confidence?: number;
   explanation?: string;
+  visual_regions?: Array<{ x: number; y: number; width: number; height: number }>;
 }
 
 export interface CivicVisionReport {
@@ -143,6 +144,14 @@ export interface CivicVisionReport {
   image_authenticity?: { status?: string; note?: string; metadata_is_not_proof?: boolean };
   duplicate_image?: { exact_match_found?: boolean; exact_match_count?: number; meaning?: string };
   emergency_review_required?: boolean;
+  multimodal_fusion?: {
+    image_used?: boolean;
+    complaint_text_or_voice_transcript_used?: boolean;
+    location_used_locally?: boolean;
+    method?: string;
+    structured_location_context_shared_with_external_provider?: boolean;
+    all_claims_are_provisional?: boolean;
+  };
   multi_issue_detected?: boolean;
   multi_department_review_required?: boolean;
   privacy_redaction?: { status?: string; faces_blurred?: number; plates_blurred?: number; note?: string };

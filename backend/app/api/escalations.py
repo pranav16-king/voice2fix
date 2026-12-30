@@ -43,7 +43,7 @@ def escalation_history(
     ticket_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> dict[str, Any]:
     ticket = _ticket_for(db, ticket_id, user)
-    data = escalation.summary(ticket)
+    data = escalation.summary(ticket, db)
     settings = get_settings()
     data["demo_enabled"] = (
         user.role == "admin" and settings.escalation_demo_enabled and settings.app_env.strip().lower() != "production"
@@ -126,7 +126,7 @@ def human_decision(
             reasoning=body.note,
         )
     db.commit()
-    return escalation.summary(ticket)
+    return escalation.summary(ticket, db)
 
 
 @router.post("/escalations/demo/{ticket_id}/miss-deadline")
@@ -153,4 +153,4 @@ def demo_miss_deadline(
             status.HTTP_409_CONFLICT,
             "Nothing to escalate: the case is resolved, paused or already waiting for a human.",
         )
-    return escalation.summary(ticket)
+    return escalation.summary(ticket, db)

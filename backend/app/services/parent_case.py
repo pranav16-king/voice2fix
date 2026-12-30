@@ -232,7 +232,15 @@ def request_update(db: Session, ticket: Ticket, task_id: str, *, note: str, acto
     engine._mutate(db, ticket, change, actor=actor)
 
 
-def reassign_parent(db: Session, ticket: Ticket, department_id: str, *, reason: str, actor: User) -> None:
+def reassign_parent(
+    db: Session,
+    ticket: Ticket,
+    department_id: str,
+    *,
+    owner_user_id: str | None = None,
+    reason: str,
+    actor: User,
+) -> None:
     if actor.role not in {"supervisor", "admin"}:
         raise engine.TaskError("Only a senior officer can change the Parent Department.", 403)
     department = db.get(Department, department_id)
@@ -240,11 +248,15 @@ def reassign_parent(db: Session, ticket: Ticket, department_id: str, *, reason: 
         raise engine.TaskError("That department is not available.", 422)
     if len(reason.strip()) < 5:
         raise engine.TaskError("Give the reason.", 422)
-    officer = engine._owner_for(db, department_id)
+    officer = engine._owner_for(
+        db, department_id, owner_user_id,
+        category_id=ticket.category_id,
+        location_id=ticket.broad_location_taluka or ticket.location_id,
+    )
 
     def change(doc: dict[str, Any], events: list[dict]) -> None:
         current = doc.get("parent")
-        if current and current["department_id"] == department_id:
+        if current and current["department_id"] == department_id and current.get("officer_id") == (officer.user_id if officer else None):
             return
         doc["parent"] = {
             **(current or {"sla_deadline": engine_utc(ticket.sla_deadline).isoformat() if ticket.sla_deadline else None,
@@ -256,10 +268,11 @@ def reassign_parent(db: Session, ticket: Ticket, department_id: str, *, reason: 
         }
         if current:
             doc["parent"]["history"] = [*current.get("history", []), {
-                k: current[k] for k in ("department_id", "department", "basis", "assigned_at")}]
+                k: current[k] for k in ("department_id", "department", "officer_id", "officer", "basis", "assigned_at") if k in current}]
         engine._event(events, "PARENT_ASSIGNED", actor,
-                      f"Parent department changed to {department.department_name}. {reason.strip()}", None,
-                      department_id=department_id)
+                      f"Parent responsibility assigned to {department.department_name} / "
+                      f"{officer.full_name if officer else 'department duty officer'}. {reason.strip()}", None,
+                      department_id=department_id, officer_id=officer.user_id if officer else None)
 
     engine._mutate(db, ticket, change, actor=actor)
     sync_ticket(db, ticket, engine.load(ticket.ticket_id))
