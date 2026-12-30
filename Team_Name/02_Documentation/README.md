@@ -198,3 +198,176 @@ flowchart LR
 
 ---
 
+## 4. The six core agentic capabilities
+
+| # | Capability | Main code | Status |
+|---|---|---|---|
+| 01 | Conversational intake | `app/agents/intake/`, `app/voice/` | Implemented |
+| 02 | Safety and policy | `app/agents/policy/agent.py` | Implemented |
+| 03 | Case memory (RAG) | `app/agents/rag/agent.py`, `app/services/vector.py` | Implemented |
+| 04 | Duplicate detection | `app/agents/duplicate/agent.py` | Implemented |
+| 05 | Predictive intelligence | `app/agents/predictive/` | Implemented |
+| 06 | Real-world action | `app/agents/action/agent.py` | Implemented; departments are mocks |
+
+Paths are relative to [`01_Source_Code/Backend`](../01_Source_Code/Backend).
+
+### Diagram 5 — How the six capabilities work together
+
+```mermaid
+flowchart TD
+    A["01 Intake: draft and confirmation"] --> B["02 Policy: may AI act?"]
+    B --> C["03 Case memory: what happened before?"]
+    C --> D["04 Duplicates: is this already known?"]
+    D --> E["05 Prediction: will it be late?"]
+    E --> F["06 Action: assign, notify, log"]
+    B -- "sensitive or uncertain" --> H["Human officer"]
+    E -- "high risk" --> H
+    H --> F
+```
+
+### 01. Conversational intake — voice and text
+
+- **Purpose and problem:** accept informal speech instead of forms.
+- **Input → output:** text or audio → draft with category, description, location, urgency and missing details.
+- **Decisions:** asks up to `max_clarification_turns` (default 3) follow-ups; a submission with several problems becomes one grievance with several tasks.
+- **Safeguards:** input passes the AI guard; nothing becomes a ticket without citizen confirmation.
+- **Backend:** `POST /api/chat/message`, `POST /api/chat/stream`, `POST /api/stt/transcribe`, `/api/voice/sessions`, `POST /api/drafts/{draft_id}/confirm`.
+
+```mermaid
+flowchart TD
+    V["Voice"] --> S["Speech to text (Groq) and local place-name correction"]
+    X["Text"] --> N["Language detection: mr, hi, en"]
+    S --> N
+    N --> G["AI guard scan"]
+    G --> E["Extract category, location, urgency"]
+    E --> Q{"Anything missing?"}
+    Q -- Yes --> ASK["Ask only for that"] --> E
+    Q -- No --> DR["Show draft"]
+    DR --> CF{"Citizen confirms?"}
+    CF -- Edit --> DR
+    CF -- Yes --> TK["Create ticket"]
+```
+*Diagram 6 — Intake.*
+
+### 02. Safety and policy enforcement — the source of truth
+
+- **Source:** the Grievance Category Master decides department, SLA days, sensitivity, identity hiding and auto-resolution eligibility.
+- **Rules:** `R-01` sensitive, `R-02` identity hiding, `R-05` low confidence, `R-06` text suggests sensitivity, `R-07` unmapped category, `R-08` evaluation error, `R-09` disputed or reopened, `P-AUTO` eligible routine case, `P-ROUTE` routine routing.
+- **Thresholds (defaults):** auto-resolve at confidence ≥ 0.85; human review below 0.60.
+- **Absolute restriction:** `AI_SYSTEM` can never close or resolve a sensitive, restricted or disputed ticket. The action gateway blocks it (guardrail `T-04`) and records the attempt.
+
+```mermaid
+flowchart TD
+    T["Confirmed ticket"] --> M{"Category in master?"}
+    M -- No --> H["Human review, R-07"]
+    M -- Yes --> S{"Sensitive or identity hiding?"}
+    S -- Yes --> H2["Restricted human review, never auto-closed"]
+    S -- No --> R{"Disputed or reopened?"}
+    R -- Yes --> H3["Human review, R-09"]
+    R -- No --> C{"Confidence high enough?"}
+    C -- No --> H4["Human review, R-05"]
+    C -- Yes --> A{"Auto-resolution allowed and precedent support?"}
+    A -- Yes --> P["P-AUTO: citizen still confirms"]
+    A -- No --> RT["P-ROUTE: assign, officer owns closure"]
+```
+*Diagram 7 — Policy gate.*
+
+### 03. Case memory — retrieval augmented generation
+
+- **Purpose:** show how similar cases were resolved.
+- **Ranking:** `0.70 × similarity + 0.15 × category match + 0.10 × location match + 0.05 × recency`.
+- **Embeddings:** an OpenAI-compatible or sentence-transformer model when configured; otherwise a deterministic 384-dimension hashed n-gram vector. The fallback is reproducible but weaker at meaning.
+- **Safeguards:** retrieved text is treated as untrusted data; precedents support a decision and are never the final authority. Restricted cases are flagged in the index.
+
+```mermaid
+flowchart LR
+    Q["New grievance"] --> EM["Embed"]
+    EM --> VS[("Qdrant: top-K")]
+    VS --> RR["Re-rank by category, location, recency"]
+    RR --> EX["Evidence with case IDs and scores"]
+    EX --> P["Policy agent and officer"]
+    HIS[("800 synthetic history rows and live tickets")] --> EM2["Embed and index"] --> VS
+```
+*Diagram 8 — RAG pipeline.*
+
+### 04. Duplicate detection and grouping
+
+- **Score:** `0.45 × semantic + 0.25 × geographic + 0.15 × time + 0.10 × category + 0.05 × image`.
+- **Thresholds:** link automatically at 0.85, suggest to an officer at 0.65.
+- **Time windows:** vary by category, for example water 72 h, roads 336 h.
+- **Zero silent drops:** every grievance keeps its ID and its own notifications; officers can split or confirm groups.
+
+```mermaid
+flowchart TD
+    N["New ticket"] --> C["Candidates in the category time window"]
+    C --> S["Weighted score"]
+    S --> D{"Score"}
+    D -- "at least 0.85" --> L["Link to incident"]
+    D -- "0.65 to 0.85" --> SG["Suggest to officer"]
+    D -- "below 0.65" --> NI["Own incident"]
+    L --> K["Ticket ID kept, citizen notified individually"]
+    SG --> K
+```
+*Diagram 9 — Duplicate grouping.*
+
+### 05. Predictive intelligence
+
+- **Method:** historical duration baselines (P50, P75, P90, breach rate) with back-off, and a survival-style breach risk.
+- **Bands:** driven by risk (0.40 / 0.65 / 0.80) and share of SLA elapsed (50% / 75% / 90%).
+- **Also:** recurrence flags, supervisor bottleneck views and an explainable [Civic Impact Score](#civic-impact-intelligence).
+- **Safeguard:** predictions are advice; they do not resolve or reject anything.
+
+```mermaid
+flowchart LR
+    H[("Resolution history")] --> B["Baselines per category and department"]
+    T["Open ticket and elapsed time"] --> R["Breach risk"]
+    B --> R
+    R --> BD{"Band"}
+    BD -- High --> AL["Alert supervisor before the deadline"]
+    BD -- Lower --> W["Watch"]
+```
+*Diagram 10 — Delay prediction.*
+
+### 06. Real-world action — tool use
+
+- **One gateway:** `execute_tool` enforces an allowlist, role checks, guardrails, risk tiers, idempotency keys and audit.
+- **Tools:** `ticket.add_timeline`, `ticket.update_status`, `ticket.assign`, `ticket.set_flag`, `ticket.close`, `ticket.reopen`, `workorder.create`, `workorder.append`, `workorder.update_status`, `alert.create`, `webhook.dispatch`, `notify.inapp`, `notify.email`, `notify.whatsapp`, `notify.push`, `notify.bulk`, `identity.reveal`, `incident.split`.
+- **Delivery honesty:** webhooks go through an outbox to mock or HTTP targets. Email (Brevo) and WhatsApp (Green API) send only when real credentials are configured, so never configure them against the synthetic directory.
+
+### Diagram 11 — Agent-to-tool interaction
+
+```mermaid
+sequenceDiagram
+    participant AG as Agent
+    participant GW as Tool gateway
+    participant SEC as Authorization and guardrails
+    participant DB as MongoDB
+    participant OB as Outbox
+    AG->>GW: tool, parameters, idempotency key
+    GW->>SEC: Allowlisted? Role permitted? Sensitive case?
+    alt Denied
+        SEC-->>GW: Block and record security event
+        GW-->>AG: Error
+    else Allowed
+        GW->>DB: Apply change once
+        GW->>OB: Queue webhook or notification
+        GW->>DB: Audit entry
+        GW-->>AG: Result
+    end
+```
+
+### Diagram 12 — AI_SYSTEM audit architecture
+
+```mermaid
+flowchart LR
+    AI["AI_SYSTEM: model, confidence, timestamp, reasoning required"] --> V["Schema validation"]
+    HU["HUMAN officer"] --> V
+    CI["CITIZEN"] --> V
+    DE["DEPARTMENT and SYSTEM"] --> V
+    V --> AL[("audit_log, hash chained")]
+    AL --> CH["Chain verification"]
+    AL --> UI["Audit view in command centre"]
+```
+
+---
+
