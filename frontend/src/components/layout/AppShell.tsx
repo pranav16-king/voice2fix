@@ -17,7 +17,11 @@ import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { AccountSecurityModal } from '../../pages/auth/AccountSecurityModal';
 import { StatusChip } from '../ui/Primitives';
-import { formatRoleLabel, SidebarNav } from './SidebarNav';
+import {
+  COMMAND_CENTRE_GROUPS,
+  formatRoleLabel,
+  SidebarNav,
+} from './SidebarNav';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
@@ -32,7 +36,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  const toggleGroup = (id: string) =>
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  const setAllGroups = (expanded: boolean) => {
+    if (!expanded) {
+      setOpenGroups({});
+      return;
+    }
+    setOpenGroups(
+      Object.fromEntries(COMMAND_CENTRE_GROUPS.map((g) => [g.id, true])),
+    );
+  };
 
   const trBrand = useTr('Voice2Fix Command');
   const trSignOut = useTr('Sign out');
@@ -314,12 +330,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <aside
           aria-label="Primary navigation"
           className={`hidden md:flex flex-col shrink-0 sticky top-14 h-[calc(100dvh-56px)] bg-surface hairline-r transition-[width] duration-200 ease-in-out ${
-            collapsed ? 'w-[68px]' : 'w-[244px]'
+            collapsed ? 'w-[68px]' : 'w-[268px]'
           }`}
         >
           <SidebarNav
             isDepartmentUser={isDepartmentUser}
             collapsed={collapsed}
+            currentPath={location.pathname}
+            openGroups={openGroups}
+            onToggleGroup={toggleGroup}
+            onSetAllGroups={setAllGroups}
             user={user}
           />
         </aside>
@@ -333,11 +353,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <aside
               aria-label="Mobile navigation"
               onClick={(e) => e.stopPropagation()}
-              className="w-[260px] max-w-[85vw] h-full bg-surface hairline-r flex flex-col min-h-0"
+              className="w-[276px] max-w-[85vw] h-full bg-surface hairline-r flex flex-col min-h-0"
             >
               <SidebarNav
                 isDepartmentUser={isDepartmentUser}
                 collapsed={false}
+                currentPath={location.pathname}
+                openGroups={openGroups}
+                onToggleGroup={toggleGroup}
+                onSetAllGroups={setAllGroups}
                 onNavigate={() => setMobileMenuOpen(false)}
                 user={user}
               />
