@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { NavLink } from 'react-router-dom';
 import {
   Camera,
+  Gauge,
   ChartColumn,
   ChartPie,
   ChevronRight,
@@ -44,6 +45,7 @@ export const COMMAND_CENTRE_GROUPS: NavGroup[] = [
       { to: '/cmd/overview', label: 'Overview', icon: LayoutDashboard },
       { to: '/cmd/queue', label: 'Grievances', icon: Inbox },
       { to: '/cmd/coordination', label: 'Department Coordination', icon: Network },
+      { to: '/cmd/civic-impact', label: 'Civic Impact', icon: Gauge },
     ],
   },
   {
@@ -101,6 +103,7 @@ export const DEPARTMENT_NAV: NavItem[] = [
   { to: '/dept/verification', label: 'Field Verification', icon: Camera },
   { to: '/dept/recurring', label: 'Recurring Issues', icon: Repeat },
   { to: '/dept/replies', label: 'Pending Replies', icon: Clock },
+  { to: '/dept/civic-impact', label: 'Civic Impact', icon: Gauge },
 ];
 
 export function formatRoleLabel(role: string, departmentId?: string | null): string {

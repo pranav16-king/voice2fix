@@ -347,7 +347,7 @@ describe('Department Command Centre 4-Page Portal', () => {
 
     const nav = screen.getByRole('navigation');
     const links = nav.querySelectorAll('a');
-    expect(links.length).toBe(8); // four portal pages, coordination and three verification pages
+    expect(links.length).toBe(9); // four portal pages, coordination, three verification pages and civic impact
     expect(links[0].textContent).toContain('Department Overview');
     expect(links[1].textContent).toContain('Grievance Management');
     expect(links[2].textContent).toContain('Geo Intelligence & Operations');
