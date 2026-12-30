@@ -254,7 +254,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           AppSpacing.s20,
           AppSpacing.s24,
           AppSpacing.s20,
-          AppSpacing.dockClearance + safeBottom,
+          AppSpacing.dockClearance + 64 + safeBottom,
         ),
         children: [
           _OverviewHeader(
@@ -294,7 +294,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               AppSpacing.s20,
               0,
               AppSpacing.s20,
-              AppSpacing.dockClearance + safeBottom,
+              AppSpacing.dockClearance + 64 + safeBottom,
             ),
             children: [
 
@@ -479,7 +479,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               AppSpacing.s20,
               AppSpacing.s4,
               AppSpacing.s20,
-              AppSpacing.dockClearance + safeBottom,
+              AppSpacing.dockClearance + 64 + safeBottom,
             ),
             children: [
               Text(

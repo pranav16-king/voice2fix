@@ -12,6 +12,7 @@ import '../../core/i18n/locale_provider.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/whatsapp_fab.dart';
 import '../chat/chat_provider.dart';
 import '../chat/voice_3d_assistant_sheet.dart';
 import '../chat/voice_chat_screen.dart';
@@ -163,7 +164,10 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
             final double clampedX = resolvedOffset.dx.clamp(minX, maxX).toDouble();
             final double clampedY = resolvedOffset.dy.clamp(minY, maxY).toDouble();
 
-            return Stack(
+            return WhatsAppOverlay(
+              language: ref.watch(localeProvider),
+              bottom: AppSpacing.dockClearance + (activeIndex == 2 ? 88 : 0),
+              child: Stack(
               children: [
                 // Layer 1: Lazy-mounted 4 screens
                 Positioned.fill(
@@ -293,6 +297,7 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
                   ),
                 ),
               ],
+              ),
             );
           },
         ),
