@@ -428,6 +428,32 @@ class AppStrings {
   String get noComplaintsYet => _t('No grievances reported yet');
   String get startComplaintCta => _t('File New Report');
 
+  String get speakYourIssue => _t('Speak Your Issue');
+
+  String get channelVoice => _t('Voice');
+
+  String get channelPhoto => _t('Photo');
+
+  String get channelText => _t('Text');
+
+  String get channelPhone => _t('Phone Call');
+
+  String get channelWebsite => _t('Website');
+
+  String get notAvailableLabel => _t('not available');
+
+  String get photoNeedsDraft => _t('Describe the problem first. Then you can add a photo to your report.');
+
+  String get whatsAppNotSetUp => _t('The WhatsApp number is not set up in this app yet. Please use voice or text.');
+
+  String get whatsAppOpenFailed => _t('WhatsApp could not be opened on this phone.');
+
+  String get phoneUnavailable => _t('Reporting by phone call is not available yet. Please use voice or text.');
+
+  String get websiteUnavailable => _t('Citizens cannot report on the website. Please use this app.');
+
+  String get smsUnavailable => _t('Reporting by SMS is not available yet. Please use voice or text.');
+
   String get dashboardSubtitle => _t('Track and manage your reports easily');
 
   String get reportsFiledLabel => _t('Reports Filed');
@@ -779,6 +805,19 @@ class AppStrings {
   String get completedStageLabel => _t('Completed');
 
   static const List<String> translatableCatalog = <String>[
+    'Speak Your Issue',
+    'Voice',
+    'Photo',
+    'Text',
+    'Phone Call',
+    'Website',
+    'not available',
+    'Describe the problem first. Then you can add a photo to your report.',
+    'The WhatsApp number is not set up in this app yet. Please use voice or text.',
+    'WhatsApp could not be opened on this phone.',
+    'Reporting by phone call is not available yet. Please use voice or text.',
+    'Citizens cannot report on the website. Please use this app.',
+    'Reporting by SMS is not available yet. Please use voice or text.',
     'Speak · Report · Resolve',
     'Empowering Citizens...',
     'Checking your session...',
