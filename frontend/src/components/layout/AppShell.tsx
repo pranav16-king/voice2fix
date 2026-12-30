@@ -1,26 +1,15 @@
 import '../../theme/workspace.css';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  ChartColumn, ChartPie,
   AlertTriangle,
   Check,
   ChevronDown,
-  ChevronRight,
-  ClipboardCheck,
-  Database,
-  FolderSearch,
-  Inbox,
   KeyRound,
-  LayoutDashboard,
   LogOut,
-  MapPin,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  ShieldCheck,
-  SlidersHorizontal,
-  Wifi,
   X,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/auth';
@@ -28,208 +17,11 @@ import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { AccountSecurityModal } from '../../pages/auth/AccountSecurityModal';
 import { StatusChip } from '../ui/Primitives';
-
-interface NavItem {
-  to: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-}
-
-interface NavGroup {
-  id: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-  items: NavItem[];
-}
-
-const COMMAND_CENTRE_GROUPS: NavGroup[] = [
-  {
-    id: 'overview-grievances',
-    label: 'Overview & Grievances',
-    icon: LayoutDashboard,
-    items: [
-      { to: '/cmd/overview', label: 'Overview', icon: LayoutDashboard },
-      { to: '/cmd/queue', label: 'Grievances', icon: Inbox },
-    ],
-  },
-  {
-    id: 'cases-evidence',
-    label: 'Cases & Evidence',
-    icon: FolderSearch,
-    items: [{ to: '/cmd/cases', label: 'Cases & Evidence', icon: FolderSearch }],
-  },
-  {
-    id: 'maps-intelligence',
-    label: 'Maps & Intelligence',
-    icon: MapPin,
-    items: [{ to: '/cmd/duplicates', label: 'Map & duplicates', icon: MapPin }],
-  },
-  {
-    id: 'departments-reports',
-    label: 'Departments & Reports',
-    icon: Database,
-    items: [
-      { to: '/cmd/assets', label: 'Departments & Assets', icon: Database },
-      { to: '/cmd/reports', label: 'Reports', icon: ChartPie },
-    ],
-  },
-  {
-    id: 'ai-security',
-    label: 'AI Security',
-    icon: ShieldCheck,
-    items: [{ to: '/cmd/security', label: 'AI Security Center', icon: ShieldCheck }],
-  },
-  {
-    id: 'followups-connectivity',
-    label: 'Follow-ups & Connectivity',
-    icon: Wifi,
-    items: [{ to: '/cmd/connectivity', label: 'Follow-ups & Connectivity', icon: Wifi }],
-  },
-  {
-    id: 'settings-policy',
-    label: 'Settings & Policy',
-    icon: SlidersHorizontal,
-    items: [{ to: '/cmd/policy', label: 'Settings & policy', icon: SlidersHorizontal }],
-  },
-];
-
-const DEPARTMENT_NAV: NavItem[] = [
-  { to: '/dept', label: 'Department Overview', icon: LayoutDashboard },
-  { to: '/dept/work-orders', label: 'Grievance Management', icon: ClipboardCheck },
-  { to: '/dept/geo', label: 'Geo Intelligence & Operations', icon: MapPin },
-  { to: '/dept/analytics', label: 'Analytics, SLA & Reports', icon: ChartColumn },
-];
-
-function formatRoleLabel(role: string, departmentId?: string | null): string {
-  switch (role) {
-    case 'admin':
-      return 'Admin';
-    case 'sensitive_cell':
-      return 'Sensitive Cell';
-    case 'supervisor':
-      return 'Supervisor';
-    case 'department':
-      return departmentId ? `Department Officer · ${departmentId}` : 'Department Officer';
-    case 'citizen':
-      return 'Citizen';
-    default:
-      return 'Officer';
-  }
-}
-
-const SidebarLinkItem: React.FC<{
-  item: NavItem;
-  collapsed: boolean;
-  onNavigate?: () => void;
-}> = ({ item, collapsed, onNavigate }) => {
-  const translated = useTr(item.label);
-  const Icon = item.icon;
-
-  return (
-    <NavLink
-      to={item.to}
-      end={item.to === '/dept'}
-      onClick={onNavigate}
-      aria-label={translated}
-      title={collapsed ? translated : undefined}
-      className={({ isActive }) =>
-        `group relative flex items-center h-9 px-2.5 rounded-[8px] text-[13px] font-semibold transition-colors duration-120 ${
-          isActive
-            ? 'bg-accent text-on-accent'
-            : 'text-muted hover:bg-raised hover:text-ink'
-        }`
-      }
-    >
-      <span className="w-5 h-5 inline-flex items-center justify-center shrink-0">
-        <Icon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-      </span>
-      {!collapsed ? <span className="ml-2 truncate">{translated}</span> : null}
-    </NavLink>
-  );
-};
-
-const SidebarGroupItem: React.FC<{
-  group: NavGroup;
-  collapsed: boolean;
-  expanded: boolean;
-  currentPath: string;
-  onToggle: () => void;
-  onNavigate?: () => void;
-}> = ({ group, collapsed, expanded, currentPath, onToggle, onNavigate }) => {
-  const navigate = useNavigate();
-  const translatedLabel = useTr(group.label);
-  const GroupIcon = group.icon;
-  const hasActiveChild = group.items.some(
-    (item) => currentPath === item.to || currentPath.startsWith(item.to + '/'),
-  );
-
-  if (collapsed) {
-    return (
-      <button
-        type="button"
-        onClick={() => {
-          navigate(group.items[0].to);
-          onNavigate?.();
-        }}
-        title={translatedLabel}
-        aria-label={translatedLabel}
-        className={`flex items-center justify-center h-9 w-full rounded-[8px] transition-colors duration-120 cursor-pointer ${
-          hasActiveChild
-            ? 'bg-accent text-on-accent'
-            : 'text-muted hover:bg-raised hover:text-ink'
-        }`}
-      >
-        <GroupIcon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-      </button>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-0.5">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={`nav-group-${group.id}`}
-        onClick={onToggle}
-        className={`flex items-center h-9 px-2.5 rounded-[8px] text-[13px] font-semibold transition-colors duration-120 cursor-pointer text-left ${
-          hasActiveChild && !expanded
-            ? 'bg-accent/12 text-ink border border-accent/35'
-            : hasActiveChild
-              ? 'text-ink bg-raised'
-              : 'text-muted hover:bg-raised hover:text-ink'
-        }`}
-      >
-        <span className="w-5 h-5 inline-flex items-center justify-center shrink-0">
-          <GroupIcon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-        </span>
-        <span className="ml-2 flex-1 truncate">{translatedLabel}</span>
-        {hasActiveChild ? (
-          <span className="w-1.5 h-1.5 rounded-full bg-accent mr-1.5 shrink-0" aria-hidden="true" />
-        ) : null}
-        {expanded ? (
-          <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-        )}
-      </button>
-      {expanded ? (
-        <div
-          id={`nav-group-${group.id}`}
-          className="pl-3 ml-3 border-l border-line flex flex-col gap-0.5 py-0.5"
-        >
-          {group.items.map((item) => (
-            <SidebarLinkItem
-              key={item.to}
-              item={item}
-              collapsed={false}
-              onNavigate={onNavigate}
-            />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-};
+import {
+  COMMAND_CENTRE_GROUPS,
+  formatRoleLabel,
+  SidebarNav,
+} from './SidebarNav';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
@@ -248,6 +40,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const toggleGroup = (id: string) =>
     setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  const setAllGroups = (expanded: boolean) => {
+    if (!expanded) {
+      setOpenGroups({});
+      return;
+    }
+    setOpenGroups(
+      Object.fromEntries(COMMAND_CENTRE_GROUPS.map((g) => [g.id, true])),
+    );
+  };
 
   const trBrand = useTr('Voice2Fix Command');
   const trSignOut = useTr('Sign out');
@@ -259,10 +60,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const trOffline = useTr('Offline · Stale');
 
   const isDepartmentUser = user?.role === 'department';
-  const navItems = useMemo(
-    () => (isDepartmentUser ? DEPARTMENT_NAV : []),
-    [isDepartmentUser],
-  );
 
   useEffect(() => {
     const mql = window.matchMedia('(max-width: 1279px)');
@@ -276,6 +73,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     connectSse();
@@ -520,81 +326,45 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Main Workspace Container */}
       <div className="flex flex-1 min-h-0">
-        {/* Desktop & Tablet Left Sidebar: 240px expanded / 64px collapsed (§5) */}
+        {/* Desktop & Tablet Left Sidebar: 268px expanded / 68px collapsed */}
         <aside
           aria-label="Primary navigation"
           className={`hidden md:flex flex-col shrink-0 sticky top-14 h-[calc(100dvh-56px)] bg-surface hairline-r transition-[width] duration-200 ease-in-out ${
-            collapsed ? 'w-[64px]' : 'w-[260px]'
+            collapsed ? 'w-[68px]' : 'w-[268px]'
           }`}
         >
-          <nav className="flex-1 overflow-y-auto p-3 flex flex-col gap-1">
-            {isDepartmentUser
-              ? navItems.map((item) => (
-                  <SidebarLinkItem key={item.to} item={item} collapsed={collapsed} />
-                ))
-              : COMMAND_CENTRE_GROUPS.map((group) => (
-                  <SidebarGroupItem
-                    key={group.id}
-                    group={group}
-                    collapsed={collapsed}
-                    expanded={Boolean(openGroups[group.id])}
-                    currentPath={location.pathname}
-                    onToggle={() => toggleGroup(group.id)}
-                  />
-                ))}
-          </nav>
-
-          {user && !collapsed ? (
-            <div className="p-3 hairline-t">
-              <div className="rounded-[8px] p-2.5 text-[12px] bg-raised border border-line">
-                <div className="font-semibold truncate text-ink">{user.name}</div>
-                <div className="truncate mt-0.5 text-muted">{user.email}</div>
-              </div>
-            </div>
-          ) : null}
+          <SidebarNav
+            isDepartmentUser={isDepartmentUser}
+            collapsed={collapsed}
+            currentPath={location.pathname}
+            openGroups={openGroups}
+            onToggleGroup={toggleGroup}
+            onSetAllGroups={setAllGroups}
+            user={user}
+          />
         </aside>
 
         {/* Mobile Drawer Navigation (< 768px) */}
         {mobileMenuOpen ? (
           <div
-            className="fixed inset-0 top-14 z-40 md:hidden bg-black/50"
+            className="fixed inset-0 top-14 z-40 md:hidden bg-black/50 backdrop-blur-[1px]"
             onClick={() => setMobileMenuOpen(false)}
           >
             <aside
+              aria-label="Mobile navigation"
               onClick={(e) => e.stopPropagation()}
-              className="w-[260px] h-full bg-surface hairline-r p-3 flex flex-col justify-between overflow-y-auto"
+              className="w-[276px] max-w-[85vw] h-full bg-surface hairline-r flex flex-col min-h-0"
             >
-              <nav className="flex flex-col gap-1">
-                {isDepartmentUser
-                  ? navItems.map((item) => (
-                      <SidebarLinkItem
-                        key={item.to}
-                        item={item}
-                        collapsed={false}
-                        onNavigate={() => setMobileMenuOpen(false)}
-                      />
-                    ))
-                  : COMMAND_CENTRE_GROUPS.map((group) => (
-                      <SidebarGroupItem
-                        key={group.id}
-                        group={group}
-                        collapsed={false}
-                        expanded={Boolean(openGroups[group.id])}
-                        currentPath={location.pathname}
-                        onToggle={() => toggleGroup(group.id)}
-                        onNavigate={() => setMobileMenuOpen(false)}
-                      />
-                    ))}
-              </nav>
-              {user ? (
-                <div className="pt-3 hairline-t">
-                  <StatusChip
-                    label={formatRoleLabel(user.role, user.department_id)}
-                    tone="neutral"
-                  />
-                  <div className="text-[12px] mt-2 truncate text-muted">{user.email}</div>
-                </div>
-              ) : null}
+              <SidebarNav
+                isDepartmentUser={isDepartmentUser}
+                collapsed={false}
+                currentPath={location.pathname}
+                openGroups={openGroups}
+                onToggleGroup={toggleGroup}
+                onSetAllGroups={setAllGroups}
+                onNavigate={() => setMobileMenuOpen(false)}
+                user={user}
+              />
             </aside>
           </div>
         ) : null}

@@ -1620,6 +1620,21 @@ def _build_trace_items(db: Session, *, ticket_id: str | None, user_role: str) ->
                 for sp in spans
             ]
 
+        raw_count = len(span_nodes)
+        # Collapse repeated background scan spans per (agent, name) to the latest
+        # record while preserving distinct agents, tools, and repeat counts.
+        compacted_map: dict[tuple[str, str], dict[str, Any]] = {}
+        ordered_keys: list[tuple[str, str]] = []
+        for node in span_nodes:
+            key = (str(node.get("agent") or ""), str(node.get("name") or ""))
+            if key in compacted_map:
+                prev_repeats = int(compacted_map[key].get("repeat_count") or 1)
+                compacted_map[key] = {**node, "repeat_count": prev_repeats + 1}
+            else:
+                ordered_keys.append(key)
+                compacted_map[key] = {**node, "repeat_count": 1}
+        compact_spans = [compacted_map[k] for k in ordered_keys]
+
         items.append(
             {
                 "trace_id": t.trace_id,
@@ -1630,9 +1645,10 @@ def _build_trace_items(db: Session, *, ticket_id: str | None, user_role: str) ->
                 "restricted": t.restricted,
                 "is_public": bool(lf_info.get("configured")),
                 "langfuse_url": get_trace_url(t.trace_id),
-                "last_action": span_nodes[-1]["name"] if span_nodes else t.status,
+                "last_action": compact_spans[-1]["name"] if compact_spans else t.status,
                 "created_at": t.created_at.isoformat() if t.created_at else None,
-                "spans": span_nodes,
+                "raw_span_count": raw_count,
+                "spans": compact_spans,
             }
         )
     return items

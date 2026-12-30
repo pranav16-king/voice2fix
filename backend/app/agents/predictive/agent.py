@@ -24,6 +24,7 @@ from app.db.models import (
     RiskAssessment,
     Ticket,
     TicketTimeline,
+    TraceSpanRecord,
 )
 from app.services.events import publish_event
 
@@ -436,30 +437,49 @@ def assess_ticket_risk(
                     )
 
             db.flush()
-            log_ai_audit(
-                db,
-                agent="predictive",
-                model=model_used,
-                confidence=data_conf,
-                reasoning=explanation,
-                action="SLA_RISK_ALERT" if created_alert_id else "PREDICTIVE_RISK_ASSESSMENT",
-                ticket_id=ticket.ticket_id,
-                incident_id=ticket.incident_id,
-                output_ref=created_alert_id or assessment_id,
-                trace_id=resolved_trace,
+            span_summary = f"Risk {int(round(risk * 100))}% ({band}), level={alert_level}"
+            last_pred_span = (
+                db.query(TraceSpanRecord)
+                .filter(
+                    TraceSpanRecord.trace_id == (resolved_trace or ""),
+                    TraceSpanRecord.agent == "predictive",
+                    TraceSpanRecord.name == "predictive_assess_ticket",
+                )
+                .order_by(TraceSpanRecord.created_at.desc())
+                .first()
+                if resolved_trace
+                else None
             )
-            record_local_span(
-                db,
-                trace_id=resolved_trace or "",
-                name="predictive_assess_ticket",
-                agent="predictive",
-                model=model_used,
-                confidence=data_conf,
-                reasoning=f"Risk {int(round(risk * 100))}% ({band}), level={alert_level}",
-                ticket_id=ticket.ticket_id,
-                incident_id=ticket.incident_id,
-                duration_ms=int((time.perf_counter() - t0) * 1000),
+            risk_changed = (
+                last_pred_span is None
+                or created_alert_id is not None
+                or (last_pred_span.reasoning or "") != span_summary
             )
+            if risk_changed:
+                log_ai_audit(
+                    db,
+                    agent="predictive",
+                    model=model_used,
+                    confidence=data_conf,
+                    reasoning=explanation,
+                    action="SLA_RISK_ALERT" if created_alert_id else "PREDICTIVE_RISK_ASSESSMENT",
+                    ticket_id=ticket.ticket_id,
+                    incident_id=ticket.incident_id,
+                    output_ref=created_alert_id or assessment_id,
+                    trace_id=resolved_trace,
+                )
+                record_local_span(
+                    db,
+                    trace_id=resolved_trace or "",
+                    name="predictive_assess_ticket",
+                    agent="predictive",
+                    model=model_used,
+                    confidence=data_conf,
+                    reasoning=span_summary,
+                    ticket_id=ticket.ticket_id,
+                    incident_id=ticket.incident_id,
+                    duration_ms=int((time.perf_counter() - t0) * 1000),
+                )
 
     return {
         "assessment_id": assessment_id,

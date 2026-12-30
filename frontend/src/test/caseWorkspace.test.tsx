@@ -116,4 +116,12 @@ describe('Case workspace', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByText('Protected reporter')).toBeNull());
   });
+
+  it('does not render the removed Agent execution section or request /traces on AI Analysis', async () => {
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: ticket });
+    mount('/ai-analysis');
+    await screen.findByRole('button', { name: 'Run AI Analysis' });
+    expect(screen.queryByText('Agent execution')).toBeNull();
+    expect(get.mock.calls.some(([path]) => path === '/traces')).toBe(false);
+  });
 });

@@ -610,12 +610,31 @@ def evaluate_policy_endpoint(
     ticket = db.get(Ticket, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    # Preserve the ticket's real recorded intake confidence instead of defaulting to 0.0.
+    intake_conf = 0.0
+    latest_pol = (
+        db.query(PolicyDecision)
+        .filter(PolicyDecision.ticket_id == ticket_id)
+        .order_by(PolicyDecision.created_at.desc())
+        .first()
+    )
+    if latest_pol and isinstance(latest_pol.confidence_json, dict):
+        raw_intake = latest_pol.confidence_json.get("intake")
+        if isinstance(raw_intake, (int, float)) and raw_intake > 0:
+            intake_conf = float(raw_intake)
+    if intake_conf <= 0 and isinstance(ticket.analysis_snapshot_json, dict):
+        snap = ticket.analysis_snapshot_json
+        snap_conf = snap.get("confidence") if isinstance(snap.get("confidence"), dict) else {}
+        raw_intake = snap_conf.get("intake") or snap.get("intake_confidence")
+        if isinstance(raw_intake, (int, float)) and raw_intake > 0:
+            intake_conf = float(raw_intake)
     rag_ev = rag.retrieve_evidence(db, ticket=ticket, actor_role=user.role, log_audit=False)
     override = body.config_override if body else None
     res = policy.evaluate_policy(
         db,
         ticket,
         rag_ev,
+        intake_confidence=intake_conf,
         config_override=override,
         persist=(override is None),
     )

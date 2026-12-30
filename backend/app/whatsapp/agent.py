@@ -61,6 +61,7 @@ from app.whatsapp.formatter import (
     format_edit_prompt,
     format_history_list,
     format_location_prompt,
+    format_quick_menu_footer,
     format_status_notification,
     format_submission_card,
     format_ticket_details,
@@ -72,9 +73,18 @@ logger = logging.getLogger("voice2fix.whatsapp.agent")
 _DEDUPE_COLLECTION = "whatsapp_processed_messages"
 _CLOSED_DRAFT_STATUSES = frozenset({"SUBMITTED", "CANCELLED", "CONFIRMED"})
 
-_GRV_RE = re.compile(r"\b(GRV-\d{8}-\d{4}|GRV-\d{4}-\d{3,6})\b", re.IGNORECASE)
+_GRV_RE = re.compile(r"\b(?:GRV[-\s]?)?(\d{8})[-\s]?(\d{4})\b|\b(GRV-\d{4}-\d{3,6})\b", re.IGNORECASE)
+_SHORT_TAIL_RE = re.compile(r"^#?(\d{4})$")
+_HISTORY_INDEX_RE = re.compile(r"^#?([1-9]\d?)$")
 _GREETING_RE = re.compile(
-    r"^(hi|hello|hey|namaskar|namaste|help|menu|start|profile|me|नमस्कार|नमस्ते|हॅलो|हेलो|मदत|मदद)[!.?\s]*$",
+    r"^(hi|hello|hey|namaskar|namaste|help|menu|main\s+menu|start|home|options|profile|me|नमस्कार|नमस्ते|हॅलो|हेलो|मदत|मदद|मेनू|मुख्य\s+मेनू)[!.?\s]*$",
+    re.IGNORECASE,
+)
+_NEW_SHORT_RE = re.compile(r"^(new|file\s+new|create\s+new|नवीन|नई)[!.?\s]*$", re.IGNORECASE)
+_CANCEL_ANY_RE = re.compile(r"^(cancel|exit|quit|reset|रद्द|रद्द\s*करा|रद्द\s*करें)[!.?\s]*$", re.IGNORECASE)
+_CIVIC_ACTION_VERB_RE = re.compile(
+    r"\b(dispute|reopen|confirm\s+(?:the\s+)?(?:resolution|fix)|problem\s+(?:is\s+)?fixed|issue\s+(?:is\s+)?resolved|"
+    r"escalat(?:e|ion)|rate|rating|feedback)\b|पुन्हा\s+उघड|समस्या\s+सुटली|समस्या\s+हल|वरिष्ठ|अभिप्राय|रेटिंग",
     re.IGNORECASE,
 )
 _SHOW_DRAFT_RE = re.compile(r"^(draft|show\s+draft|my\s+draft|resume\s+draft|review(\s+draft)?|मसुदा|ड्राफ्ट)[!.?\s]*$", re.IGNORECASE)
@@ -547,8 +557,81 @@ def _recent_unfiled_citizen_issue(db: Session, session_id: str) -> str | None:
     return None
 
 
+def _last_assistant_meta(db: Session, session_id: str) -> dict[str, Any]:
+    row = (
+        db.query(ChatSessionMessage)
+        .filter(ChatSessionMessage.session_id == session_id, ChatSessionMessage.sender == "assistant")
+        .order_by(ChatSessionMessage.created_at.desc())
+        .first()
+    )
+    return dict(getattr(row, "metadata_json", None) or {})
+
+
+def _normalize_grv_id(text: str) -> str | None:
+    m = _GRV_RE.search(text or "")
+    if not m:
+        return None
+    if m.group(1) and m.group(2):
+        return f"GRV-{m.group(1)}-{m.group(2)}"
+    if m.group(3):
+        return m.group(3).upper()
+    return None
+
+
+def _normalize_grv_mentions(text: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        if m.group(1) and m.group(2):
+            return f"GRV-{m.group(1)}-{m.group(2)}"
+        return m.group(0).upper()
+    return _GRV_RE.sub(_repl, text or "")
+
+
+def _resolve_ticket_lookup(
+    db: Session,
+    *,
+    user_id: str,
+    session_id: str,
+    text: str,
+) -> tuple[Ticket | None, str | None]:
+    """Resolve full GRV-..., short YYYYMMDD-NNNN, 4-digit suffix, or history index #N."""
+    raw = (text or "").strip()
+    norm_id = _normalize_grv_id(raw)
+    if norm_id:
+        return (
+            db.query(Ticket).filter(Ticket.ticket_id == norm_id, Ticket.user_id == user_id).first(),
+            norm_id,
+        )
+    tail_m = _SHORT_TAIL_RE.match(raw)
+    if tail_m:
+        suffix = f"-{tail_m.group(1)}"
+        matches = [
+            t
+            for t in db.query(Ticket).filter(Ticket.user_id == user_id).order_by(Ticket.created_at.desc()).all()
+            if str(t.ticket_id or "").upper().endswith(suffix)
+        ]
+        if len(matches) == 1:
+            return matches[0], matches[0].ticket_id
+        if len(matches) > 1:
+            return None, f"MULTIPLE:{tail_m.group(1)}"
+        return None, tail_m.group(1)
+    idx_m = _HISTORY_INDEX_RE.match(raw)
+    if idx_m:
+        last_meta = _last_assistant_meta(db, session_id)
+        if last_meta.get("screen") == "history":
+            hist_ids = list(last_meta.get("history_ticket_ids") or [])
+            idx = int(idx_m.group(1))
+            if 1 <= idx <= len(hist_ids):
+                tid = str(hist_ids[idx - 1])
+                return (
+                    db.query(Ticket).filter(Ticket.ticket_id == tid, Ticket.user_id == user_id).first(),
+                    tid,
+                )
+    return None, None
+
+
 def _ask_what_grievance(lang: str) -> str:
-    return {
+    lk = lang if lang in {"en", "hi", "mr"} else "en"
+    body = {
         "mr": (
             "📝 *नवीन तक्रार नोंदवायची आहे का?*\n"
             "कृपया तुम्हाला कोणती समस्या नोंदवायची आहे ते *मजकूर* किंवा *व्हॉइस नोट* मध्ये पाठवा:\n"
@@ -567,7 +650,8 @@ def _ask_what_grievance(lang: str) -> str:
             "• e.g. _\"No water supply in Shivaji Nagar, Nanded for 3 days, affecting 25 people\"_\n"
             "• You can also share a 📍 *Location Pin* (📎 → Location) and optional *photo*."
         ),
-    }[lang if lang in {"en", "hi", "mr"} else "en"]
+    }[lk]
+    return f"{body}\n{format_quick_menu_footer(lk)}"
 
 
 def _reply_lang_for(draft: Draft | None, user: User) -> str:
@@ -748,9 +832,25 @@ async def handle_whatsapp_webhook(
                 _POLISH_RE, _CANCEL_RE, _BARE_YES_RE, _BARE_NO_RE,
             )
         )
+        # Normalize short grievance numbers (e.g. "20261229-0002") for action commands.
+        normalized_for_civic = _normalize_grv_mentions(text) if text else text
+        ticket_lookup_match, ticket_lookup_ref = (
+            _resolve_ticket_lookup(db, user_id=user.user_id, session_id=session.session_id, text=text)
+            if (text and pending is None and not draft_control and not _CIVIC_ACTION_VERB_RE.search(text) and not _HISTORY_RE.match(text))
+            else (None, None)
+        )
+        # Existing draft controls and explicit ticket detail lookups retain precedence.
         civic_reply = None
-        if text and pending is None and not draft_control and not _HISTORY_RE.match(text):
-            civic_reply = handle_civic_dialogue(db, user, session, text, lang_hint or reply_lang)
+        if (
+            text
+            and pending is None
+            and not draft_control
+            and not _HISTORY_RE.match(text)
+            and ticket_lookup_ref is None
+            and not _NEW_SHORT_RE.match(text)
+            and not _CANCEL_ANY_RE.match(text)
+        ):
+            civic_reply = handle_civic_dialogue(db, user, session, normalized_for_civic, lang_hint or reply_lang)
 
         if civic_reply is not None:
             reply_text, civic_meta = civic_reply
@@ -765,23 +865,41 @@ async def handle_whatsapp_webhook(
                 open_draft_id=draft.draft_id if draft else None,
                 open_draft_source=draft_source,
             )
-        elif _GRV_RE.search(text):
-            grv_id = _GRV_RE.search(text).group(1).upper()  # type: ignore[union-attr]
-            ticket = db.query(Ticket).filter(Ticket.ticket_id == grv_id, Ticket.user_id == user.user_id).first()
-            if ticket is None:
-                reply_text = f"I couldn't find grievance *{grv_id}* under your account. Reply *0* to view your grievance history."
+            meta["screen"] = "menu"
+        elif ticket_lookup_ref is not None:
+            if ticket_lookup_ref.startswith("MULTIPLE:"):
+                suffix = ticket_lookup_ref.split(":", 1)[1]
+                reply_text = (
+                    f"More than one grievance ends with *{suffix}*. Please reply with the full number "
+                    f"(e.g. *20261229-{suffix}*) or reply *0* to choose from your numbered history.\n"
+                    f"{format_quick_menu_footer(reply_lang, has_open_draft=draft is not None)}"
+                )
+            elif ticket_lookup_match is None:
+                reply_text = (
+                    f"I couldn't find grievance *{ticket_lookup_ref}* under your account.\n"
+                    f"{format_quick_menu_footer(reply_lang, has_open_draft=draft is not None)}"
+                )
             else:
                 timeline = (
                     db.query(TicketTimeline)
-                    .filter(TicketTimeline.ticket_id == ticket.ticket_id)
+                    .filter(TicketTimeline.ticket_id == ticket_lookup_match.ticket_id)
                     .order_by(TicketTimeline.created_at.desc())
                     .all()
                 )
-                reply_text = format_ticket_details(ticket, timeline, reply_lang)
+                reply_text = format_ticket_details(
+                    ticket_lookup_match,
+                    timeline,
+                    reply_lang,
+                    has_open_draft=draft is not None,
+                )
+                meta["ticket_id"] = ticket_lookup_match.ticket_id
+                meta["screen"] = "ticket_detail"
         elif _HISTORY_RE.match(text):
             tickets = db.query(Ticket).filter(Ticket.user_id == user.user_id).order_by(Ticket.created_at.desc()).all()
-            reply_text = format_history_list(tickets, reply_lang)
-        elif is_new_grievance_command(text):
+            reply_text = format_history_list(tickets, reply_lang, has_open_draft=draft is not None)
+            meta["screen"] = "history"
+            meta["history_ticket_ids"] = [t.ticket_id for t in tickets[:10]]
+        elif is_new_grievance_command(text) or _NEW_SHORT_RE.match(text):
             if draft is not None and not is_new_grievance_command(draft.description or ""):
                 lead = {
                     "mr": f"📝 तुमचा मसुदा `{draft.draft_id}` आधीच सक्रिय आहे.\nतो पुढे न्यायचा आहे का, की नवीन तक्रारीसाठी *5* पाठवून रद्द करायचा?",
@@ -899,10 +1017,18 @@ async def handle_whatsapp_webhook(
             _set_pending_action(db, draft, None)
             cancel_draft(db, user=user, draft=draft)
             reply_text = {
-                "mr": f"❌ मसुदा `{draft.draft_id}` रद्द केला आहे.\nनवीन तक्रार नोंदवण्यासाठी समस्या पाठवा किंवा *0* इतिहास.",
-                "hi": f"❌ ड्राफ्ट `{draft.draft_id}` रद्द कर दिया गया है।\nनई शिकायत दर्ज करने के लिए समस्या भेजें या *0* इतिहास।",
-                "en": f"❌ Draft `{draft.draft_id}` cancelled.\nSend a new civic issue anytime, or reply *0* for grievance history.",
+                "mr": f"❌ मसुदा `{draft.draft_id}` रद्द केला आहे.\n{format_quick_menu_footer(reply_lang)}",
+                "hi": f"❌ ड्राफ्ट `{draft.draft_id}` रद्द कर दिया गया है।\n{format_quick_menu_footer(reply_lang)}",
+                "en": f"❌ Draft `{draft.draft_id}` cancelled.\n{format_quick_menu_footer(reply_lang)}",
             }[reply_lang]
+            meta["screen"] = "menu"
+        elif draft is None and _CANCEL_ANY_RE.match(text):
+            reply_text = {
+                "mr": f"रद्द करण्यासाठी सध्या कोणताही सक्रिय मसुदा नाही.\n{format_quick_menu_footer(reply_lang)}",
+                "hi": f"रद्द करने के लिए अभी कोई खुला ड्राफ्ट नहीं है।\n{format_quick_menu_footer(reply_lang)}",
+                "en": f"There is no active draft to cancel right now.\n{format_quick_menu_footer(reply_lang)}",
+            }[reply_lang]
+            meta["screen"] = "menu"
         elif draft is not None and pending in {"edit_draft", "change_location"}:
             reply_text, extra_meta = _apply_pending_edit_or_location(
                 db,

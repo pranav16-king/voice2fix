@@ -41,19 +41,55 @@ def _priority_badge(raw: str | None) -> str:
 
 def _status_badge(raw: str | None) -> str:
     s = str(raw or "RECEIVED").strip().upper()
+    label = {
+        "RECEIVED": "Received",
+        "ASSIGNED": "Assigned to Department",
+        "IN_PROGRESS": "Work In Progress",
+        "IN_REVIEW": "Under Officer Review",
+        "PENDING_REVIEW": "Under Officer Review",
+        "PENDING_CITIZEN": "Waiting for Your Reply",
+        "RESOLVED_PENDING_CITIZEN": "Resolved · Awaiting Your Confirmation",
+        "AUTO_RESOLVED_PENDING_CITIZEN": "Resolution Proposed · Confirm",
+        "RESOLVED": "Resolved",
+        "CLOSED": "Closed",
+        "CLOSED_AUTO": "Closed",
+        "REOPENED": "Reopened for Review",
+        "CITIZEN_DISPUTED": "Reopened · Disputed",
+        "ESCALATED": "Escalated",
+    }.get(s, s.replace("_", " ").title())
     icon = {
         "RECEIVED": "📥",
         "ASSIGNED": "🗂️",
         "IN_PROGRESS": "🛠️",
         "IN_REVIEW": "👀",
         "PENDING_REVIEW": "👀",
-        "RESOLVED_PENDING_CITIZEN": "🔎",
+        "PENDING_CITIZEN": "⏳",
+        "RESOLVED_PENDING_CITIZEN": "✅",
+        "AUTO_RESOLVED_PENDING_CITIZEN": "✅",
         "RESOLVED": "✅",
         "CLOSED": "🏁",
+        "CLOSED_AUTO": "🏁",
         "REOPENED": "🔄",
+        "CITIZEN_DISPUTED": "🔄",
         "ESCALATED": "⚠️",
     }.get(s, "📌")
-    return f"{icon} {s.replace('_', ' ').title()}"
+    return f"{icon} {label}"
+
+
+def format_quick_menu_footer(
+    lang: str | None = "en",
+    *,
+    has_open_draft: bool = False,
+) -> str:
+    lk = _norm_lang(lang)
+    if lk == "mr":
+        draft_part = " · *draft* मसुदा" if has_open_draft else ""
+        return f"━━━━━━━━━━━━━━\n*new* नवीन तक्रार · *0* इतिहास{draft_part} · *cancel* रद्द · *menu* मुख्य मेनू"
+    if lk == "hi":
+        draft_part = " · *draft* ड्राफ्ट" if has_open_draft else ""
+        return f"━━━━━━━━━━━━━━\n*new* नई शिकायत · *0* इतिहास{draft_part} · *cancel* रद्द · *menu* मुख्य मेनू"
+    draft_part = " · *draft* Draft" if has_open_draft else ""
+    return f"━━━━━━━━━━━━━━\n*new* File New · *0* History{draft_part} · *cancel* Cancel · *menu* Main Menu"
 
 
 def _format_duration_display(draft: dict[str, Any]) -> str:
@@ -206,25 +242,31 @@ def format_welcome(
     lines.append("")
     lines.append({
         "mr": (
-            "*कसे वापरावे:*\n"
-            "• तुमची समस्या *मजकूर* किंवा *व्हॉइस नोट* मध्ये पाठवा (मराठी / हिंदी / English)\n"
-            "• पुराव्यासाठी *फोटो* आणि अचूक ठिकाणासाठी *Location Pin* (📎 → Location) पाठवा\n"
+            "*मुख्य मेनू:*\n"
+            "• *new* — नवीन तक्रार नोंदवा (मजकूर किंवा व्हॉइस नोट पाठवा)\n"
             "• *0* किंवा *history* — तुमचा तक्रार इतिहास पहा\n"
-            "• *GRV-YYYYMMDD-NNNN* — तक्रारीचा पूर्ण तपशील पहा"
+            "• *20261229-0002* किंवा *GRV-...* — तक्रारीचा पूर्ण तपशील पहा\n"
+            "• *cancel* — चालू प्रक्रिया / मसुदा रद्द करा\n"
+            "• *menu* / *start* — हा मुख्य मेनू पुन्हा पहा\n"
+            "• पुरावा *फोटो* किंवा *Location Pin* (📎 → Location) कधीही पाठवा"
         ),
         "hi": (
-            "*कैसे उपयोग करें:*\n"
-            "• अपनी समस्या *टेक्स्ट* या *वॉइस नोट* में भेजें (मराठी / हिंदी / English)\n"
-            "• सबूत के लिए *फोटो* और सटीक जगह के लिए *Location Pin* (📎 → Location) भेजें\n"
+            "*मुख्य मेनू:*\n"
+            "• *new* — नई शिकायत दर्ज करें (टेक्स्ट या वॉइस नोट भेजें)\n"
             "• *0* या *history* — अपनी शिकायतों का इतिहास देखें\n"
-            "• *GRV-YYYYMMDD-NNNN* — शिकायत का पूरा विवरण देखें"
+            "• *20261229-0002* या *GRV-...* — शिकायत का पूरा विवरण देखें\n"
+            "• *cancel* — चालू प्रक्रिया / ड्राफ्ट रद्द करें\n"
+            "• *menu* / *start* — यह मुख्य मेनू फिर से देखें\n"
+            "• सबूत की *फोटो* या *Location Pin* (📎 → Location) कभी भी भेजें"
         ),
         "en": (
-            "*How to use:*\n"
-            "• Describe your issue by *text* or *voice note* (Marathi / Hindi / English)\n"
-            "• Attach a *photo* or share a *Location Pin* (📎 → Location)\n"
-            "• Reply *0* or *history* — view your grievance history\n"
-            "• Send *GRV-YYYYMMDD-NNNN* — view full ticket details"
+            "*Main Menu:*\n"
+            "• *new* — File a new grievance (text or voice note: MR / HI / EN)\n"
+            "• *0* or *history* — View numbered grievance history\n"
+            "• *20261229-0002* or *GRV-...* — View full ticket details\n"
+            "• *cancel* — Cancel active draft or current action\n"
+            "• *menu* / *start* — Show this main menu anytime\n"
+            "• Attach a *photo* or *Location Pin* (📎 → Location) anytime"
         ),
     }[lk])
 
@@ -442,31 +484,51 @@ def format_submission_card(result: dict[str, Any], lang: str | None = "en") -> s
     lines.extend([
         "",
         note,
-        f"\nReply *{ticket_id}* for full details or *0* for grievance history.",
+        f"\nReply *{ticket_id}* (or *{ticket_id.removeprefix('GRV-')}*) for details.",
+        format_quick_menu_footer(lk),
     ])
     return "\n".join(lines)
 
 
-def format_history_list(tickets: list[Ticket], lang: str | None = "en") -> str:
+def format_history_list(
+    tickets: list[Ticket],
+    lang: str | None = "en",
+    *,
+    has_open_draft: bool = False,
+) -> str:
     lk = _norm_lang(lang)
     if not tickets:
-        return {
-            "mr": "तुमच्या खात्यात अजून कोणतीही तक्रार नोंदवलेली नाही. नवीन तक्रार नोंदवण्यासाठी समस्या पाठवा.",
-            "hi": "आपके खाते में अभी तक कोई शिकायत दर्ज नहीं है। नई शिकायत के लिए अपनी समस्या भेजें।",
-            "en": "You have no registered grievances yet. Send your civic issue (text or voice note) to file one.",
+        empty = {
+            "mr": "तुमच्या खात्यात अजून कोणतीही तक्रार नोंदवलेली नाही. नवीन तक्रार नोंदवण्यासाठी समस्या पाठवा किंवा *new* लिहा.",
+            "hi": "आपके खाते में अभी तक कोई शिकायत दर्ज नहीं है। नई शिकायत के लिए समस्या भेजें या *new* लिखें।",
+            "en": "You have no registered grievances yet. Send your civic issue (text or voice note) or reply *new* to file one.",
         }[lk]
+        return f"{empty}\n{format_quick_menu_footer(lk, has_open_draft=has_open_draft)}"
     header = {
         "mr": f"🕘 *तुमचा तक्रार इतिहास* ({len(tickets)})",
         "hi": f"🕘 *आपकी शिकायतों का इतिहास* ({len(tickets)})",
         "en": f"🕘 *Your Grievance History* ({len(tickets)})",
     }[lk]
     lines = [header, "━━━━━━━━━━━━━━"]
-    for t in tickets[:10]:
+    for idx, t in enumerate(tickets[:10], start=1):
         sub = t.subcategory or t.category or "Civic issue"
         loc = t.broad_location_locality or t.broad_location_taluka or ""
         loc_part = f" · {loc}" if loc else ""
-        lines.append(f"• `{t.ticket_id}` — {sub}{loc_part}\n  {_status_badge(t.status)} · {_priority_badge(t.priority_band)}")
-    lines.append("\nReply with any *GRV-...* ID to view full details.")
+        short_no = str(t.ticket_id or "").removeprefix("GRV-")
+        lines.append(
+            f"*{idx}.* `{t.ticket_id}` (no: *{short_no}*)\n"
+            f"    {sub}{loc_part}\n"
+            f"    {_status_badge(t.status)} · {_priority_badge(t.priority_band)}"
+        )
+    if len(tickets) > 10:
+        lines.append(f"\n_Showing latest 10 of {len(tickets)} grievances._")
+    hint = {
+        "mr": "\nतपशील पाहण्यासाठी *1* (क्रम क्रमांक), *20261229-0002* किंवा पूर्ण *GRV-...* पाठवा.",
+        "hi": "\nविवरण देखने के लिए *1* (क्रम संख्या), *20261229-0002* या पूरा *GRV-...* भेजें।",
+        "en": "\nReply *1* (list number), short number (e.g. *20261229-0002*), or full *GRV-...* ID to view details.",
+    }[lk]
+    lines.append(hint)
+    lines.append(format_quick_menu_footer(lk, has_open_draft=has_open_draft))
     return "\n".join(lines)
 
 
@@ -474,6 +536,8 @@ def format_ticket_details(
     ticket: Ticket,
     timeline: list[TicketTimeline] | None = None,
     lang: str | None = "en",
+    *,
+    has_open_draft: bool = False,
 ) -> str:
     lk = _norm_lang(lang or ticket.language)
     restricted = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
@@ -483,6 +547,7 @@ def format_ticket_details(
         if restricted
         else (ticket.summary_en or ticket.description_scrubbed or ticket.description or "Not specified")
     )
+    short_no = str(ticket.ticket_id or "").removeprefix("GRV-")
     lines = [
         f"📄 *Grievance Details* · `{ticket.ticket_id}`",
         "━━━━━━━━━━━━━━",
@@ -501,12 +566,26 @@ def format_ticket_details(
             lines.append(f"• *Latest Update:* {latest.reasoning[:220]} ({_fmt_ist(latest.created_at)})")
         else:
             lines.append(f"• *Latest Update:* {latest.event_type} ({_fmt_ist(latest.created_at)})")
-    if lk == "mr":
-        lines.append("\n*0* इतिहास · नवीन तक्रारीसाठी समस्या पाठवा.")
-    elif lk == "hi":
-        lines.append("\n*0* इतिहास · नई शिकायत के लिए समस्या भेजें।")
-    else:
-        lines.append("\nReply *0* for history, or describe a new civic issue anytime.")
+    if str(ticket.status or "").upper() in {"RESOLVED_PENDING_CITIZEN", "AUTO_RESOLVED_PENDING_CITIZEN"}:
+        lines.append("")
+        lines.append({
+            "mr": (
+                "*निराकरण पुष्टी करा:*\n"
+                f"• समस्या सुटली असल्यास: *confirm resolution {short_no}*\n"
+                f"• अजून समस्या असल्यास: *dispute {short_no} <कारण>*"
+            ),
+            "hi": (
+                "*समाधान की पुष्टि करें:*\n"
+                f"• समस्या हल हो गई हो तो: *confirm resolution {short_no}*\n"
+                f"• समस्या अभी भी हो तो: *dispute {short_no} <कारण>*"
+            ),
+            "en": (
+                "*Action needed — confirm resolution:*\n"
+                f"• Fixed? Reply: *confirm resolution {short_no}*\n"
+                f"• Still an issue? Reply: *dispute {short_no} <reason>*"
+            ),
+        }[lk])
+    lines.append(format_quick_menu_footer(lk, has_open_draft=has_open_draft))
     return "\n".join(lines)
 
 

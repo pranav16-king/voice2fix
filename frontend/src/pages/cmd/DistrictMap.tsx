@@ -23,12 +23,10 @@ import {
 } from 'lucide-react';
 import { divIcon, latLngBounds, type LatLngTuple } from 'leaflet';
 import {
-  CircleMarker,
   MapContainer,
   Marker,
   Polygon,
   Polyline,
-  Popup,
   TileLayer,
   Tooltip as LeafletTooltip,
   useMap,
@@ -64,7 +62,6 @@ import './district.css';
 const bounds = latLngBounds(boundaries.flatMap((a) => a.polygons.flat(2)) as LatLngTuple[]);
 const modes = [
   ['Heatmap', Flame],
-  ['Clusters', Layers],
   ['Taluka view', Map],
 ] as const;
 const options = ['Hotspots', 'Area names', 'Boundaries', 'Street map', 'Last 24 hours', 'Open only'] as const;
@@ -222,7 +219,7 @@ function MapTools({ expanded, toggle }: { expanded: boolean; toggle: () => void 
   );
 }
 
-export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }: Props) {
+export function DistrictMap({ days, initialArea, resetDays }: Props) {
   const { user } = useAuthStore();
   const themeColors = useThemeColors();
   const [now, setNow] = useState(Date.now);
@@ -305,13 +302,6 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
   const list = (
     selected === 'unmapped' ? missing : rows.filter((t) => !selected || areaFor(t) === selected)
   ).sort((a, b) => timestamp(b.created_at) - timestamp(a.created_at));
-  const linked = new Set(rows.map((t) => t.incident_id));
-  const clusters = incidents.filter((i) => !i.restricted && linked.has(i.incident_id));
-  const pins = clusters.flatMap((i) => {
-    const coords = resolveNandedCoords(i.centroid_lat, i.centroid_lng, i.location_label);
-    return coords ? [{ i, coords }] : [];
-  });
-  const clustersWithoutGps = Math.max(0, clusters.length - pins.length);
   const choose = (name: string) => setSelected(selected === name ? '' : name);
   const activeFilterCount =
     Number(mode !== 'Heatmap') +
@@ -389,10 +379,8 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
             onClick={() => setAreaPanelOpen((v) => !v)}
           >
             {areaPanelOpen ? <PanelRightClose /> : <PanelRightOpen />}
-            <span><Tr text={mode === 'Clusters' ? 'Incident clusters' : 'Area grievances'} /></span>
-            <small className="tabular-nums">
-              {mode === 'Clusters' ? clusters.length : list.length}
-            </small>
+            <span><Tr text="Area grievances" /></span>
+            <small className="tabular-nums">{list.length}</small>
           </button>
           {activeFilterCount > 0 && (
             <button
@@ -433,12 +421,6 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
               <Tr text="hidden" />)
             </span>
           </span>
-          {mode === 'Clusters' ? (
-            <span className="district-reconcile-note">
-              {clusters.length} <Tr text="clusters" /> · {pins.length} <Tr text="GPS pins" /> ·{' '}
-              {clustersWithoutGps} <Tr text="without GPS" />
-            </span>
-          ) : null}
         </div>
       </div>
 
@@ -460,10 +442,7 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                     key={key}
                     type="button"
                     aria-pressed={mode === key}
-                    onClick={() => {
-                      setMode(key);
-                      if (key === 'Clusters') setSelected('');
-                    }}
+                    onClick={() => setMode(key)}
                   >
                     <Icon />
                     <Tr text={key} />
@@ -575,13 +554,10 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                     opacity: active ? 1 : hotspot ? 0.9 : 0.65,
                     stroke: layers.Boundaries || active,
                     fillColor: active && !hotspot ? themeColors.accent : color,
-                    fillOpacity: active ? 0.45 : hotspot ? 0.42 : mode === 'Clusters' ? 0.06 : 0.08,
+                    fillOpacity: active ? 0.45 : hotspot ? 0.42 : 0.08,
                   }}
                   eventHandlers={{
-                    click: () => {
-                      if (mode === 'Clusters') setMode('Taluka view');
-                      choose(a.name);
-                    },
+                    click: () => choose(a.name),
                   }}
                 >
                   <LeafletTooltip sticky direction="top" opacity={0.95}>
@@ -590,7 +566,7 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                 </Polygon>
               );
             })}
-            {mode !== 'Clusters' && (layers['Area names'] || layers.Hotspots) && (
+            {(layers['Area names'] || layers.Hotspots) && (
               <AreaLabels
                 areas={areas}
                 choose={choose}
@@ -600,37 +576,6 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                 themeColors={themeColors}
               />
             )}
-            {mode === 'Clusters' &&
-              pins.map(({ i, coords }) => (
-                <CircleMarker
-                  key={i.incident_id}
-                  center={coords}
-                  radius={Math.max(8, i.priority_score / 5)}
-                  pathOptions={{
-                    color: themeColors.surface,
-                    fillColor: getPriorityMapColor(i.priority_score, themeColors),
-                    weight: 2,
-                    fillOpacity: 0.88,
-                  }}
-                >
-                  <Popup>
-                    <b>
-                      {i.category} · {i.location_label}
-                    </b>
-                    <p>
-                      {i.priority_band} · {i.priority_score}/100
-                    </p>
-                    <button
-                      onClick={() => {
-                        expand(false);
-                        inspect(i.incident_id);
-                      }}
-                    >
-                      <Tr text="Inspect incident" /> →
-                    </button>
-                  </Popup>
-                </CircleMarker>
-              ))}
             <MapTools expanded={expanded} toggle={() => expand(!expanded)} />
           </MapContainer>
           <span className="district-caption">
@@ -642,10 +587,10 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
           <div className="cc-head">
             <h2>
               <MapPin />
-              <Tr text={mode === 'Clusters' ? 'Incident clusters' : 'Area grievances'} />
+              <Tr text="Area grievances" />
             </h2>
             <div className="flex items-center gap-1.5">
-              <b>{mode === 'Clusters' ? clusters.length : list.length}</b>
+              <b>{list.length}</b>
               <button
                 type="button"
                 aria-label="Collapse area grievances panel"
@@ -656,36 +601,8 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
               </button>
             </div>
           </div>
-          {mode === 'Clusters' ? (
-            <>
-              <small className="tabular-nums">
-                {pins.length} <Tr text="with verified coordinates" /> · {clustersWithoutGps}{' '}
-                <Tr text="without GPS" />
-              </small>
-              <div className="district-items">
-                {clusters.map((i) => (
-                  <button key={i.incident_id} onClick={() => inspect(i.incident_id)}>
-                    <Layers />
-                    <span>
-                      {i.category}
-                      <small>
-                        {i.incident_id} · {i.location_label}
-                      </small>
-                    </span>
-                    <b>{i.priority_score}</b>
-                  </button>
-                ))}
-                {!clusters.length && (
-                  <div className="cc-empty">
-                    <Tr text="No linked incidents in this period" />
-                  </div>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <select
-                className="workspace-select"
+          <select
+            className="workspace-select"
                 aria-label="Select taluka"
                 value={selected}
                 onChange={(e) => setSelected(e.target.value)}
@@ -717,8 +634,6 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                   {missing.length} <Tr text="without a matching taluka" /> →
                 </button>
               )}
-            </>
-          )}
         </aside>
         )}
       </div>

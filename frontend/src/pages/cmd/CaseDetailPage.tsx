@@ -18,12 +18,11 @@ import {
 import { useAuthStore } from '../../store/auth';
 import { getApiErrorMessage } from '../../api/client';
 import { ErrorBanner, PriorityChip } from '../../components/cmd/CommandPrimitives';
-import { ActorBadge, Button, SkeletonCard, StatusChip } from '../../components/ui/Primitives';
+import { Button, SkeletonCard, StatusChip } from '../../components/ui/Primitives';
 import { formatSlaCountdown } from '../../utils/formatters';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { CaseSelector } from './case/CaseSelector';
 import { closed, getCase, humanize, restricted, urlFor, utc } from './case/model';
-import { TraceLink } from './case/shared';
 import { Overview } from './case/Overview';
 import { ActionMenu } from './case/Actions';
 import './case/workspace.css';
@@ -122,7 +121,6 @@ function Workspace({ id, section }: { id: string; section: string }) {
             </div>
           </div>
           <div className="case-buttons">
-            <TraceLink url={c.trace_url} />
             <Button
               variant="secondary"
               size="sm"
@@ -146,17 +144,11 @@ function Workspace({ id, section }: { id: string; section: string }) {
           )}
           {c.incident_id && (
             <Link
-              className="case-textlink"
+              className="case-textlink case-incident-link"
               to={'/cmd/duplicates?incident=' + encodeURIComponent(c.incident_id)}
             >
               {c.incident_id}
             </Link>
-          )}
-          {c.last_actor && (
-            <span className="case-actor">
-              <Tr text="Last action" />
-              <ActorBadge actor={c.last_actor} />
-            </span>
           )}
         </div>
         {restricted(c) && (
@@ -175,12 +167,14 @@ function Workspace({ id, section }: { id: string; section: string }) {
           </div>
         )}
       </header>
-      <div className="case-toolbar">
-        <nav aria-label="Case sections">
+      <div className="case-nav-shell">
+        <nav className="case-tabs-bar" aria-label="Case sections">
           {tabs.map(([key, label, Icon]) => (
             <Link key={key} to={urlFor(id, key)} aria-current={key === section ? 'page' : undefined}>
               <Icon />
-              <Tr text={label} />
+              <span>
+                <Tr text={label} />
+              </span>
             </Link>
           ))}
         </nav>

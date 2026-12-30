@@ -150,13 +150,32 @@
   font-size: 11.5px;
 }
 .district-filters-drawer .cc-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
   align-self: flex-start;
   flex-wrap: wrap;
 }
 .district-filters-drawer .cc-switch button {
-  height: 32px;
-  padding-inline: 11px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  height: auto;
+  padding: 6px 12px;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.district-filters-drawer .cc-switch button svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 .district-filters-fields {
   display: grid;

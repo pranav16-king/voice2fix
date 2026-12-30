@@ -1,30 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
 import {
-  Sparkles,
   Activity,
   BrainCircuit,
-  ClipboardList,
   Gauge,
-  GitBranch,
   Layers,
   Radar,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
-import { apiClient } from '../../../api/client';
-import type { IncidentCluster, TraceDirectoryItem, TraceSpanNode } from '../../../api/types';
+import { apiClient, getApiErrorMessage } from '../../../api/client';
+import type { IncidentCluster } from '../../../api/types';
 import { Button, SkeletonCard } from '../../../components/ui/Primitives';
 import { Tr } from '../../../i18n/TranslatorProvider';
 import { formatConfidence, formatPercent } from '../../../utils/formatters';
-import { decision, eligibility, humanize, when, type CaseRecord } from './model';
-import { Facts, Panel, TraceLink } from './shared';
+import { decision, eligibility, humanize, type CaseRecord } from './model';
+import { Facts, Panel } from './shared';
 
 type Scope = readonly unknown[];
-type Span = TraceSpanNode & {
-  input_summary?: string;
-  output_summary?: string;
-  status?: string;
-  token_usage?: number;
-};
 type Risk = {
   risk?: number;
   band?: string;
@@ -49,8 +41,7 @@ function PolicyPreview({ c, scope }: { c: CaseRecord; scope: Scope }) {
     retry: false,
     gcTime: 0,
     queryFn: async ({ signal }) => {
-      // The evaluation API persists when config_override is absent or null.
-      // An empty override uses the configured rules without updating this ticket.
+      // Empty config_override runs live evaluation without overwriting the recorded decision.
       const { data } = await apiClient.post<Preview>(
         '/policy/evaluate/' + encodeURIComponent(c.ticket_id),
         { config_override: {} },
@@ -63,7 +54,7 @@ function PolicyPreview({ c, scope }: { c: CaseRecord; scope: Scope }) {
   const result = preview.data;
   return (
     <section className="case-panel">
-      <div className="case-top">
+      <div className="case-preview-bar">
         <div>
           <h2>
             <Sparkles />
@@ -88,7 +79,7 @@ function PolicyPreview({ c, scope }: { c: CaseRecord; scope: Scope }) {
         </small>
       ) : preview.error ? (
         <p role="alert" className="text-block">
-          <Tr text="Analysis unavailable. Try again. The recorded decision is unchanged." />
+          {getApiErrorMessage(preview.error, 'Analysis unavailable. Try again. The recorded decision is unchanged.')}
         </p>
       ) : (
         result && (
@@ -98,7 +89,8 @@ function PolicyPreview({ c, scope }: { c: CaseRecord; scope: Scope }) {
                 ['Preview decision', humanize(result.decision)],
                 ['Applied rule', result.rule_applied],
                 ['Confidence estimate', formatPercent(result.confidence?.final)],
-                ['Priority score', result.priority?.score],
+                ['Intake / Category / RAG', `${formatPercent(result.confidence?.intake)} · ${formatPercent(result.confidence?.category_match)} · ${formatPercent(result.confidence?.rag)}`],
+                ['Priority score', result.priority?.score != null ? `${result.priority.score} / 100` : null],
                 ['Model', result.model],
               ]}
             />
@@ -118,7 +110,8 @@ function PolicyPreview({ c, scope }: { c: CaseRecord; scope: Scope }) {
   );
 }
 
-function Priority({ c }: { c: CaseRecord }) {
+function PriorityAndDecision({ c }: { c: CaseRecord }) {
+  const p = c.policy_decision;
   const hasV2 = c.priority_factors?.safety_risk != null || c.priority_factors?.service_impact != null;
   const factors = hasV2
     ? ([
@@ -134,8 +127,9 @@ function Priority({ c }: { c: CaseRecord }) {
       ] as const);
   const reasons = c.priority_reasons ?? c.analysis_snapshot?.priority_reasons ?? [];
   const unknowns = c.unknown_factors ?? c.analysis_snapshot?.unknown_factors ?? [];
+
   return (
-    <Panel icon={Gauge} title="Holistic priority breakdown">
+    <Panel icon={Gauge} title="Priority & decision" ai>
       <div className="case-score">
         <div>
           {factors.map(([key, label, weight]) => {
@@ -158,14 +152,34 @@ function Priority({ c }: { c: CaseRecord }) {
           </small>
           <strong>{c.priority_score ?? '—'} / 100</strong>
           <b>{humanize(c.priority_band)}</b>
-          {c.policy_version && <small>{c.policy_version}</small>}
         </div>
       </div>
+
+      <Facts
+        rows={[
+          ['Recommended action', decision(c)],
+          ['Final confidence', formatPercent(p?.confidence?.final)],
+          ['Auto-resolution', eligibility(c)],
+          ...(c.sentiment?.label
+            ? ([
+                [
+                  'Sentiment · AI estimate',
+                  `${humanize(c.sentiment.label)} · ${formatConfidence(c.sentiment.score)}`,
+                ],
+              ] as [string, string][])
+            : []),
+        ]}
+      />
+
       {reasons.length > 0 && (
         <div className="case-rationale">
-          <h3><Tr text="Priority reasons" /></h3>
+          <h3>
+            <Tr text="Priority reasons" />
+          </h3>
           <ul>
-            {reasons.map((r, i) => <li key={i}>{r}</li>)}
+            {reasons.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
           </ul>
         </div>
       )}
@@ -174,97 +188,35 @@ function Priority({ c }: { c: CaseRecord }) {
           <Tr text="Unknown factors (not assumed):" /> {unknowns.join(' · ')}
         </small>
       )}
-      <small>
-        <Tr text="Duplicate report counts do not affect priority." />
-      </small>
     </Panel>
   );
 }
 
-function Inspector({ c, scope }: { c: CaseRecord; scope: Scope }) {
-  const trace = useQuery({
-    queryKey: [...scope, 'trace'],
-    queryFn: async ({ signal }) => {
-      const { data } = await apiClient.get<{ traces: TraceDirectoryItem[] }>('/traces', {
-        params: { ticket_id: c.ticket_id },
-        signal,
-      });
-      return (
-        data.traces?.find((t) => t.ticket_id === c.ticket_id && (!c.trace_id || t.trace_id === c.trace_id)) ??
-        null
-      );
-    },
-    staleTime: 60000,
-    retry: false,
-  });
-  const spans: Span[] = trace.data?.spans ?? [];
+function ClassificationAndPolicy({ c }: { c: CaseRecord }) {
   const p = c.policy_decision;
   return (
-    <Panel
-      icon={GitBranch}
-      title="Agent execution"
-      action={<TraceLink url={trace.data?.langfuse_url ?? c.trace_url} />}
-    >
-      {trace.isLoading ? (
-        <SkeletonCard lines={2} />
-      ) : trace.error ? (
-        <Button size="sm" variant="secondary" onClick={() => void trace.refetch()}>
-          Trace unavailable · Retry
-        </Button>
-      ) : spans.length === 0 ? (
-        <small>
-          <Tr text="No agent trace was recorded for this case." />
-        </small>
-      ) : (
-        <div className="case-spans">
-          {spans.map((span, i) => (
-            <details key={span.span_id ?? i}>
-              <summary>
-                <em>{String(i + 1).padStart(2, '0')}</em>
-                <span>
-                  <b>{humanize(span.agent || span.name)}</b>
-                  <small>
-                    {span.status || humanize(span.name)}
-                    {span.duration_ms != null ? ' · ' + span.duration_ms + ' ms' : ''}
-                  </small>
-                </span>
-              </summary>
-              <Facts
-                rows={[
-                  ['Event', span.name],
-                  ['Timestamp', when(span.timestamp)],
-                  ['Actor', span.actor],
-                  ['Status', span.status],
-                  ['Duration', span.duration_ms != null ? span.duration_ms + ' ms' : null],
-                  ['Model', span.model],
-                  ['Tokens', typeof span.token_usage === 'number' ? span.token_usage : null],
-                  ['Confidence', formatPercent(span.confidence)],
-                  ['Policy rule', span.rule_applied],
-                  ['Input summary', span.input_summary],
-                  ['Output summary', span.output_summary || span.reasoning],
-                  ['Span ID', span.span_id],
-                ]}
-              />
-            </details>
-          ))}
-        </div>
+    <Panel icon={ShieldCheck} title="Classification & policy">
+      <Facts
+        rows={[
+          ['Category', [c.category, c.subcategory].filter(Boolean).join(' · ')],
+          ['Category ID', c.category_id],
+          ['Department', c.department],
+          ['Language', c.language?.toUpperCase()],
+          ['Applied rule', p?.rule_applied],
+          ['Sensitive / Identity', `${c.sensitive ? 'Yes' : 'No'} · ${c.identity_hiding ? 'Yes' : 'No'}`],
+          ['Intake confidence', formatPercent(p?.confidence?.intake)],
+          ['Category match', formatPercent(p?.confidence?.category_match)],
+          ['RAG support', formatPercent(p?.confidence?.rag)],
+        ]}
+      />
+      {(p?.reasoning || p?.rule_text) && (
+        <div className="case-rationale">{p.reasoning || p.rule_text}</div>
       )}
-      <div className="case-meta">
-        <b>
-          <Tr text="Policy model" />
-        </b>{' '}
-        {p?.model || '—'}{' '}
-        <b>
-          <Tr text="Trace ID" />
-        </b>{' '}
-        {trace.data?.trace_id || c.trace_id || '—'}
-      </div>
     </Panel>
   );
 }
 
 export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) {
-  const p = c.policy_decision;
   const incident = useQuery({
     queryKey: [...scope, 'incident', c.incident_id],
     enabled: !!c.incident_id,
@@ -280,7 +232,6 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
     },
   });
   const member = incident.data?.members?.find((m) => m.ticket_id === c.ticket_id);
-  // This endpoint can calculate a missing assessment, so invoke only by explicit request.
   const risk = useQuery({
     queryKey: [...scope, 'sla'],
     enabled: false,
@@ -294,67 +245,16 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
       ).data,
   });
   const r = risk.data;
+
   return (
-    <>
+    <div className="case-analysis-minimal">
       <PolicyPreview c={c} scope={scope} />
+
       <div className="case-two">
-        <div className="case-stack">
-          <Panel icon={BrainCircuit} title="AI decision summary" ai>
-            <Facts
-              rows={[
-                ['Final confidence', formatPercent(p?.confidence?.final)],
-                [
-                  'Priority',
-                  c.priority_score != null
-                    ? c.priority_score + ' / 100 · ' + humanize(c.priority_band)
-                    : null,
-                ],
-                [
-                  'Sentiment · AI estimate',
-                  c.sentiment?.label
-                    ? humanize(c.sentiment.label) + ' · ' + formatConfidence(c.sentiment.score)
-                    : null,
-                ],
-                ['Recommended action', decision(c)],
-                ['Auto-resolution', eligibility(c)],
-              ]}
-            />
-          </Panel>
-          <Panel icon={ClipboardList} title="Classification analysis">
-            <Facts
-              rows={[
-                ['Language', c.language?.toUpperCase()],
-                ['Category', c.category],
-                ['Subcategory', c.subcategory],
-                ['Category master', c.category_id],
-                ['Department', c.department],
-                ['Location', c.location],
-                ['Intake confidence', formatPercent(p?.confidence?.intake)],
-                ['Category match', formatPercent(p?.confidence?.category_match)],
-                ['Case memory confidence', formatPercent(p?.confidence?.rag)],
-              ]}
-            />
-          </Panel>
-        </div>
-        <div className="case-stack">
-          <Priority c={c} />
-          <Panel icon={ShieldCheck} title="Policy gate analysis">
-            <Facts
-              rows={[
-                ['Applied rule', p?.rule_applied],
-                ['Sensitive', c.sensitive ? 'Yes' : 'No'],
-                ['Identity hiding', c.identity_hiding ? 'Yes' : 'No'],
-                ['Configured SLA', c.sla_days != null ? c.sla_days + ' d' : null],
-                ['Policy decision', humanize(p?.decision)],
-              ]}
-            />
-            {(p?.reasoning || p?.rule_text) && (
-              <div className="case-rationale">{p.reasoning || p.rule_text}</div>
-            )}
-          </Panel>
-        </div>
+        <PriorityAndDecision c={c} />
+        <ClassificationAndPolicy c={c} />
       </div>
-      <Inspector c={c} scope={scope} />
+
       <div className="case-two">
         <Panel icon={Layers} title="Duplicate analysis">
           {!c.incident_id ? (
@@ -397,8 +297,8 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
           }
         >
           {risk.error ? (
-            <p role="alert">
-              <Tr text="Risk assessment unavailable. Try again." />
+            <p role="alert" className="text-block">
+              {getApiErrorMessage(risk.error, 'Risk assessment unavailable. Try again.')}
             </p>
           ) : r && r.risk != null ? (
             <>
@@ -407,7 +307,7 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
                   ['Breach probability', formatPercent(r.risk)],
                   ['Risk level', humanize(r.band)],
                   ['Data confidence', formatPercent(r.data_confidence)],
-                  ['Estimated delay', r.estimated_delay_days != null ? r.estimated_delay_days + ' d' : null],
+                  ['Estimated delay', r.estimated_delay_days != null ? `${r.estimated_delay_days} d` : null],
                   ['Model', r.model],
                 ]}
               />
@@ -417,11 +317,6 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
                 </small>
               )}
               <p>{r.explanation || r.basis_text}</p>
-              {r.multipliers?.map((m) => (
-                <small key={m.signal}>
-                  {m.reason} · ×{m.factor}
-                </small>
-              ))}
             </>
           ) : (
             <small>
@@ -430,6 +325,6 @@ export default function Analysis({ c, scope }: { c: CaseRecord; scope: Scope }) 
           )}
         </Panel>
       </div>
-    </>
+    </div>
   );
 }

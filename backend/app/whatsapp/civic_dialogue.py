@@ -13,7 +13,16 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-_ID = re.compile(r"\bGRV-(?:\d{8}-\d{4}|\d{4}-\d{3,6})\b", re.I)
+_ID = re.compile(r"\b(?:GRV-)?(\d{8}-\d{4})\b|\b(GRV-\d{4}-\d{3,6})\b", re.I)
+
+
+def _extract_ids(text: str) -> list[str]:
+    out: list[str] = []
+    for m in _ID.finditer(text or ""):
+        val = f"GRV-{m.group(1)}" if m.group(1) else m.group(2).upper()
+        if val not in out:
+            out.append(val)
+    return out
 _CONFIRM = re.compile(r"^(confirm action|confirm request|पुष्टी करतो|कार्रवाई की पुष्टि करें)[.!\s]*$", re.I)
 _CANCEL = re.compile(r"^(cancel action|cancel request|विनंती रद्द करा|अनुरोध रद्द करें)[.!\s]*$", re.I)
 _IST = ZoneInfo("Asia/Kolkata")
@@ -38,7 +47,7 @@ def classify_request(text: str) -> Request | None:
     raw = text.strip()
     if not raw:
         return None
-    ids = list(dict.fromkeys(m.group().upper() for m in _ID.finditer(raw)))
+    ids = _extract_ids(raw)
     if len(ids) > 1:
         return Request("choose_ticket")
     tid = ids[0] if ids else None
@@ -175,7 +184,7 @@ def handle_civic_dialogue(db: Any, user: Any, session: Any, text: str, lang: str
     waiting = state.get("civic_waiting")
     if isinstance(waiting, dict):
         kind = str(waiting.get("kind") or "")
-        ids = list(dict.fromkeys(m.group().upper() for m in _ID.finditer(raw)))
+        ids = _extract_ids(raw)
         if req is None and waiting.get("step") == "ticket" and len(ids) == 1:
             req = Request(kind, ids[0], str(waiting.get("detail") or ""))
         elif (req is None or (req.kind == kind and not req.ticket_id)) and waiting.get("step") == "detail" and 3 <= len(raw) <= 600:

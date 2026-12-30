@@ -121,7 +121,7 @@ export function ActionMenu({ c, full, onSaved }: { c: CaseRecord; full: boolean;
     setLevel('L2');
     mutation.reset();
   };
-  const buttons = actions.map(([key, label, Icon]) => {
+  const renderActionButton = ([key, label, Icon]: (typeof actions)[number]) => {
     if (key === 'reveal-identity' && !privileged) return null;
     return (
       <Button
@@ -135,11 +135,20 @@ export function ActionMenu({ c, full, onSaved }: { c: CaseRecord; full: boolean;
         <Tr text={label} />
       </Button>
     );
-  });
+  };
+  const primaryButtons = actions
+    .filter(([key]) => key !== 'escalate' && key !== 'reveal-identity')
+    .map(renderActionButton);
+  const sensitiveButtons = actions
+    .filter(([key]) => key === 'escalate' || key === 'reveal-identity')
+    .map(renderActionButton);
   const history = c.timeline.filter((e) => e.actor === 'HUMAN' || e.actor === 'DEPARTMENT').reverse();
   return (
     <>
-      <div className="case-buttons">{buttons}</div>
+      <div className="case-actions-bar" role="toolbar" aria-label="Officer actions">
+        <div className="case-buttons">{primaryButtons}</div>
+        <div className="case-buttons case-buttons-end">{sensitiveButtons}</div>
+      </div>
       {full && (
         <div className="case-action-body">
           <div className="case-two">

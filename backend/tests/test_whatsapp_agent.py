@@ -360,9 +360,36 @@ def test_linked_profile_welcome_and_all_five_draft_options_work(wa_app):
             ))
             db.commit()
             await handle_whatsapp_webhook(db, _text_webhook("WA-HIST", "0"), client=fake_wa)
+            hist_reply = fake_wa.sent[-1][1]
+            assert "*1.*" in hist_reply and "GRV-20261228-0042" in hist_reply
+            assert "*new*" in hist_reply and "*cancel*" in hist_reply and "*menu*" in hist_reply
+            # Reply by list index "1" right after history
+            await handle_whatsapp_webhook(db, _text_webhook("WA-DET-IDX", "1"), client=fake_wa)
+            assert "CIDCO" in fake_wa.sent[-1][1] and "Water Supply Department" in fake_wa.sent[-1][1]
+            # Reply by short number without GRV- prefix
+            await handle_whatsapp_webhook(db, _text_webhook("WA-DET-SHORT", "20261228-0042"), client=fake_wa)
+            assert "CIDCO" in fake_wa.sent[-1][1] and "Water Supply Department" in fake_wa.sent[-1][1]
+            # Reply by 4-digit tail when unique
+            await handle_whatsapp_webhook(db, _text_webhook("WA-DET-TAIL", "0042"), client=fake_wa)
             assert "GRV-20261228-0042" in fake_wa.sent[-1][1]
+            # Full GRV-... lookup still works
             await handle_whatsapp_webhook(db, _text_webhook("WA-DET", "GRV-20261228-0042"), client=fake_wa)
             assert "CIDCO" in fake_wa.sent[-1][1] and "Water Supply Department" in fake_wa.sent[-1][1]
+            # Bare cancel & menu when no draft is active
+            await handle_whatsapp_webhook(db, _text_webhook("WA-CANCEL-IDLE", "cancel"), client=fake_wa)
+            assert "no active draft" in fake_wa.sent[-1][1].lower()
+            assert "*menu*" in fake_wa.sent[-1][1]
+            await handle_whatsapp_webhook(db, _text_webhook("WA-MENU-BTN", "main menu"), client=fake_wa)
+            assert "Main Menu" in fake_wa.sent[-1][1]
+            # Human-readable RESOLVED_PENDING_CITIZEN label + confirm/dispute shortcuts
+            db.get(Ticket, "GRV-20261228-0042").status = "RESOLVED_PENDING_CITIZEN"
+            db.commit()
+            await handle_whatsapp_webhook(db, _text_webhook("WA-RES-CARD", "20261228-0042"), client=fake_wa)
+            res_card = fake_wa.sent[-1][1]
+            assert "RESOLVED_PENDING_CITIZEN" not in res_card
+            assert "Awaiting Your Confirmation" in res_card
+            assert "confirm resolution 20261228-0042" in res_card
+            assert "dispute 20261228-0042" in res_card
 
             # 11. RAG helper uses real retrieve_category_candidates(db, q, q, limit=2) signature
             from app.whatsapp.agent import _rag_category_hint
