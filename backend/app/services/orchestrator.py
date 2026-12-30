@@ -32,6 +32,7 @@ from app.db.models import (
     WorkOrderDependency,
     WorkOrderEvidence,
 )
+from app.services import tasks as task_engine, work_order_bridge
 from app.services.multi_issue_extractor import (
     CANONICAL_CATEGORY_TO_ID,
     ID_TO_CANONICAL_CATEGORY,
@@ -2061,6 +2062,8 @@ def assign_work_order(
     if cur not in {STATUS_READY, STATUS_ASSIGNED, STATUS_REOPENED}:
         raise OrchestrationError(f"Work order in status '{cur}' cannot be assigned.", 409)
 
+    if department_id and department_id != wo.department_id and work_order_bridge.is_linked(ticket.ticket_id, wo.work_order_id):
+        raise OrchestrationError("Move this work with a task transfer, so the other department can accept it.", 409)
     if department_id:
         if actor_role == "department" and department_id != actor_dept:
             raise OrchestrationError("Department officers cannot reassign work orders to another department.", 403)
@@ -2626,6 +2629,7 @@ def close_parent_grievance(
     from app.services.tasks import has_incomplete_tasks
     from app.services.field_verification import blocks_resolution
 
+    work_order_bridge.sync(db, ticket.ticket_id)  # waivers above must reach the tasks first
     if has_incomplete_tasks(ticket.ticket_id):
         raise OrchestrationError(
             f"Cannot close grievance '{ticket.ticket_id}'; incomplete coordinated departmental tasks remain.",
@@ -2636,6 +2640,7 @@ def close_parent_grievance(
         raise OrchestrationError(blocked_ev, 409)
 
     clean_res, _ = redact_text((resolution_text or note or "").strip())
+    work_order_bridge.approve_on_close(db, ticket, actor=actor, note=clean_res or "All departmental work verified.")
     prev_status = ticket.orchestration_status
     ticket.status = "CLOSED"
     ticket.orchestration_status = "CLOSED"

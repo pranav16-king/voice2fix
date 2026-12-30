@@ -154,7 +154,9 @@ def _dependency_satisfied(dependency: dict[str, Any]) -> bool:
 
 def waiting_on(doc: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
     by_id = {t["task_id"]: t for t in doc["tasks"]}
-    return [by_id[d] for d in task["depends_on"] if d in by_id and not _dependency_satisfied(by_id[d])]
+    early = set(task.get("released_on_submit") or [])  # work-order links released on submission
+    return [by_id[d] for d in task["depends_on"] if d in by_id and not _dependency_satisfied(by_id[d])
+            and not (d in early and by_id[d]["status"] == UNDER_REVIEW)]
 
 
 def _recalculate(doc: dict[str, Any], events: list[dict], actor: User | None) -> None:
@@ -322,6 +324,7 @@ def _publish(db: Session, ticket: Ticket, doc: dict[str, Any], events: list[dict
     db.commit()
     if notices:
         _flows().update_one({"_id": ticket.ticket_id}, {"$push": {"notifications": {"$each": notices}}})
+    work_order_bridge.project(db, ticket, doc)
 
 
 # --- Creating tasks -----------------------------------------------------------------------
@@ -367,9 +370,16 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
             title = (spec.get("title") or (row.subcategory if row else "") or "").strip()
             if not title:
                 raise TaskError("Every task needs a title.", 422)
-            same = next((t for t in doc["tasks"] if t["status"] != CANCELLED and t["department_id"] == department.department_id
-                         and t["title"].casefold() == title.casefold()), None)
+            linked = spec.get("work_order_id")
+            same = next((t for t in doc["tasks"] if linked and t.get("work_order_id") == linked), None) or next(
+                (t for t in doc["tasks"] if t["status"] != CANCELLED and t["department_id"] == department.department_id
+                 and not (linked and t.get("work_order_id"))
+                 and (t["title"].casefold() == title.casefold()
+                      or (linked and row is not None and t.get("category_id") == row.category_id))), None)
             if same is not None:  # idempotent: the same work is never created twice
+                if linked and not same.get("work_order_id"):
+                    same["work_order_id"] = linked
+                    _event(events, "TASK_LINKED", actor, f"{same['title']} linked to work order {linked}.", same)
                 keys[spec.get("key") or title] = same["task_id"]
                 continue
             owner = _owner_for(db, department.department_id, spec.get("owner_user_id"))
@@ -405,6 +415,7 @@ def create_tasks(db: Session, ticket: Ticket, specs: list[dict[str, Any]], *, ac
                 "verified_by": None,
                 "loop_reset_at": None,
                 "overdue_flagged": None,
+                "work_order_id": linked,
             }
             doc["tasks"].append(task)
             keys[spec.get("key") or title] = task["task_id"]
@@ -1008,4 +1019,4 @@ def citizen_view(ticket: Ticket) -> dict[str, Any]:
     }
 
 
-from app.services import parent_case  # noqa: E402 - the two modules use each other
+from app.services import parent_case, work_order_bridge  # noqa: E402 - these modules use each other

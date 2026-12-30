@@ -122,7 +122,10 @@ def on_submitted(db: Session, ticket_id: str) -> None:
         if ticket is None:
             return
         specs = engine.suggest(db, ticket)
-        automatic = get_settings().parent_auto_orchestrate and not (ticket.sensitive or ticket.restricted)
+        # an orchestrated grievance already has a task for each of its work orders
+        mirrored = any(t.get("work_order_id") for t in (engine.load(ticket_id) or {}).get("tasks", []))
+        automatic = (not mirrored and get_settings().parent_auto_orchestrate
+                     and not (ticket.sensitive or ticket.restricted))
         if automatic and len({s["department_id"] for s in specs}) > 1:
             engine.create_tasks(db, ticket, specs, actor=None)
         sync_ticket(db, ticket, engine.load(ticket_id))
