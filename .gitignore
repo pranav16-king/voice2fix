@@ -53,10 +53,10 @@ pnpm-debug.log*
 *.db
 *.sqlite
 *.sqlite3
-Team_Name/01_Source_Code/Backend/data/
-Team_Name/01_Source_Code/Backend/models/
-Team_Name/01_Source_Code/Backend/assets/voice_reference/*.wav
-Team_Name/01_Source_Code/Backend/assets/voice_reference/*.pt
+Voice2Fix/01_Source_Code/Backend/data/
+Voice2Fix/01_Source_Code/Backend/models/
+Voice2Fix/01_Source_Code/Backend/assets/voice_reference/*.wav
+Voice2Fix/01_Source_Code/Backend/assets/voice_reference/*.pt
 *.tsbuildinfo
 
 # OS & Editor artifacts
