@@ -65,6 +65,96 @@ def _generate_audit_id() -> str:
     return f"AUD-{uuid.uuid4().hex[:12].upper()}"
 
 
+def verify_audit_chain(db: Session) -> dict[str, Any]:
+    """Verify stored entry hashes and links; reports internal chain breaks without mutating records."""
+    rows = db.query(AuditLog).all()
+    if not rows:
+        return {"status": "EMPTY", "valid": True, "checked_count": 0, "first_invalid_audit_id": None}
+
+    by_hash: dict[str, AuditLog] = {}
+    by_prev_hash: dict[str, list[AuditLog]] = {}
+    genesis: list[AuditLog] = []
+    for row in rows:
+        if not row.entry_hash or not row.prev_hash:
+            return {
+                "status": "INVALID", "valid": False, "checked_count": 0,
+                "first_invalid_audit_id": row.audit_id, "reason": "missing_hash_fields",
+            }
+        if row.entry_hash in by_hash:
+            return {
+                "status": "INVALID", "valid": False, "checked_count": 0,
+                "first_invalid_audit_id": row.audit_id, "reason": "duplicate_entry_hash",
+            }
+        by_hash[row.entry_hash] = row
+        by_prev_hash.setdefault(row.prev_hash, []).append(row)
+        if row.prev_hash == "GENESIS":
+            genesis.append(row)
+    if len(genesis) != 1:
+        return {
+            "status": "INVALID", "valid": False, "checked_count": 0,
+            "first_invalid_audit_id": genesis[1].audit_id if len(genesis) > 1 else rows[0].audit_id,
+            "reason": "expected_one_genesis_entry",
+        }
+
+    current = genesis[0]
+    seen: set[str] = set()
+    checked = 0
+    while current is not None:
+        if current.audit_id in seen:
+            return {
+                "status": "INVALID", "valid": False, "checked_count": checked,
+                "first_invalid_audit_id": current.audit_id, "reason": "cycle_detected",
+            }
+        seen.add(current.audit_id)
+        timestamp = current.timestamp
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        canonical = json.dumps(
+            {
+                "audit_id": current.audit_id,
+                "actor": current.actor,
+                "actor_id": current.actor_id,
+                "agent": current.agent,
+                "model": current.model,
+                "confidence": current.confidence,
+                "timestamp": timestamp.isoformat(),
+                "reasoning": current.reasoning,
+                "action": current.action,
+                "ticket_id": current.ticket_id,
+                "incident_id": current.incident_id,
+                "rule_applied": current.rule_applied,
+                "tool": current.tool,
+                "input_hash": current.input_hash,
+                "output_ref": current.output_ref,
+                "trace_id": current.trace_id,
+                "prev_hash": current.prev_hash,
+            },
+            sort_keys=True,
+        )
+        actual_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if actual_hash != current.entry_hash:
+            return {
+                "status": "INVALID", "valid": False, "checked_count": checked,
+                "first_invalid_audit_id": current.audit_id, "reason": "entry_hash_mismatch",
+            }
+        checked += 1
+        children = by_prev_hash.get(current.entry_hash, [])
+        if len(children) > 1:
+            return {
+                "status": "INVALID", "valid": False, "checked_count": checked,
+                "first_invalid_audit_id": children[1].audit_id, "reason": "chain_branch_detected",
+            }
+        current = children[0] if children else None
+
+    if checked != len(rows):
+        disconnected = next(row for row in rows if row.audit_id not in seen)
+        return {
+            "status": "INVALID", "valid": False, "checked_count": checked,
+            "first_invalid_audit_id": disconnected.audit_id, "reason": "disconnected_chain_entry",
+        }
+    return {"status": "VALID", "valid": True, "checked_count": checked, "first_invalid_audit_id": None}
+
+
 def record_audit(
     db: Session,
     entry: AuditEntrySchema | dict[str, Any],

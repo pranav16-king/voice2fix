@@ -1063,6 +1063,7 @@ def citizen_view(ticket: Ticket) -> dict[str, Any]:
                 "title": t["title"],
                 "department": t["department"],
                 "status": {COMPLETED: "COMPLETED", IN_PROGRESS: "IN_PROGRESS", UNDER_REVIEW: "IN_PROGRESS", BLOCKED: "WAITING"}.get(t["status"], "PENDING"),
+                "deadline": t.get("deadline"),
                 "waiting_for": [p["department"] for p in waiting_on(doc, t)],
             }
             for t in tasks

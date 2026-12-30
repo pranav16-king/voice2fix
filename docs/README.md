@@ -78,6 +78,8 @@ OmniVoice is disabled by default. To enable voice cloning, install the upstream 
 
 ## Documentation
 
+- [Advanced platform audit and implementation reports](voice2fix-advanced/EXISTING_SYSTEM_AUDIT.md)
+
 - [Implementation and operations guide](docs/implementation-and-operations.md)
 - [Problem statement](PROBLEM_STATEMENT.md)
 - [Architecture](architecture-mermaid.md)
@@ -89,3 +91,8 @@ OmniVoice is disabled by default. To enable voice cloning, install the upstream 
 - [Agent 4 duplicate grouping](docs/agent%204/duplicate-grouping-agent-details.md)
 - [Agent 5 predictive SLA](docs/agent%205/predictive-sla-agent-details.md)
 - [Agent 6 action gateway](docs/agent%206/tool-use-action-agent-details.md)
+## Advanced grievance platform review
+
+- [Requirements and implementation matrix](voice2fix-advanced/FEATURE_REQUIREMENT_MATRIX.md)
+- [Test execution results and limits](voice2fix-advanced/TEST_EXECUTION_REPORT.md)
+- [Related feature roadmap](voice2fix-advanced/RELATED_FEATURES_ROADMAP.md)

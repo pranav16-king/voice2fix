@@ -161,6 +161,8 @@ class Settings(BaseSettings):
     # Reports this close together are one incident; this far apart they are clearly separate.
     hotspot_burst_window_days: int = Field(default=7, ge=1, le=90)
     hotspot_distinct_gap_days: int = Field(default=30, ge=2, le=365)
+    repair_durability_window_days: int = Field(default=30, ge=1, le=365)
+    repair_reinspection_sla_hours: int = Field(default=24, ge=1, le=720)
 
     # Civic Impact Intelligence: demonstration weights and bands, not official standards
     civic_weight_severity: float = Field(default=0.30, ge=0)

@@ -373,7 +373,9 @@ export async function fetchCaseDetail(ticketId: string): Promise<CaseDetail> {
       file_uri: asStr(obj.file_uri ?? obj.url),
       thumbnail_uri: obj.thumbnail_uri ? asStr(obj.thumbnail_uri) : null,
       content_type: obj.content_type ? asStr(obj.content_type) : undefined,
-      vision_note: obj.vision_note ? (obj.vision_note as AiPhotoCheck) : null,
+      vision_note: (obj.vision_note ?? obj.vision_note_json)
+        ? ((obj.vision_note ?? obj.vision_note_json) as AiPhotoCheck)
+        : null,
     };
   });
 
@@ -389,6 +391,7 @@ export async function fetchCaseDetail(ticketId: string): Promise<CaseDetail> {
           checked_at: asObj(aiPhotoRaw).checked_at ? asStr(asObj(aiPhotoRaw).checked_at) : undefined,
         }
       : null;
+  const nextActionRaw = root.next_action ?? ticketObj.next_action;
 
   const revealedRaw = asObj(root.revealed_identity ?? ticketObj.revealed_identity);
   const hasRevealed = Object.keys(revealedRaw).length > 0;
@@ -509,6 +512,9 @@ export async function fetchCaseDetail(ticketId: string): Promise<CaseDetail> {
         ? asStr(ticketObj.after_photo_url ?? workOrderObj.after_photo_url)
         : null,
     ai_photo_check: aiPhotoCheck,
+    next_action: nextActionRaw && typeof nextActionRaw === 'object'
+      ? (nextActionRaw as CaseDetail['next_action'])
+      : null,
     attachments,
     timeline: timelineRaw.map(normTimelineEvent),
     created_at: asStr(ticketObj.created_at, new Date().toISOString()),

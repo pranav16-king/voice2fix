@@ -35,6 +35,7 @@ from app.core.audit import log_ai_audit, log_human_audit
 from app.core.database import get_db
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
+from app.services.civic_vision import analyze_civic_photo
 from app.agents.intake.draft_commands import draft_command
 from app.core.rbac import STAFF_ROLES, get_current_user
 from app.db.models import Attachment, CategoryMaster, ChatSession, ChatSessionMessage, Draft, Ticket, User
@@ -975,19 +976,21 @@ async def attach_draft_photo(
     att = db.get(Attachment, stored["att_id"])
     ai_note: dict[str, Any] | None = None
     if analyse and att is not None:
-        cats = [
-            {"category": c.category, "subcategory": c.subcategory}
-            for c in db.query(CategoryMaster).all()
-        ]
-        ai_note = get_llm_client().analyze_image(
-            raw_bytes,
-            content_type=stored["content_type"],
+        ai_note = analyze_civic_photo(
+            db,
+            att,
             draft_context=draft.description_en or draft.description,
-            mode="intake",
-            categories=cats,
+            original_image_bytes=raw_bytes,
+            location_context={
+                "location_id": str(draft.location_id or ""),
+                "taluka": str(draft.broad_location_taluka or ""),
+                "locality": str(draft.broad_location_locality or ""),
+            },
         )
         att.vision_note_json = ai_note
-        att.contains_faces = bool(ai_note.get("contains_faces", False))
+        att.contains_faces = bool((att.privacy_redaction_json or {}).get("faces_blurred")) or bool(
+            ai_note.get("contains_faces", False)
+        )
         log_ai_audit(
             db,
             agent="intake",

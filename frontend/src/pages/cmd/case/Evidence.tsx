@@ -1,12 +1,15 @@
 import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Camera, FileText, History, Image, ImagePlus, ScanEye, ZoomIn } from 'lucide-react';
 import { apiClient, getApiErrorMessage, resolveApiUrl } from '../../../api/client';
+import { fetchMasterCategories } from '../../../api/commandCentre';
+import type { CivicVisionReport } from '../../../api/types';
 import { Button, Modal } from '../../../components/ui/Primitives';
 import { Tr } from '../../../i18n/TranslatorProvider';
 import { formatPercent } from '../../../utils/formatters';
 import { closed, documents, humanize, photos, restricted, when, type CaseRecord } from './model';
 import { Facts, Metrics, Notice, Panel } from './shared';
+import { useAuthStore } from '../../../store/auth';
 
 function mediaPath(path?: string | null) {
   if (!path) return;
@@ -76,6 +79,7 @@ function Photo({
 }
 
 export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () => void }) {
+  const { user } = useAuthStore();
   const { before, after } = photos(c);
   const locked = restricted(c);
   const check = c.ai_photo_check;
@@ -85,6 +89,18 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
   const history = c.timeline.filter((e) => /PHOTO|IMAGE|EVIDENCE|ATTACH/.test(e.event_type));
   const [file, pick] = useState<File | null>(null);
   const [analyse, setAnalyse] = useState(false);
+  const [reviewAttId, setReviewAttId] = useState('');
+  const [reviewDecision, setReviewDecision] = useState<'CONFIRM' | 'CORRECT'>('CONFIRM');
+  const [reviewCategoryId, setReviewCategoryId] = useState('');
+  const [reviewSeverity, setReviewSeverity] = useState('');
+  const [reviewNote, setReviewNote] = useState('Officer reviewed the preliminary visual triage.');
+  const canReview = !!user && user.role !== 'citizen';
+  const categories = useQuery({
+    queryKey: ['vision-review-categories', user?.department_id, user?.role],
+    queryFn: () => fetchMasterCategories(user?.role === 'department' ? { department_id: user.department_id || undefined } : undefined),
+    enabled: canReview,
+    staleTime: 60_000,
+  });
   const upload = useMutation({
     mutationFn: async (photo: File) => {
       const body = new FormData();
@@ -98,6 +114,28 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
     retry: false,
     onSuccess: () => {
       pick(null);
+      onSaved();
+    },
+  });
+  const review = useMutation({
+    mutationFn: async () => {
+      await apiClient.post(
+        '/tickets/' + encodeURIComponent(c.ticket_id) + '/attachments/' + encodeURIComponent(reviewAttId) + '/vision-review',
+        {
+          decision: reviewDecision,
+          category_id: reviewDecision === 'CORRECT' ? reviewCategoryId || null : null,
+          severity: reviewDecision === 'CORRECT' ? reviewSeverity || null : null,
+          note: reviewNote,
+        },
+      );
+    },
+    retry: false,
+    onSuccess: () => {
+      setReviewAttId('');
+      setReviewDecision('CONFIRM');
+      setReviewCategoryId('');
+      setReviewSeverity('');
+      setReviewNote('Officer reviewed the preliminary visual triage.');
       onSaved();
     },
   });
@@ -208,12 +246,101 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
             </div>
           )}
           {c.attachments.map((a) => {
-            const note = a.vision_note as { observation?: string; observations?: string } | null;
-            return note && (note.observations || note.observation) ? (
-              <p key={a.att_id}>
-                {a.filename} · {note.observations || note.observation}
-              </p>
-            ) : null;
+            const note = a.vision_note as CivicVisionReport | null;
+            if (!note || !(note.observation || note.inspection_report || note.detected_issues?.length)) return null;
+            const pending = note.human_review_required === true;
+            return (
+              <div key={a.att_id} className="case-copy">
+                <h3>{a.filename} · {pending ? 'Preliminary; officer review required' : 'Reviewed visual triage'}</h3>
+                {note.emergency_review_required && <strong role="status">Urgent officer review recommended</strong>}
+                <p>{note.inspection_report || note.observation}</p>
+                {!!note.detected_issues?.length && note.detected_issues.map((issue, index) => (
+                  <div key={issue.category_id || index}>
+                    <strong>{issue.category || 'Category uncertain'}{issue.subcategory ? ` · ${issue.subcategory}` : ''}</strong>
+                    <small>
+                      {[issue.severity, issue.department, issue.emergency_risk && `Emergency risk: ${issue.emergency_risk}`, issue.confidence != null && formatPercent(issue.confidence)]
+                        .filter(Boolean).join(' · ')}
+                    </small>
+                    {issue.observation && <p>{issue.observation}</p>}
+                    {issue.explanation && <small>{issue.explanation}</small>}
+                  </div>
+                ))}
+                {note.image_quality && (
+                  <small>
+                    Image quality: {note.image_quality.width ?? '—'}×{note.image_quality.height ?? '—'} px
+                    {note.image_quality.issues?.length ? ` · ${note.image_quality.issues.join(', ')}` : ' · no quality issue detected'}
+                  </small>
+                )}
+                {note.duplicate_image?.exact_match_found && (
+                  <small>Exact image match found in {note.duplicate_image.exact_match_count} other attachment(s). Officer check recommended.</small>
+                )}
+                {note.privacy_redaction && (
+                  <small>
+                    Privacy scan: {note.privacy_redaction.status || 'checked'} · {note.privacy_redaction.faces_blurred || 0} face(s), {note.privacy_redaction.plates_blurred || 0} plate(s) blurred.
+                  </small>
+                )}
+                {note.image_authenticity?.note && <small>{note.image_authenticity.note}</small>}
+                {note.human_review?.note && <small>Officer note: {note.human_review.note}</small>}
+                {canReview && pending && (
+                  <div className="case-copy">
+                    {reviewAttId !== a.att_id ? (
+                      <Button size="sm" onClick={() => setReviewAttId(a.att_id)}>Review AI triage</Button>
+                    ) : (
+                      <>
+                        <label>
+                          Review decision{' '}
+                          <select value={reviewDecision} onChange={(event) => setReviewDecision(event.target.value as 'CONFIRM' | 'CORRECT')}>
+                            <option value="CONFIRM">Confirm</option>
+                            <option value="CORRECT">Correct</option>
+                          </select>
+                        </label>
+                        {reviewDecision === 'CORRECT' && (
+                          <>
+                            <label>
+                              Correct category{' '}
+                              <select value={reviewCategoryId} onChange={(event) => setReviewCategoryId(event.target.value)}>
+                                <option value="">Keep category unchanged</option>
+                                {(categories.data || []).map((item) => (
+                                  <option key={item.category_id} value={item.category_id}>
+                                    {item.category} · {item.subcategory}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label>
+                              Correct severity{' '}
+                              <select value={reviewSeverity} onChange={(event) => setReviewSeverity(event.target.value)}>
+                                <option value="">Keep severity unchanged</option>
+                                {['P1', 'P2', 'P3', 'P4'].map((level) => <option key={level}>{level}</option>)}
+                              </select>
+                            </label>
+                          </>
+                        )}
+                        <label>
+                          Review note{' '}
+                          <input value={reviewNote} maxLength={600} onChange={(event) => setReviewNote(event.target.value)} />
+                        </label>
+                        <div className="case-buttons">
+                          <Button
+                            size="sm"
+                            loading={review.isPending}
+                            disabled={
+                              reviewNote.trim().length < 5 ||
+                              (reviewDecision === 'CORRECT' && !reviewCategoryId && !reviewSeverity)
+                            }
+                            onClick={() => review.mutate()}
+                          >
+                            Save officer review
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={() => setReviewAttId('')}>Cancel</Button>
+                        </div>
+                        {review.error && <p className="text-block" role="alert">{getApiErrorMessage(review.error, 'Could not save the officer review')}</p>}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
           })}
           <small>
             <Tr text="Image analysis is supporting evidence. An officer must verify the outcome." />

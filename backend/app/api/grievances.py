@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
@@ -22,6 +24,7 @@ from app.core.database import get_db
 from app.services.ai_security import analyze_and_guard_input
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
+from app.services.civic_vision import analyze_civic_photo
 from app.core.rbac import (
     SENSITIVE_ROLES,
     STAFF_ROLES,
@@ -31,7 +34,10 @@ from app.core.rbac import (
     require_department_or_staff,
 )
 from app.core.redact import redact_text
-from app.db.models import Attachment, Draft, Notification, Ticket, TicketTimeline, User, WorkOrder
+from app.db.models import (
+    Attachment, CategoryMaster, DedupSuggestion, Draft, Incident, Notification, Ticket, TicketTimeline,
+    User, VisionFeedback, WorkOrder,
+)
 from app.services.escalation import EscalationError
 
 router = APIRouter(prefix="/api", tags=["grievances"])
@@ -59,6 +65,18 @@ class AssignTicketRequest(BaseModel):
 
 class UnlinkRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=400)
+
+
+class IncidentFeedbackRequest(BaseModel):
+    suggestion_id: str = Field(min_length=4, max_length=64)
+    decision: Literal["SAME_INCIDENT", "SEPARATE_ISSUE", "UNSURE"]
+
+
+class VisionReviewRequest(BaseModel):
+    decision: Literal["CONFIRM", "CORRECT"]
+    category_id: str | None = Field(default=None, max_length=64)
+    severity: Literal["P1", "P2", "P3", "P4"] | None = None
+    note: str = Field(min_length=5, max_length=600)
 
 
 def _serialize_attachment_summary(att: Attachment) -> dict[str, Any]:
@@ -442,6 +460,70 @@ def get_grievance_timeline(
     }
 
 
+@router.get("/grievances/{ticket_id}/incident-candidates")
+def incident_candidates(
+    ticket_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Show safe aggregate details about pending matches to the ticket owner."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+    if user.role != "citizen" or ticket.user_id != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the ticket owner can review incident matches.")
+    if ticket.sensitive or ticket.restricted or ticket.identity_hiding:
+        return {"ticket_id": ticket_id, "suggestions": []}
+    rows = (db.query(DedupSuggestion).filter(
+        DedupSuggestion.ticket_id == ticket_id, DedupSuggestion.status == "PENDING"
+    ).order_by(DedupSuggestion.created_at.desc()).all())
+    suggestions = []
+    for row in rows:
+        incident = db.get(Incident, row.candidate_incident_id)
+        if incident is None or incident.restricted or incident.incident_id == ticket.incident_id:
+            continue
+        suggestions.append({
+            "suggestion_id": row.suggestion_id, "incident_id": incident.incident_id,
+            "category": incident.category, "location": incident.location_label or "Nearby area",
+            "report_count": incident.member_count, "match_score": round(float(row.dup_score or 0), 2),
+            "citizen_feedback": row.citizen_feedback,
+        })
+    return {"ticket_id": ticket_id, "suggestions": suggestions}
+
+
+@router.post("/grievances/{ticket_id}/incident-feedback")
+def submit_incident_feedback(
+    ticket_id: str, body: IncidentFeedbackRequest, user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record the citizen's opinion; linking remains an officer decision."""
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+    if user.role != "citizen" or ticket.user_id != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the ticket owner can answer this question.")
+    if ticket.sensitive or ticket.restricted or ticket.identity_hiding:
+        raise HTTPException(status_code=403, detail="Restricted grievances cannot be grouped.")
+    suggestion = db.get(DedupSuggestion, body.suggestion_id)
+    if suggestion is None or suggestion.ticket_id != ticket_id:
+        raise HTTPException(status_code=404, detail="Incident match not found.")
+    if suggestion.status != "PENDING":
+        raise HTTPException(status_code=409, detail="This incident match has already been reviewed.")
+    incident = db.get(Incident, suggestion.candidate_incident_id)
+    if incident is None or incident.restricted:
+        raise HTTPException(status_code=404, detail="Incident match not available.")
+    now = datetime.now(timezone.utc)
+    suggestion.citizen_feedback = body.decision
+    suggestion.citizen_feedback_at = now
+    db.add(TicketTimeline(
+        event_id=f"TL-{uuid.uuid4().hex[:16].upper()}", ticket_id=ticket_id,
+        incident_id=incident.incident_id, event_type="CITIZEN_INCIDENT_FEEDBACK",
+        actor="CITIZEN", actor_id=user.user_id, actor_role=user.role,
+        reasoning=f"Citizen marked a suggested match as {body.decision.lower().replace('_', ' ')}.",
+        details_json={"suggestion_id": suggestion.suggestion_id, "decision": body.decision}, created_at=now,
+    ))
+    db.commit()
+    return {"ok": True, "suggestion_id": suggestion.suggestion_id, "decision": body.decision}
+
+
 @router.post("/tickets/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
 @router.post("/grievances/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
 async def attach_ticket_photo(
@@ -479,14 +561,21 @@ async def attach_ticket_photo(
     att = db.get(Attachment, stored["att_id"])
     ai_note = None
     if analyse and att is not None:
-        ai_note = get_llm_client().analyze_image(
-            raw_bytes,
-            content_type=stored["content_type"],
+        ai_note = analyze_civic_photo(
+            db,
+            att,
             draft_context=ticket.summary_en or ticket.description_scrubbed,
-            mode="intake",
+            original_image_bytes=raw_bytes,
+            location_context={
+                "location_id": str(ticket.location_id or ""),
+                "taluka": str(ticket.broad_location_taluka or ""),
+                "locality": str(ticket.broad_location_locality or ""),
+            },
         )
         att.vision_note_json = ai_note
-        att.contains_faces = bool(ai_note.get("contains_faces", False))
+        att.contains_faces = bool((att.privacy_redaction_json or {}).get("faces_blurred")) or bool(
+            ai_note.get("contains_faces", False)
+        )
         log_ai_audit(
             db,
             agent="intake",
@@ -519,6 +608,116 @@ async def attach_ticket_photo(
         commit=True,
     )
     return {"attachment": {**stored, "ai_note": ai_note}}
+
+
+@router.post("/tickets/{ticket_id}/attachments/{att_id}/vision-review")
+@router.post("/grievances/{ticket_id}/attachments/{att_id}/vision-review")
+def review_civic_photo_analysis(
+    ticket_id: str,
+    att_id: str,
+    body: VisionReviewRequest,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record an authorized officer's confirmation or correction of provisional photo triage."""
+    ticket = db.get(Ticket, ticket_id)
+    attachment = db.get(Attachment, att_id)
+    if ticket is None or attachment is None or attachment.ticket_id != ticket_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket attachment not found.")
+    if user.role == "department" and ticket.department_id != user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ticket assigned to another department.")
+    if (ticket.restricted or ticket.sensitive or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sensitive Cell access is required.")
+    if not isinstance(attachment.vision_note_json, dict):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No provisional vision report is available.")
+    if body.decision == "CORRECT" and not body.category_id and not body.severity:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A correction must include a category or severity.",
+        )
+
+    predicted = dict(attachment.vision_note_json)
+    corrected: dict[str, Any] = {"decision": body.decision, "note": body.note.strip()}
+    category = db.get(CategoryMaster, body.category_id) if body.category_id else None
+    if body.category_id and category is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Category not found.")
+    if category is not None:
+        corrected.update({
+            "category_id": category.category_id,
+            "category": category.category,
+            "subcategory": category.subcategory,
+            "department_id": category.responsible_department_id,
+            "department": category.responsible_department,
+        })
+    if body.severity:
+        corrected["severity"] = body.severity
+
+    report = dict(predicted)
+    if category is not None:
+        report["suggested_category_id"] = category.category_id
+        report["suggested_category"] = category.category
+        report["suggested_subcategory"] = category.subcategory
+        report["suggested_department_id"] = category.responsible_department_id
+        report["suggested_department"] = category.responsible_department
+    if isinstance(report.get("detected_issues"), list) and report["detected_issues"]:
+        first_issue = dict(report["detected_issues"][0]) if isinstance(report["detected_issues"][0], dict) else {}
+        if body.severity:
+            first_issue["severity"] = body.severity
+        if category is not None:
+            first_issue.update({
+                "category_id": category.category_id,
+                "category": category.category,
+                "subcategory": category.subcategory,
+                "department_id": category.responsible_department_id,
+                "department": category.responsible_department,
+            })
+        report["detected_issues"] = [first_issue, *report["detected_issues"][1:]]
+    report["human_review"] = {
+        **corrected,
+        "reviewed_by": user.user_id,
+        "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        "role": user.role,
+        "verified_scope": "visual-triage classification only",
+        "routing_updated": False,
+    }
+    report["human_review_required"] = False
+    attachment.vision_note_json = report
+    db.add(VisionFeedback(
+        feedback_id=f"VFB-{uuid.uuid4().hex[:14].upper()}",
+        att_id=att_id,
+        ticket_id=ticket_id,
+        model_name=str(predicted.get("model") or "unknown"),
+        predicted_json=predicted,
+        corrected_json=corrected,
+        reviewed_by=user.user_id,
+        review_note=body.note.strip(),
+    ))
+    now = datetime.now(timezone.utc)
+    db.add(TicketTimeline(
+        event_id=f"TL-{uuid.uuid4().hex[:16].upper()}",
+        ticket_id=ticket.ticket_id,
+        incident_id=ticket.incident_id,
+        event_type="VISION_TRIAGE_REVIEWED",
+        actor="DEPARTMENT" if user.role == "department" else "HUMAN",
+        actor_id=user.user_id,
+        actor_role=user.role,
+        reasoning=f"Officer {'confirmed' if body.decision == 'CONFIRM' else 'corrected'} provisional civic-photo triage for attachment {att_id}.",
+        details_json={"att_id": att_id, "decision": body.decision, "category_id": body.category_id,
+                      "severity": body.severity},
+        created_at=now,
+    ))
+    log_human_audit(
+        db,
+        actor="DEPARTMENT" if user.role == "department" else "HUMAN",
+        actor_id=user.user_id,
+        action="VISION_TRIAGE_REVIEWED",
+        reasoning=f"{body.decision} provisional vision triage for attachment {att_id}: {body.note.strip()}",
+        ticket_id=ticket.ticket_id,
+        output_ref=f"attachments/{att_id}",
+        trace_id=ticket.trace_id,
+        commit=True,
+    )
+    return {"ok": True, "att_id": att_id, "human_review": report["human_review"]}
 
 
 @router.post("/tickets/{ticket_id}/confirm-resolution")

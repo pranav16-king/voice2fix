@@ -335,7 +335,7 @@ describe('Department Command Centre 4-Page Portal', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders exactly 4 sidebar navigation items for department role and dynamic Overview', async () => {
+  it('renders the current department navigation set and dynamic Overview', async () => {
     renderWithProviders(
       <AppShell>
         <Routes>

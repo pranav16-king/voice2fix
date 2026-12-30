@@ -275,7 +275,7 @@ def demo_advance(body: Advance, user: User = Depends(require_sensitive_access),
 
 # --- Recurring issues -----------------------------------------------------------------------
 class Adjust(BaseModel):
-    action: Literal["link", "unlink", "assess"]
+    action: Literal["link", "unlink", "assess", "reinspect"]
     ticket_id: str | None = Field(default=None, max_length=64)
     cause: str | None = Field(default=None, max_length=32)
     remarks: str = Field(min_length=5, max_length=500)

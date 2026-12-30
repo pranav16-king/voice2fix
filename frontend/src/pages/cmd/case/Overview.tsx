@@ -53,6 +53,14 @@ export function Overview({ c, sla }: { c: CaseRecord; sla: string }) {
   const isRiskyPriority = c.priority_score != null && c.priority_score >= 60;
   const isOverdue = sla.startsWith('Overdue');
   const isHumanDecision = Boolean(p?.decision?.includes('HUMAN'));
+  const next = c.next_action;
+  const waiting = next?.waiting_seconds == null
+    ? '—'
+    : next.waiting_seconds < 3600
+      ? `${Math.floor(next.waiting_seconds / 60)} min`
+      : next.waiting_seconds < 86400
+        ? `${Math.floor(next.waiting_seconds / 3600)} hr`
+        : `${Math.floor(next.waiting_seconds / 86400)} days`;
 
   return (
     <div className="case-overview-minimal">
@@ -151,6 +159,29 @@ export function Overview({ c, sla }: { c: CaseRecord; sla: string }) {
         <div className="case-stack">
           <Panel icon={ClipboardList} title="Case details">
             <Facts rows={infoRows} />
+          </Panel>
+
+          <Panel icon={ClipboardList} title="Current responsibility and next action">
+            {next ? (
+              <>
+                <Facts
+                  rows={[
+                    ['Accountable owner', next.accountable_owner],
+                    ['Current department', next.current_department],
+                    ['Pending action', next.pending_action],
+                    ['Next authority', next.next_authority],
+                    ['Waiting since last update', waiting],
+                    ['Policy deadline', next.deadline ? when(next.deadline) : 'Not recorded'],
+                    ['SLA state', next.overdue ? 'Overdue' : 'Within deadline'],
+                    ['Blocked dependencies', String(next.blocked_dependency_count ?? 0)],
+                    ['Policy version', next.policy_version],
+                  ]}
+                />
+                <p className="case-decision-note">{next.reason}</p>
+              </>
+            ) : (
+              <small>Next action data is unavailable for this case.</small>
+            )}
           </Panel>
 
           <Panel

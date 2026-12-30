@@ -10,6 +10,9 @@ interface Issue {
   first_reported: string; last_reported: string; last_resolved: string | null; repeat_failures: number;
   repair_attempts: number; status: string; high_recurrence: boolean; observation: string; recommendation: string;
   cause: string; assignee_id: string | null; ticket_ids: string[];
+  durability_window_days?: number; reinspection_recommended?: boolean;
+  repair_history?: { work_order_id: string; ticket_id: string; status: string; task_type: string; completed_at: string }[];
+  reinspection_requests?: { work_order_id: string; ticket_id: string; prior_ticket_id?: string | null; prior_work_order_id?: string | null; status: string }[];
   timeline: { at: string; ticket_id: string; event: string }[];
 }
 
@@ -42,6 +45,13 @@ const IssueCard: React.FC<{ issue: Issue; canEdit: boolean }> = ({ issue, canEdi
       <p className="mt-2 text-sm">{issue.observation}</p>
       <p className="text-sm"><strong>Recommended:</strong> {issue.recommendation}</p>
       <p className="text-sm">Assessed cause: {label(issue.cause)}</p>
+      <p className="text-sm">Repair durability watch: {issue.durability_window_days ?? 30} days · {issue.reinspection_recommended ? 'repeat report occurred within the watch window' : 'no repeat report inside the watch window'}</p>
+      {issue.repair_history?.map((repair) => (
+        <p key={repair.work_order_id} className="text-sm opacity-70">Completed {repair.task_type.replaceAll('_', ' ').toLowerCase()} · {repair.work_order_id} · {formatIstShort(repair.completed_at)}</p>
+      ))}
+      {issue.reinspection_requests?.map((request) => (
+        <p key={request.work_order_id} className="text-sm">Reinspection {request.work_order_id} · {label(request.status)}{request.prior_work_order_id ? ` · linked to work order ${request.prior_work_order_id}` : request.prior_ticket_id ? ` · linked to grievance ${request.prior_ticket_id}` : ''}</p>
+      ))}
       <button type="button" className="mt-2 text-sm underline" onClick={() => setOpen(!open)}>{open ? 'Hide timeline' : 'Show timeline'}</button>
       {open && (
         <ol className="mt-2 flex flex-col gap-1 text-sm">
@@ -59,6 +69,9 @@ const IssueCard: React.FC<{ issue: Issue; canEdit: boolean }> = ({ issue, canEdi
             {issue.ticket_ids.map((id) => (
               <button key={id} type="button" className={buttonClass} onClick={() => adjust.mutate({ action: 'unlink', ticket_id: id })}>Unlink {id}</button>
             ))}
+            {issue.reinspection_recommended && issue.ticket_ids.length > 0 && (
+              <button type="button" className={buttonClass} disabled={!remarks.trim() || adjust.isPending} onClick={() => adjust.mutate({ action: 'reinspect', ticket_id: issue.ticket_ids[issue.ticket_ids.length - 1] })}>Request linked reinspection</button>
+            )}
           </div>
           {adjust.error && <ErrorNote message={getApiErrorMessage(adjust.error, 'The change was not saved')} />}
         </div>

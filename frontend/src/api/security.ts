@@ -5,6 +5,15 @@ export type SecurityRole = 'citizen' | 'department' | 'officer';
 export type SecuritySeverity = 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 export type SecurityAuditScope = 'production' | 'sandbox' | 'all';
 
+export interface PlatformAuditIntegrity {
+  status: 'VALID' | 'INVALID' | 'EMPTY' | string;
+  valid: boolean;
+  checked_count: number;
+  first_invalid_audit_id?: string | null;
+  reason?: string;
+  checked_at?: string;
+}
+
 export interface SecurityAnalysisResult {
   event_id: string;
   is_sandbox: boolean;
@@ -199,5 +208,10 @@ export async function fetchSecurityAuditLogs(
     '/admin/security/audit-logs',
     { params: cleanParams(params) },
   );
+  return data;
+}
+
+export async function fetchPlatformAuditIntegrity(): Promise<PlatformAuditIntegrity> {
+  const { data } = await apiClient.get<PlatformAuditIntegrity>('/audit/integrity');
   return data;
 }

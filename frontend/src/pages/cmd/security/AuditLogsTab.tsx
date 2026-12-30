@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   ChevronLeft,
   ChevronRight,
   ScrollText,
   Search,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
   fetchSecurityAuditLogs,
+  fetchPlatformAuditIntegrity,
   type SecurityAuditScope,
 } from '../../../api/security';
 import { getApiErrorMessage } from '../../../api/client';
@@ -23,6 +25,7 @@ import {
   StatusChip,
 } from '../../../components/ui/Primitives';
 import { authResultTone, formatSecurityToken } from './shared';
+import { useAuthStore } from '../../../store/auth';
 
 const PAGE_LIMIT = 20;
 
@@ -33,6 +36,7 @@ const SCOPES: Array<{ id: SecurityAuditScope; label: string }> = [
 ];
 
 export const AuditLogsTab: React.FC = () => {
+  const { user } = useAuthStore();
   const [scope, setScope] = useState<SecurityAuditScope>('production');
   const [search, setSearch] = useState('');
   const [offset, setOffset] = useState(0);
@@ -51,6 +55,7 @@ export const AuditLogsTab: React.FC = () => {
     staleTime: 10_000,
     retry: 1,
   });
+  const integrityCheck = useMutation({ mutationFn: fetchPlatformAuditIntegrity });
 
   const logs = logsQuery.data?.logs ?? [];
   const total = logsQuery.data?.total ?? 0;
@@ -93,7 +98,19 @@ export const AuditLogsTab: React.FC = () => {
             </span>
           </div>
 
-          <div className="w-full lg:w-[360px]">
+          <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
+            {user?.role === 'admin' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={integrityCheck.isPending}
+                onClick={() => integrityCheck.mutate()}
+                icon={<ShieldCheck className="w-4 h-4" />}
+              >
+                Verify platform audit chain
+              </Button>
+            )}
+            <div className="w-full lg:w-[360px]">
             <Input
               aria-label="Search security audit logs"
               value={search}
@@ -119,8 +136,24 @@ export const AuditLogsTab: React.FC = () => {
                 ) : null
               }
             />
+            </div>
           </div>
         </div>
+
+        {integrityCheck.data && (
+          <div role="status" className="text-[12px] text-ink rounded border border-line p-2">
+            Platform action audit chain: <strong>{integrityCheck.data.status}</strong> ·{' '}
+            {integrityCheck.data.checked_count.toLocaleString('en-IN')} entries checked
+            {!integrityCheck.data.valid && integrityCheck.data.first_invalid_audit_id && (
+              <> · first issue {integrityCheck.data.first_invalid_audit_id} ({integrityCheck.data.reason})</>
+            )}
+          </div>
+        )}
+        {integrityCheck.error && (
+          <p className="text-[12px] text-block" role="alert">
+            Could not verify platform audit chain. This check is restricted to administrators.
+          </p>
+        )}
 
         <div className="text-[12px] text-muted tabular-nums">
           {total.toLocaleString('en-IN')} <Tr text="audit records" /> ({scope})

@@ -47,6 +47,7 @@ interface DedupSuggestionRow {
   factors?: Record<string, unknown>;
   llm_check?: { reason?: string; verdict?: string; same_issue?: boolean } | null;
   status: string;
+  citizen_feedback?: 'SAME_INCIDENT' | 'SEPARATE_ISSUE' | 'UNSURE' | null;
   created_at?: string | null;
 }
 
@@ -179,10 +180,10 @@ export default function Mapping({
   });
 
   const confirmMutation = useMutation({
-    mutationFn: async (suggestionId: string) => {
+    mutationFn: async ({ suggestionId, reason }: { suggestionId: string; reason: string }) => {
       const { data } = await apiClient.post(
         `/dedup/suggestions/${encodeURIComponent(suggestionId)}/confirm`,
-        { reason: `Confirmed duplicate link via ${c.ticket_id} Mapping tab` },
+        { reason },
       );
       return data;
     },
@@ -805,6 +806,7 @@ export default function Mapping({
                   <th><Tr text="Target incident" /></th>
                   <th><Tr text="Similarity" /></th>
                   <th><Tr text="Assessment" /></th>
+                  <th><Tr text="Citizen response" /></th>
                   <th><Tr text="Actions" /></th>
                 </tr>
               </thead>
@@ -830,14 +832,20 @@ export default function Mapping({
                       <td className="max-w-[260px]">
                         {s.llm_check?.reason || 'Candidate match based on category, locality & text similarity'}
                       </td>
+                      <td>{s.citizen_feedback ? humanize(s.citizen_feedback) : 'No response yet'}</td>
                       <td>
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <Button
                             size="sm"
                             variant="primary"
                             disabled={isRestricted}
-                            loading={confirmMutation.isPending && confirmMutation.variables === s.suggestion_id}
-                            onClick={() => confirmMutation.mutate(s.suggestion_id)}
+                            loading={confirmMutation.isPending && confirmMutation.variables?.suggestionId === s.suggestion_id}
+                            onClick={() => {
+                              const reason = s.citizen_feedback === 'SEPARATE_ISSUE'
+                                ? window.prompt('The citizen marked this as a separate issue. Enter the reason to override that response.')
+                                : `Confirmed duplicate link via ${c.ticket_id} Mapping tab`;
+                              if (reason?.trim()) confirmMutation.mutate({ suggestionId: s.suggestion_id, reason: reason.trim() });
+                            }}
                             icon={<Check />}
                           >
                             <Tr text="Confirm link" />

@@ -46,6 +46,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   Map<String, dynamic>? _escalation;
   Map<String, dynamic>? _tasks;
   List<Map<String, dynamic>> _missing = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _incidentCandidates = const <Map<String, dynamic>>[];
+  bool _isSubmittingIncidentFeedback = false;
   List<TimelineEvent> _timeline = const <TimelineEvent>[];
   bool _isLoading = true;
   bool _isSubmittingAction = false;
@@ -113,6 +115,7 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     unawaited(_loadEscalation());
     unawaited(_loadTasks());
     unawaited(_loadMissing());
+    unawaited(_loadIncidentCandidates());
     GrievanceTicket? loadedTicket;
     List<TimelineEvent> loadedTimeline = const <TimelineEvent>[];
     String? errMsg;
@@ -220,6 +223,48 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
       return err.message;
     } catch (_) {
       return 'Could not send. Check your connection and try again.';
+    }
+  }
+
+  Future<void> _loadIncidentCandidates() async {
+    try {
+      final res = await ref.read(apiClientProvider).get<dynamic>(
+            '/api/grievances/${widget.ticketId}/incident-candidates',
+          );
+      final raw = res.data is Map<String, dynamic>
+          ? (res.data as Map<String, dynamic>)['suggestions']
+          : null;
+      if (mounted && raw is List) {
+        setState(() => _incidentCandidates = raw
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _submitIncidentFeedback(String suggestionId, String decision) async {
+    setState(() => _isSubmittingIncidentFeedback = true);
+    try {
+      await ref.read(apiClientProvider).post<dynamic>(
+            '/api/grievances/${widget.ticketId}/incident-feedback',
+            data: <String, dynamic>{'suggestion_id': suggestionId, 'decision': decision},
+          );
+      await _loadIncidentCandidates();
+      if (mounted) {
+        setState(() {
+          _actionBanner = 'Your incident match feedback was sent to the review team.';
+          _actionType = FeedbackBannerType.success;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _actionBanner = error is ApiException ? error.message : 'Unable to send your response.';
+          _actionType = FeedbackBannerType.error;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmittingIncidentFeedback = false);
     }
   }
 
@@ -864,6 +909,13 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
           const SizedBox(height: AppSpacing.s16),
         ],
 
+        if (_incidentCandidates.isNotEmpty)
+          _CitizenIncidentMatchCard(
+            candidates: _incidentCandidates,
+            isSubmitting: _isSubmittingIncidentFeedback,
+            onDecision: _submitIncidentFeedback,
+          ),
+        _CitizenNextActionCard(ticket: ticket, tasks: _tasks),
         if (_escalation != null) EscalationCard(data: _escalation!),
         if (_missing.isNotEmpty)
           MissingInformationCard(fields: _missing, onSubmit: _sendMissing),
@@ -890,6 +942,160 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     if (parts.isNotEmpty) return parts.join(', ');
     if (ticket.location.trim().isNotEmpty) return ticket.location.trim();
     return '—';
+  }
+}
+
+class _CitizenIncidentMatchCard extends StatelessWidget {
+  const _CitizenIncidentMatchCard({
+    required this.candidates,
+    required this.isSubmitting,
+    required this.onDecision,
+  });
+
+  final List<Map<String, dynamic>> candidates;
+  final bool isSubmitting;
+  final Future<void> Function(String suggestionId, String decision) onDecision;
+
+  String _feedbackLabel(dynamic value) {
+    switch (value?.toString()) {
+      case 'SAME_INCIDENT': return 'Same incident';
+      case 'SEPARATE_ISSUE': return 'Separate issue';
+      case 'UNSURE': return 'Not sure';
+      default: return '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.s16),
+      padding: const EdgeInsets.all(AppSpacing.s16),
+      decoration: BoxDecoration(
+        color: HealthOsTokens.bgSurface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: HealthOsTokens.borderHairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TranslatedText('Does this look like the same incident?', style: context.appText.headlineSmall),
+          const SizedBox(height: AppSpacing.s4),
+          TranslatedText(
+            'Your answer helps the review team group reports correctly. An officer will make the final decision.',
+            style: context.appText.bodySmall,
+          ),
+          const SizedBox(height: AppSpacing.s12),
+          for (final candidate in candidates) ...[
+            TranslatedText(
+              '${candidate['category'] ?? 'Civic issue'} · ${candidate['location'] ?? 'Nearby area'}',
+              style: context.appText.labelLarge,
+            ),
+            TranslatedText('${candidate['report_count'] ?? 1} related report(s)', style: context.appText.bodySmall),
+            const SizedBox(height: AppSpacing.s8),
+            Wrap(
+              spacing: AppSpacing.s8,
+              runSpacing: AppSpacing.s8,
+              children: [
+                OutlinedButton(
+                  onPressed: isSubmitting ? null : () => onDecision(candidate['suggestion_id'].toString(), 'SAME_INCIDENT'),
+                  child: const TranslatedText('Same incident'),
+                ),
+                OutlinedButton(
+                  onPressed: isSubmitting ? null : () => onDecision(candidate['suggestion_id'].toString(), 'SEPARATE_ISSUE'),
+                  child: const TranslatedText('Separate issue'),
+                ),
+                TextButton(
+                  onPressed: isSubmitting ? null : () => onDecision(candidate['suggestion_id'].toString(), 'UNSURE'),
+                  child: const TranslatedText('Not sure'),
+                ),
+              ],
+            ),
+            if (candidate['citizen_feedback'] != null)
+              TranslatedText('Your response: ${_feedbackLabel(candidate['citizen_feedback'])}', style: context.appText.bodySmall),
+            const SizedBox(height: AppSpacing.s8),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CitizenNextActionCard extends StatelessWidget {
+  const _CitizenNextActionCard({required this.ticket, required this.tasks});
+
+  final GrievanceTicket ticket;
+  final Map<String, dynamic>? tasks;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = (tasks?['tasks'] as List<dynamic>? ?? const <dynamic>[])
+        .whereType<Map<String, dynamic>>()
+        .toList(growable: false);
+    Map<String, dynamic>? active;
+    for (final row in rows) {
+      if (row['status']?.toString().toUpperCase() == 'IN_PROGRESS') {
+        active = row;
+        break;
+      }
+    }
+    if (active == null) {
+      for (final row in rows) {
+        if (row['status']?.toString().toUpperCase() != 'COMPLETED') {
+          active = row;
+          break;
+        }
+      }
+    }
+    final waiting = active?['waiting_for'] is List
+        ? (active!['waiting_for'] as List).whereType<String>().join(', ')
+        : '';
+    final status = ticket.status.toUpperCase();
+    String action;
+    if (active != null) {
+      final taskStatus = active['status']?.toString().toUpperCase();
+      final department = active['department']?.toString() ?? ticket.department;
+      final title = active['title']?.toString() ?? 'this complaint';
+      if (taskStatus == 'IN_PROGRESS') {
+        action = '$department is working on $title.';
+      } else if (taskStatus == 'WAITING') {
+        action = waiting.isEmpty
+            ? '$department is waiting for a required hand-off.'
+            : '$department will continue after $waiting completes its step.';
+      } else {
+        action = '$department is the next department expected to work on $title.';
+      }
+    } else if (status == 'RESOLVED_PENDING_CITIZEN' || status == 'RESOLUTION_PROPOSED') {
+      action = 'Review the proposed resolution, then confirm it or report that the issue remains.';
+    } else if (status == 'RESOLVED' || status == 'CLOSED' ||
+        status == 'CLOSED_AUTO' || status == 'COMPLETED') {
+      action = 'This complaint is marked resolved. Review the update and share feedback if needed.';
+    } else {
+      action = 'Your complaint is with ${ticket.department} for review. The latest status will appear here.';
+    }
+    final due = DateTime.tryParse(active?['deadline']?.toString() ?? '') ?? ticket.slaDeadline;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.s16),
+      padding: const EdgeInsets.all(AppSpacing.s16),
+      decoration: BoxDecoration(
+        color: HealthOsTokens.bgSurface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: HealthOsTokens.borderHairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TranslatedText('Next action', style: context.appText.headlineSmall),
+          const SizedBox(height: AppSpacing.s4),
+          TranslatedText(action, style: context.appText.bodyMedium),
+          if (due != null && !ticket.isResolvedStage && !ticket.isClosed)
+            TranslatedText(
+              'Target date: ${DateFormat.yMMMd().format(due.toLocal())}',
+              style: context.appText.bodySmall,
+            ),
+        ],
+      ),
+    );
   }
 }
 

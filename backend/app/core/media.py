@@ -6,9 +6,12 @@ import hashlib
 import io
 import logging
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import cv2
+import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import get_settings
@@ -28,6 +31,51 @@ ALLOWED_IMAGE_CONTENT_TYPES: dict[str, tuple[str, str]] = {
 
 class MediaValidationError(ValueError):
     """Raised when uploaded media fails format, integrity, or size validation."""
+
+
+@lru_cache(maxsize=2)
+def _privacy_cascade(name: str) -> cv2.CascadeClassifier | None:
+    path = Path(cv2.data.haarcascades) / name
+    classifier = cv2.CascadeClassifier(str(path))
+    return None if classifier.empty() else classifier
+
+
+def _redact_identity_regions(image: Image.Image) -> tuple[Image.Image, dict[str, Any]]:
+    """Blur detected faces and vehicle plates in the public image copy."""
+    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
+    height, width = rgb.shape[:2]
+    scale = min(1.0, 1600.0 / max(width, height))
+    scan = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else rgb
+    gray = cv2.cvtColor(scan, cv2.COLOR_RGB2GRAY)
+    faces: list[tuple[int, int, int, int]] = []
+    plates: list[tuple[int, int, int, int]] = []
+    missing: list[str] = []
+    for name, cascade_file, target in (
+        ("faces", "haarcascade_frontalface_default.xml", faces),
+        ("plates", "haarcascade_russian_plate_number.xml", plates),
+    ):
+        cascade = _privacy_cascade(cascade_file)
+        if cascade is None:
+            missing.append(name)
+            continue
+        min_size = (24, 24) if name == "faces" else (48, 16)
+        found = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=5 if name == "faces" else 3, minSize=min_size)
+        for x, y, w, h in found:
+            pad_x, pad_y = int(w * 0.12), int(h * 0.12)
+            x0, y0 = max(0, int((x - pad_x) / scale)), max(0, int((y - pad_y) / scale))
+            x1, y1 = min(width, int((x + w + pad_x) / scale)), min(height, int((y + h + pad_y) / scale))
+            target.append((x0, y0, x1 - x0, y1 - y0))
+    for x, y, w, h in faces + plates:
+        if w <= 0 or h <= 0:
+            continue
+        kernel = max(9, min(51, (min(w, h) // 2) | 1))
+        rgb[y:y + h, x:x + w] = cv2.GaussianBlur(rgb[y:y + h, x:x + w], (kernel, kernel), 0)
+    status = "PARTIAL" if missing else "BLURRED" if faces or plates else "SCANNED_NO_MATCH"
+    return Image.fromarray(rgb, mode="RGB"), {
+        "status": status, "method": "opencv-haar", "faces_blurred": len(faces),
+        "plates_blurred": len(plates), "detectors_unavailable": missing,
+        "note": "Automatic detection can miss faces or plates; review before public release.",
+    }
 
 
 def process_and_strip_image(
@@ -57,6 +105,7 @@ def process_and_strip_image(
             if fmt_upper not in {"JPEG", "PNG", "WEBP"}:
                 raise MediaValidationError(f"Unsupported decoded image format '{fmt_upper}'.")
             oriented = ImageOps.exif_transpose(img)
+            oriented, privacy_redaction = _redact_identity_regions(oriented)
             if fmt_upper == "JPEG" and oriented.mode not in ("RGB", "L"):
                 oriented = oriented.convert("RGB")
             elif fmt_upper in {"PNG", "WEBP"} and oriented.mode not in ("RGB", "RGBA", "L"):
@@ -101,6 +150,7 @@ def process_and_strip_image(
         "width": width,
         "height": height,
         "size_bytes": len(clean_bytes),
+        "privacy_redaction": privacy_redaction,
     }
 
 
@@ -197,7 +247,8 @@ def store_media_attachment(
         thumbnail_uri=thumbnail_uri,
         cloudinary_public_id=cloudinary_public_id,
         storage_backend=storage_backend,
-        contains_faces=False,
+        contains_faces=bool(processed["privacy_redaction"].get("faces_blurred")),
+        privacy_redaction_json=processed["privacy_redaction"],
         uploaded_by=uploaded_by,
     )
     db.add(row)
@@ -222,6 +273,7 @@ def store_media_attachment(
         "storage_backend": row.storage_backend,
         "cloudinary_public_id": row.cloudinary_public_id,
         "exif_stripped": True,
+        "privacy_redaction": processed["privacy_redaction"],
     }
 
 

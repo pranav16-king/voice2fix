@@ -34,6 +34,7 @@ from app.core.audit import log_ai_audit, log_human_audit
 from app.core.config import get_settings
 from app.core.llm import get_llm_client
 from app.core.media import MediaValidationError, store_media_attachment
+from app.services.civic_vision import analyze_civic_photo
 from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import DuplicateRecordError, Session
 from app.core.security import hash_password
@@ -520,16 +521,21 @@ def _handle_image_evidence(
         )
         att = db.get(Attachment, stored["att_id"])
         if att is not None:
-            cats = [{"category": c.category, "subcategory": c.subcategory} for c in db.query(CategoryMaster).all()]
-            ai_note = get_llm_client().analyze_image(
-                raw_bytes,
-                content_type=stored["content_type"],
+            ai_note = analyze_civic_photo(
+                db,
+                att,
                 draft_context=draft.description_en or draft.description or caption,
-                mode="intake",
-                categories=cats,
+                original_image_bytes=raw_bytes,
+                location_context={
+                    "location_id": str(draft.location_id or ""),
+                    "taluka": str(draft.broad_location_taluka or ""),
+                    "locality": str(draft.broad_location_locality or ""),
+                },
             )
             att.vision_note_json = ai_note
-            att.contains_faces = bool(ai_note.get("contains_faces", False))
+            att.contains_faces = bool((att.privacy_redaction_json or {}).get("faces_blurred")) or bool(
+                ai_note.get("contains_faces", False)
+            )
             log_ai_audit(
                 db,
                 agent="intake",

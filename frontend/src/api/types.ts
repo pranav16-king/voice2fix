@@ -96,6 +96,58 @@ export interface AiPhotoCheck {
   checked_at?: string;
 }
 
+export interface CivicVisionIssue {
+  category_id?: string | null;
+  category?: string | null;
+  subcategory?: string | null;
+  department_id?: string | null;
+  department?: string | null;
+  visible_objects?: string[];
+  observation?: string;
+  severity?: 'P1' | 'P2' | 'P3' | 'P4' | null;
+  emergency_risk?: 'YES' | 'NO' | 'UNCLEAR';
+  confidence?: number;
+  explanation?: string;
+}
+
+export interface CivicVisionReport {
+  report_type?: string;
+  observation?: string;
+  inspection_report?: string;
+  detected_issues?: CivicVisionIssue[];
+  suggested_category?: string | null;
+  suggested_subcategory?: string | null;
+  suggested_department?: string | null;
+  confidence?: number;
+  model?: string;
+  limitations?: string[];
+  human_review_required?: boolean;
+  human_review?: {
+    decision?: 'CONFIRM' | 'CORRECT';
+    category?: string;
+    subcategory?: string;
+    severity?: string;
+    note?: string;
+    reviewed_by?: string;
+    reviewed_at?: string;
+    routing_updated?: boolean;
+  } | null;
+  image_quality?: {
+    width?: number;
+    height?: number;
+    blur_score?: number;
+    brightness_score?: number;
+    issues?: string[];
+    usable_for_review?: boolean | null;
+  };
+  image_authenticity?: { status?: string; note?: string; metadata_is_not_proof?: boolean };
+  duplicate_image?: { exact_match_found?: boolean; exact_match_count?: number; meaning?: string };
+  emergency_review_required?: boolean;
+  multi_issue_detected?: boolean;
+  multi_department_review_required?: boolean;
+  privacy_redaction?: { status?: string; faces_blurred?: number; plates_blurred?: number; note?: string };
+}
+
 export interface WorkOrderAttachment {
   att_id: string;
   url: string;
@@ -425,7 +477,24 @@ export interface CaseAttachment {
   file_uri: string;
   thumbnail_uri?: string | null;
   content_type?: string;
-  vision_note?: AiPhotoCheck | null;
+  vision_note?: CivicVisionReport | AiPhotoCheck | null;
+}
+
+export interface CaseNextAction {
+  accountable_owner: string;
+  owner_kind: 'OFFICER' | 'MONITORED_DEPARTMENT_QUEUE' | string;
+  current_department: string;
+  current_status: string;
+  pending_action: string;
+  reason: string;
+  next_authority?: string | null;
+  stage_updated_at?: string | null;
+  waiting_seconds?: number | null;
+  deadline?: string | null;
+  overdue: boolean;
+  policy_version?: string | null;
+  blocked_dependency_count?: number;
+  source?: string;
 }
 
 export interface RevealedIdentity {
@@ -498,6 +567,7 @@ export interface CaseDetail {
   before_photo_url?: string | null;
   after_photo_url?: string | null;
   ai_photo_check?: AiPhotoCheck | null;
+  next_action?: CaseNextAction | null;
   attachments: CaseAttachment[];
   timeline: TimelineEvent[];
   created_at: string;

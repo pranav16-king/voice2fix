@@ -23,7 +23,7 @@ from app.agents.action import (
     verify_actions_layer,
     verify_webhook_signature,
 )
-from app.core.audit import log_ai_audit, log_human_audit
+from app.core.audit import log_ai_audit, log_human_audit, verify_audit_chain
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.llm import get_llm_client
@@ -61,6 +61,7 @@ from app.db.models import (
     User,
     WebhookTarget,
     WorkOrder,
+    WorkOrderDependency,
 )
 from app.services.events import publish_event, stream_sse_events
 
@@ -89,6 +90,131 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _next_action_snapshot(db: Session, ticket: Ticket, work_order: WorkOrder | None) -> dict[str, Any]:
+    """Build a state-grounded responsibility/action card from current persisted workflow state."""
+    now = datetime.now(timezone.utc)
+    status_value = str(ticket.status or "UNKNOWN").upper()
+    owner_id = (work_order.assignee_id if work_order else None) or ticket.assignee_id
+    def resolve_owner(candidate_id: str | None, department_id: str, department_name: str) -> tuple[str, bool]:
+        candidate = db.get(User, candidate_id) if candidate_id else None
+        eligible = bool(
+            candidate
+            and candidate.is_active
+            and candidate.role in {"department", "officer", "supervisor", "admin", "sensitive_cell"}
+            and (
+                candidate.role not in {"department", "officer"}
+                or not candidate.department_id
+                or candidate.department_id == department_id
+            )
+        )
+        return (
+            (candidate.full_name or candidate.user_id, True)
+            if eligible and candidate
+            else (f"{department_name or 'Department'} triage queue", False)
+        )
+
+    owner, eligible_owner = resolve_owner(owner_id, ticket.department_id, ticket.department)
+    owner_kind = "OFFICER" if eligible_owner else "MONITORED_DEPARTMENT_QUEUE"
+    authority = ticket.department or "Department triage"
+
+    if status_value in {"CLOSED", "CLOSED_AUTO", "COMPLETED"}:
+        action, reason, next_authority = "No action pending", "The grievance is closed.", None
+    elif status_value == "RESOLVED_PENDING_CITIZEN":
+        action, reason, next_authority = (
+            "Citizen: confirm the repair or submit a dispute",
+            "The department marked the case resolved and citizen confirmation is pending.",
+            "Citizen",
+        )
+    elif status_value in {"DISPUTED", "REOPENED"}:
+        action, reason, next_authority = (
+            "Review the dispute and assign a follow-up action",
+            "The citizen challenged the reported resolution or reopened the case.",
+            "Department supervisor",
+        )
+    elif not owner_id:
+        action, reason, next_authority = (
+            "Assign an accountable officer or claim the triage item",
+            "No named officer is assigned; the department queue is the monitored fallback.",
+            "Department officer",
+        )
+    elif status_value in {"RECEIVED", "TRIAGED", "PENDING_REVIEW", "HUMAN_REVIEW"}:
+        action, reason, next_authority = (
+            "Review classification and acknowledge the assignment",
+            "The case is awaiting an authorized officer's intake review.",
+            "Assigned officer",
+        )
+    elif status_value in {"ASSIGNED", "ACCEPTED"}:
+        action, reason, next_authority = (
+            "Schedule or complete the field inspection",
+            "The case has an owner but no in-progress resolution is recorded.",
+            "Assigned officer",
+        )
+    elif status_value in {"IN_PROGRESS", "WORK_IN_PROGRESS"}:
+        action, reason, next_authority = (
+            "Record meaningful progress and attach required evidence",
+            "Work is active; keep the citizen informed and preserve the original SLA.",
+            "Assigned officer and department reviewer",
+        )
+    elif status_value in {"IN_REVIEW", "AWAITING_APPROVAL", "PENDING_APPROVAL"}:
+        action, reason, next_authority = (
+            "Review the inspection report and evidence",
+            "The current workflow stage requires an authorized department review.",
+            "Department reviewer",
+        )
+    else:
+        action, reason, next_authority = (
+            "Review the current stage and record the next responsible action",
+            f"Current persisted status: {status_value}.",
+            authority,
+        )
+
+    linked_orders = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
+    order_by_id = {row.work_order_id: row for row in linked_orders}
+    dependencies = db.query(WorkOrderDependency).filter(
+        WorkOrderDependency.grievance_id == ticket.ticket_id,
+        WorkOrderDependency.is_mandatory == True,  # noqa: E712
+    ).all()
+    completed_statuses = {"COMPLETED", "RESOLVED", "VERIFIED", "CLOSED"}
+    blocked = []
+    for dependency in dependencies:
+        predecessor = order_by_id.get(dependency.predecessor_id)
+        successor = order_by_id.get(dependency.successor_id)
+        if predecessor and successor and str(predecessor.status or "").upper() not in completed_statuses:
+            blocked.append((predecessor, successor))
+    if blocked and status_value not in {"CLOSED", "CLOSED_AUTO", "COMPLETED"}:
+        predecessor, successor = blocked[0]
+        predecessor_owner, predecessor_owner_valid = resolve_owner(
+            predecessor.assignee_id, predecessor.department_id, predecessor.department,
+        )
+        owner = predecessor_owner
+        owner_kind = "OFFICER" if predecessor_owner_valid else "MONITORED_DEPARTMENT_QUEUE"
+        authority = predecessor.department or authority
+        action = f"Complete prerequisite work before {successor.department or 'the next department'} can proceed"
+        reason = f"Mandatory dependency {predecessor.work_order_id} is still {predecessor.status}."
+        next_authority = predecessor.department or "Department officer"
+
+    deadline = _as_utc(ticket.sla_deadline)
+    updated = _as_utc(ticket.updated_at)
+    waiting_seconds = max(0, int((now - updated).total_seconds())) if updated else None
+    overdue = bool(deadline and deadline < now and status_value not in {"CLOSED", "CLOSED_AUTO", "COMPLETED"})
+    return {
+        "accountable_owner": owner,
+        "owner_kind": owner_kind,
+        "current_department": authority,
+        "current_status": status_value,
+        "pending_action": action,
+        "reason": reason,
+        "next_authority": next_authority,
+        "stage_updated_at": updated.isoformat() if updated else None,
+        "waiting_seconds": waiting_seconds,
+        "deadline": deadline.isoformat() if deadline else None,
+        "overdue": overdue,
+        "policy_version": ticket.policy_version,
+        "blocked_dependency_count": len(blocked),
+        "source": "persisted grievance, work-order and dependency records",
+    }
 
 
 def _serialize_workorder_item(
@@ -493,6 +619,7 @@ def get_review_case_detail(
         "restricted": ticket.restricted,
         "sla_days": ticket.sla_days,
         "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
+        "next_action": _next_action_snapshot(db, ticket, wo),
         "was_disputed": ticket.was_disputed,
         "reopen_count": ticket.reopen_count,
         "last_actor": ticket.last_actor,
@@ -1717,6 +1844,16 @@ def actions_verify_endpoint(
 # ---------------------------------------------------------------------------
 # Audit Log, Traces & Realtime SSE Streams
 # ---------------------------------------------------------------------------
+
+
+@router.get("/audit/integrity")
+def audit_integrity_endpoint(
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify the append-only action audit hash chain without changing production records."""
+    result = verify_audit_chain(db)
+    return {**result, "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
 @router.get("/audit")

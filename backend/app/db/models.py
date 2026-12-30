@@ -453,8 +453,25 @@ class Attachment(MongoDocument):
     cloudinary_public_id = field("str", default=None)
     storage_backend = field("str", default="local", nullable=False)
     contains_faces = field("bool", default=False, nullable=False)
+    privacy_redaction_json = field("json", default_factory=dict, nullable=False)
     vision_note_json = field("json", default=None)
     uploaded_by = field("str", default=None)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+
+
+class VisionFeedback(MongoDocument):
+    __collection__ = "vision_feedback"
+    __pk__ = "feedback_id"
+    __unique_fields__ = (("feedback_id",),)
+
+    feedback_id = field("str", primary_key=True, nullable=False)
+    att_id = field("str", default="", nullable=False)
+    ticket_id = field("str", default="", nullable=False)
+    model_name = field("str", default="", nullable=False)
+    predicted_json = field("json", default_factory=dict, nullable=False)
+    corrected_json = field("json", default_factory=dict, nullable=False)
+    reviewed_by = field("str", default="", nullable=False)
+    review_note = field("str", default="", nullable=False)
     created_at = field("datetime", default_factory=utc_now, nullable=False)
 
 
@@ -664,6 +681,8 @@ class DedupSuggestion(MongoDocument):
     decided_by = field("str", default=None)
     decision_reason = field("str", default=None)
     decided_at = field("datetime", default=None)
+    citizen_feedback = field("str", default=None)
+    citizen_feedback_at = field("datetime", default=None)
     created_at = field("datetime", default_factory=utc_now, nullable=False)
 
 
@@ -1178,6 +1197,7 @@ __all__ = [
     "WorkOrder",
     "Alert",
     "Attachment",
+    "VisionFeedback",
     "Notification",
     "NotificationLedger",
     "WebhookTarget",

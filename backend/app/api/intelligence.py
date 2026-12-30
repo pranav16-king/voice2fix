@@ -283,6 +283,8 @@ def list_dedup_suggestions(
                 "factors": s.factors_json,
                 "llm_check": s.llm_check_json,
                 "status": s.status,
+                "citizen_feedback": s.citizen_feedback,
+                "citizen_feedback_at": s.citizen_feedback_at.isoformat() if s.citizen_feedback_at else None,
                 "created_at": s.created_at.isoformat() if s.created_at else None,
             }
             for s in rows
@@ -305,6 +307,8 @@ def confirm_dedup_suggestion(
     target_inc = db.get(Incident, sugg.candidate_incident_id)
     if ticket is None or target_inc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket or target incident missing.")
+    if sugg.citizen_feedback == "SEPARATE_ISSUE" and not ((body.reason if body else "").strip()):
+        raise HTTPException(status_code=409, detail="The citizen marked this as a separate issue. Add an officer reason to override.")
     if ticket.restricted or target_inc.restricted:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot link restricted tickets into routine incidents.")
 
