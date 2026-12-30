@@ -39,6 +39,7 @@ from app.db.models import (
     Ticket,
     TicketTimeline,
 )
+from app.services.escalation import get_state as get_escalation_state
 
 logger = logging.getLogger("voice2fix.policy")
 
@@ -504,10 +505,12 @@ def evaluate_policy(
                 ticket.subcategory = master_row.subcategory
                 ticket.department_id = master_row.responsible_department_id
                 ticket.department = master_row.responsible_department
-                ticket.assignee_id = master_row.default_assignee
                 ticket.sla_days = master_row.sla_days
                 base_dt = ticket.created_at if ticket.created_at.tzinfo else ticket.created_at.replace(tzinfo=timezone.utc)
-                ticket.sla_deadline = base_dt + timedelta(days=master_row.sla_days)
+                # Once a case is reopened or escalated, its owner and deadline belong to that workflow.
+                if not ticket.reopen_count and get_escalation_state(ticket.ticket_id) is None:
+                    ticket.assignee_id = master_row.default_assignee
+                    ticket.sla_deadline = base_dt + timedelta(days=master_row.sla_days)
 
             ticket.sensitive = sensitive_flag
             ticket.identity_hiding = identity_flag

@@ -1520,23 +1520,30 @@ def handle_citizen_dispute(
     from app.services import escalation
 
     resolved_trace = trace_id or ticket.trace_id
-    dispute_key = escalation.claim_dispute(ticket, user_id=citizen_user.user_id, reason=reason)
-    try:
-        reopen_res = execute_tool(
-            db,
-            tool="ticket.reopen",
-            params={"ticket_id": ticket.ticket_id, "reason": reason},
-            actor_type="CITIZEN",
-            actor_id=citizen_user.user_id,
-            actor_role="citizen",
-            ticket_id=ticket.ticket_id,
-            trace_id=resolved_trace,
-            reasoning=f"Citizen disputed resolution: {reason}",
-        )
-        escalation.escalate_dispute(db, ticket, key=dispute_key, user_id=citizen_user.user_id, reason=reason)
-    except Exception:
-        escalation.release_dispute(dispute_key)
-        raise
+    pending = escalation.unfinished_dispute(ticket)
+    if pending:
+        # An earlier attempt reopened the ticket and then failed: finish it instead of rejecting the retry.
+        dispute_key, reason = pending
+        reopen_res = {"ticket_id": ticket.ticket_id, "status": "REOPENED", "reopen_count": ticket.reopen_count}
+    else:
+        dispute_key = escalation.claim_dispute(ticket, user_id=citizen_user.user_id, reason=reason)
+        try:
+            reopen_res = execute_tool(
+                db,
+                tool="ticket.reopen",
+                params={"ticket_id": ticket.ticket_id, "reason": reason},
+                actor_type="CITIZEN",
+                actor_id=citizen_user.user_id,
+                actor_role="citizen",
+                ticket_id=ticket.ticket_id,
+                trace_id=resolved_trace,
+                reasoning=f"Citizen disputed resolution: {reason}",
+            )
+        except Exception:
+            escalation.release_dispute(dispute_key)
+            raise
+    # The claim is kept if this fails, which is what lets a retry resume.
+    escalation.escalate_dispute(db, ticket, key=dispute_key, user_id=citizen_user.user_id, reason=reason)
     execute_tool(
         db,
         tool="webhook.dispatch",

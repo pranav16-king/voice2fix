@@ -267,7 +267,8 @@ def _escalate(
         ticket.assignee_id = owner_label
         ticket.sla_deadline = deadline
         ticket.updated_at = _now()
-        notify_to = _find_owner(db, ticket, TOP_LEVEL) if exhausted else owner
+        # With nobody appointed at the new level, a senior account is told so the case is not silent.
+        notify_to = owner or _find_owner(db, ticket, TOP_LEVEL)
         message = (
             f"Grievance {ticket.ticket_id}: {reason} Previous owner: {state['owner_label']}. "
             + (
@@ -296,6 +297,7 @@ def process_missed_deadline(
     db: Session, ticket: Ticket, *, now: datetime | None = None, simulated: bool = False
 ) -> dict[str, Any] | None:
     now = now or _now()
+    db.refresh(ticket)  # an officer may have resolved it since the scan loaded it
     deadline = _utc(ticket.sla_deadline)
     if ticket.status in _NOT_ESCALATABLE or ticket.sla_paused_at or deadline is None or deadline > now:
         return None
@@ -364,6 +366,17 @@ def claim_dispute(ticket: Ticket, *, user_id: str, reason: str) -> str:
     except DuplicateKeyError as exc:
         raise EscalationError("This dispute has already been recorded.") from exc
     return key
+
+
+def unfinished_dispute(ticket: Ticket) -> tuple[str, str] | None:
+    """A dispute that reopened the ticket but never escalated, as (trigger key, recorded reason)."""
+    if ticket.status != "REOPENED" or not ticket.reopen_count:
+        return None
+    key = f"{ticket.ticket_id}:DISPUTE:{int(ticket.reopen_count) - 1}"
+    claim = _events().find_one({"_id": f"{key}:CLAIM"})
+    if claim is None or _events().find_one({"_id": key}) is not None:
+        return None
+    return key, claim["reason"]
 
 
 def release_dispute(key: str) -> None:

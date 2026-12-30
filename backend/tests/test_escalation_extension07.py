@@ -214,3 +214,36 @@ def test_demo_clock_walks_the_ladder_and_is_off_in_production(env, monkeypatch):
     assert all(e["simulated"] for e in levels[-1]["events"])
     monkeypatch.setattr(get_settings(), "app_env", "production")
     assert client.post(url, headers=headers["senior"]).status_code == 404
+
+
+def test_escalation_with_no_supervisor_still_tells_a_senior(env):
+    with session_scope() as db:
+        db.get(User, "U-SUP").is_active = False
+    [event] = _scan()["events"]
+    assert event["new_owner"] == "Supervisor: not yet appointed"
+    assert event["notification"]["in_app"] == "SENT"
+
+
+def test_an_interrupted_dispute_can_be_retried(env, monkeypatch):
+    client, headers = env
+    _resolve()
+    real = escalation.escalate_dispute
+
+    def fail(*args, **kwargs):
+        raise escalation.EscalationError("database unavailable", 503)
+
+    monkeypatch.setattr(escalation, "escalate_dispute", fail)
+    assert _dispute(client, headers).status_code == 503
+    monkeypatch.setattr(escalation, "escalate_dispute", real)
+    assert _dispute(client, headers).status_code == 200
+    assert _summary(client, headers)["level"] == 2
+    assert _ticket().reopen_count == 1
+    assert _dispute(client, headers).status_code == 409
+
+
+def test_a_ticket_resolved_during_a_scan_is_not_escalated(env):
+    with session_scope() as db:
+        stale = db.get(Ticket, TICKET)
+        _resolve()  # another officer, another session
+        assert escalation.process_missed_deadline(db, stale) is None
+    assert escalation.get_state(TICKET) is None
