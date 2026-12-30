@@ -38,6 +38,9 @@ def api(monkeypatch: pytest.MonkeyPatch, tmp_path):
     from app.main import create_app
 
     demo.seed()
+    # Taken per test, after the complaints exist: a time fixed at import predates them in a long run.
+    # One value per test keeps repeat uploads byte-identical.
+    monkeypatch.setitem(globals(), "SENT_AT", datetime.now(timezone.utc))
     yield demo.Api(TestClient(create_app()))
     get_settings.cache_clear()
 
@@ -91,8 +94,10 @@ def test_exif_is_read_and_missing_exif_is_not_an_error():
     assert _print(art.scene(7))["exif"]["captured_at"] is None
 
 
-def _send(api, point=(19.1502, 77.3201), captured=NOW, ticket="GRV-DEMO-001", who="road", completed=None,
+def _send(api, point=(19.1502, 77.3201), captured=timedelta(0), ticket="GRV-DEMO-001", who="road", completed=None,
           extra=None, expect=201, place=7):
+    if captured is not None:
+        captured = SENT_AT + captured
     before = art.jpeg(art.scene(place, shot=3, pothole=True), captured=captured)
     after = art.jpeg(art.scene(place, shot=1, patch=True), captured=captured)
     form = {"description": "Repair carried out", "completion_date": (completed or date.today()).isoformat()}
@@ -124,11 +129,11 @@ def test_invalid_coordinates_are_refused(api):
 
 
 @pytest.mark.parametrize("captured,completed,expected", [
-    (NOW, None, "CONSISTENT"),
+    (timedelta(0), None, "CONSISTENT"),
     (None, None, "MISSING"),
-    (NOW - timedelta(days=30), None, "INCONSISTENT"),   # before the complaint existed
-    (NOW + timedelta(days=3), None, "INCONSISTENT"),    # future
-    (NOW, date.today() + timedelta(days=5), "INCONSISTENT"),
+    (timedelta(days=-30), None, "INCONSISTENT"),   # before the complaint existed
+    (timedelta(days=3), None, "INCONSISTENT"),    # future
+    (timedelta(0), date.today() + timedelta(days=5), "INCONSISTENT"),
 ])
 def test_timestamp_results(api, captured, completed, expected):
     case = _send(api, captured=captured, completed=completed)
