@@ -1000,3 +1000,182 @@ Beyond the seven extensions, an explainable 0–100 score ranks open incidents: 
 
 ---
 
+## 6. Technology stack
+
+| Area | Technology | Notes |
+|---|---|---|
+| Web | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query, React Router, Recharts, Leaflet | Staff only |
+| Mobile | Flutter, Riverpod | Citizen and officer screens |
+| Backend | Python, FastAPI, Pydantic | About 280 API paths |
+| Database | MongoDB with a custom document mapper | `mongomock` in tests |
+| AI / LLM | Groq (default), OpenRouter, Google Gemini | Configurable |
+| Orchestration | Custom Python agents and services | No third-party agent framework |
+| Retrieval | Qdrant, BM25, RapidFuzz | Hashed-vector fallback without an embedding model |
+| Speech | Groq transcription, Silero voice detection (bundled with Pipecat) | Local place-name correction |
+| Images | Pillow, OpenCV | Hashes and local features |
+| Auth | JWT, bcrypt, role-based access | Token versioning |
+| Notifications | In-app, Brevo email, Green API WhatsApp, webhooks | Real sends need credentials |
+| Cache | Redis | Optional |
+| Observability | Langfuse | Needs your own keys |
+| Deployment | Dockerfile for the backend; `vercel.json` for the web | |
+| Testing | pytest, Vitest, Flutter test | |
+
+### Diagram 40 — Technology layers
+
+```mermaid
+flowchart TD
+    subgraph Clients
+        F["Flutter"]
+        R["React and Vite"]
+    end
+    subgraph Server
+        FA["FastAPI"]
+        AG["Python agents"]
+        BG["Background workers"]
+    end
+    subgraph AI
+        LM["LLM providers"]
+        ST["Speech to text"]
+        CV["OpenCV"]
+    end
+    subgraph Data
+        MG[("MongoDB")]
+        QD[("Qdrant")]
+        RE[("Redis")]
+    end
+    Clients --> Server
+    Server --> AI
+    Server --> Data
+    Server --> OB["Langfuse"]
+```
+
+## 7. Data architecture and mock data
+
+All three assets are in [`01_Source_Code/Database/datasets`](../01_Source_Code/Database/datasets).
+
+| Asset | Rows | Contents |
+|---|---|---|
+| `grievance_category_master.csv` | 40 | Category, subcategory, department, default assignee, SLA days, sensitive (8), identity hiding (11), priority, auto-resolution allowed (24), policy note, required fields |
+| `mock_grievance_history.csv` | 800 | Complaint text, category, taluka (16) and locality, submission and resolution dates (January–September 2025), status, resolution text, feedback, resolution actor (403 `HUMAN_OFFICER`, 93 `AI_SYSTEM`, 304 unresolved). All rows are marked `SYNTHETIC_ARCHIVE` |
+| `department_directory.csv` | 28 | Department, service scope, jurisdiction mapping, contact email and channel, mock webhook ID. **None is a real contact** |
+
+### Diagram 41 — Entity relationships
+
+```mermaid
+erDiagram
+    DEPARTMENT ||--o{ CATEGORY_MASTER : handles
+    CATEGORY_MASTER ||--o{ TICKET : classifies
+    DEPARTMENT ||--o{ TICKET : parent_of
+    INCIDENT ||--o{ TICKET : groups
+    TICKET ||--o{ TICKET_TIMELINE : records
+    TICKET ||--o| GRIEVANCE_WORKFLOW : has_tasks
+    TICKET ||--o{ ESCALATION_EVENT : escalates
+    TICKET ||--o{ WORK_ORDER : executes
+    TICKET ||--o{ EVIDENCE : verifies
+    TICKET {
+        string ticket_id
+        string category_id
+        string department_id
+        string status
+        datetime sla_deadline
+        bool sensitive
+    }
+    CATEGORY_MASTER {
+        string category_id
+        int sla_days
+        bool identity_hiding
+        bool auto_resolution_allowed
+    }
+```
+
+### Diagram 42 — Ingestion, indexing and routing
+
+```mermaid
+flowchart LR
+    CSV["Three CSV files"] --> VAL["validate_datasets.py"]
+    VAL --> SEED["python -m seed.run"]
+    SEED --> DB[("MongoDB")]
+    DB --> IDX["Embed and index"] --> QD[("Qdrant")]
+    DB --> RT["Category to department and SLA days"]
+    RT --> SLA["Deadline = submission time + SLA"]
+```
+
+## 8. Project folder structure
+
+```text
+Team_Name/
+├── 01_Source_Code/
+│   ├── Backend/            FastAPI app, seed scripts, tests
+│   │   ├── app/agents/     intake, policy, rag, duplicate, predictive, action
+│   │   ├── app/api/        HTTP routes
+│   │   ├── app/services/   extension and workflow logic
+│   │   ├── app/core/       config, security, guard, audit, tracing
+│   │   ├── app/db/         document models
+│   │   ├── app/voice/      speech pipeline
+│   │   ├── app/whatsapp/   WhatsApp assistant
+│   │   ├── seed/  scripts/  tests/
+│   ├── Frontend/
+│   │   ├── web/            React staff application
+│   │   └── mobile/         Flutter application
+│   ├── Database/datasets/  the three CSV assets
+│   └── Other_Files/
+├── 02_Documentation/       this README, diagrams, reference reports
+├── 03_Demo/Screenshots/    mobile screenshots
+├── 04_Test_Cases/
+├── 05_Presentation/
+└── 06_Setup_Instructions/
+```
+
+## 9. End-to-end user journeys
+
+### Diagram 43 — Normal grievance
+
+```mermaid
+sequenceDiagram
+    participant C as Citizen
+    participant I as Intake
+    participant P as Policy
+    participant R as Memory and duplicates
+    participant A as Action
+    participant O as Officer
+    C->>I: Voice or text
+    I-->>C: Draft and questions
+    C->>I: Confirm
+    I->>P: Ticket
+    P->>R: Precedents and incident check
+    P->>A: Route
+    A->>O: Assign with deadline
+    A-->>C: Reference number and updates
+    O->>A: Evidence and resolution
+    A-->>C: Please confirm
+```
+
+### Diagram 44 — Sensitive grievance
+
+```mermaid
+sequenceDiagram
+    participant C as Citizen
+    participant P as Policy
+    participant G as Action gateway
+    participant H as Authorised officer
+    C->>P: Sensitive category
+    P->>H: Restricted review, identity masked
+    P->>G: Attempt to auto-close
+    G-->>P: Blocked, T-04, recorded
+    H->>C: Human decision and closure
+```
+
+### Diagram 45 — Duplicate and multi-department grievances
+
+```mermaid
+flowchart TD
+    N["New grievance"] --> D{"Matches a live incident?"}
+    D -- Yes --> J["Join incident, keep own reference"]
+    D -- No --> M{"Several problems?"}
+    J --> M
+    M -- Yes --> P["Parent Department and linked tasks"]
+    M -- No --> S["Single department"]
+```
+
+Disputed resolution is shown in Diagram 34 and SLA breach escalation in Diagram 35.
+
