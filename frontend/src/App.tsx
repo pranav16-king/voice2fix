@@ -26,9 +26,6 @@ const DuplicateGroupsMapPage = lazy(() =>
 const DepartmentsAssetsPage = lazy(() =>
   import('./pages/cmd/DepartmentsAssetsPage').then((m) => ({ default: m.DepartmentsAssetsPage })),
 );
-const AuditTracesPage = lazy(() =>
-  import('./pages/cmd/AuditTracesPage').then((m) => ({ default: m.AuditTracesPage })),
-);
 const PolicyConfigPage = lazy(() =>
   import('./pages/cmd/PolicyConfigPage').then((m) => ({ default: m.PolicyConfigPage })),
 );
@@ -116,7 +113,6 @@ export const App: React.FC = () => {
           <Route path="/cmd/cases/:ticketId/*" element={<CaseDetailPage />} />
           <Route path="/cmd/duplicates" element={<DuplicateGroupsMapPage />} />
           <Route path="/cmd/assets" element={<DepartmentsAssetsPage />} />
-          <Route path="/cmd/audit" element={<AuditTracesPage />} />
           <Route path="/cmd/security" element={<AiSecurityCenterPage />} />
           <Route path="/cmd/connectivity" element={<FollowupsConnectivityPage />} />
           <Route path="/cmd/policy" element={<PolicyConfigPage />} />

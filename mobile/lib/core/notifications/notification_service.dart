@@ -5,22 +5,105 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../features/auth/auth_provider.dart';
 import '../../features/dashboard/dashboard_models.dart';
 import '../../features/dashboard/dashboard_provider.dart';
+import '../config/api_config.dart';
 import '../network/api_client.dart';
 
 /// Cross-platform Mobile Local Notifications + In-App Notification dispatcher
-/// backed by `flutter_local_notifications`. Safely guarded for desktop, web,
-/// and headless test runners where platform channels may not be registered.
+/// backed by `flutter_local_notifications`. Deduplicates persistently per user
+/// using both event/notification IDs and canonical content fingerprints so the
+/// same notification is never shown again across refreshes, SSE replays, or
+/// app restarts.
 class CitizenNotificationService {
+  CitizenNotificationService({SharedPreferences? prefs}) : _prefs = prefs;
+
+  static const String _prefsKeyPrefix = 'v2f_shown_push_keys_';
+  static const int _maxStoredKeys = 400;
+  static const String confidentialBody =
+      'You have a confidential update on your grievance.';
+
+  final SharedPreferences? _prefs;
   FlutterLocalNotificationsPlugin? _plugin;
   bool _initialized = false;
   bool _unavailable = false;
+  String _activeUserKey = 'anon';
   final Set<String> _shownKeys = <String>{};
+  final Set<String> _loadedUserKeys = <String>{};
   void Function(String ticketId)? _onTapTicket;
   int _nextNotificationId = 1000;
+
+  /// Canonical content fingerprint shared between SSE events and DB records.
+  static String buildContentKey({
+    String? ticketId,
+    required String title,
+    required String body,
+  }) {
+    String norm(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final tid = norm(ticketId ?? '');
+    final t = norm(title);
+    final b = norm(body);
+    return 'msg:$tid|$t|$b';
+  }
+
+  String _storageKey(String userKey) => '$_prefsKeyPrefix$userKey';
+
+  void _ensureLoadedSync(String? userId) {
+    final normalized = (userId ?? '').trim().isNotEmpty ? userId!.trim() : _activeUserKey;
+    if (normalized != _activeUserKey) {
+      _activeUserKey = normalized;
+      _shownKeys.clear();
+      _loadedUserKeys.clear();
+    }
+    if (_loadedUserKeys.contains(_activeUserKey)) return;
+    _loadedUserKeys.add(_activeUserKey);
+    final saved = _prefs?.getStringList(_storageKey(_activeUserKey));
+    if (saved != null) {
+      _shownKeys.addAll(saved.where((k) => k.isNotEmpty));
+    }
+  }
+
+  void _persistKeysSync() {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final list = _shownKeys.length > _maxStoredKeys
+        ? _shownKeys.toList().sublist(_shownKeys.length - _maxStoredKeys)
+        : _shownKeys.toList();
+    if (list.length < _shownKeys.length) {
+      _shownKeys
+        ..clear()
+        ..addAll(list);
+    }
+    unawaited(prefs.setStringList(_storageKey(_activeUserKey), list));
+  }
+
+  bool hasSeen({String? dedupeKey, String? contentKey, String? userId}) {
+    _ensureLoadedSync(userId);
+    final dk = (dedupeKey ?? '').trim();
+    final ck = (contentKey ?? '').trim();
+    if (dk.isNotEmpty && _shownKeys.contains(dk)) return true;
+    if (ck.isNotEmpty && _shownKeys.contains(ck)) return true;
+    return false;
+  }
+
+  /// Marks notification IDs/content fingerprints as already delivered without
+  /// displaying an OS banner (used when hydrating existing history on launch).
+  void markSeen(Iterable<String> keys, {String? userId}) {
+    _ensureLoadedSync(userId);
+    var changed = false;
+    for (final raw in keys) {
+      final k = raw.trim();
+      if (k.isNotEmpty && _shownKeys.add(k)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      _persistKeysSync();
+    }
+  }
 
   void setOnTapTicket(void Function(String ticketId)? handler) {
     _onTapTicket = handler;
@@ -74,16 +157,30 @@ class CitizenNotificationService {
     }
   }
 
-  /// Displays a local OS notification if not already dispatched for [dedupeKey].
+  /// Displays a local OS notification at most once per [dedupeKey] or
+  /// [contentKey], persisted across app restarts.
   Future<bool> showLocalNotification({
     required String dedupeKey,
+    String? contentKey,
+    String? userId,
     required String title,
     required String body,
     String? ticketId,
   }) async {
-    if (dedupeKey.isNotEmpty && !_shownKeys.add(dedupeKey)) {
+    final dk = dedupeKey.trim();
+    final ck = (contentKey ??
+            buildContentKey(ticketId: ticketId, title: title, body: body))
+        .trim();
+
+    // Synchronous check-and-claim BEFORE any await prevents concurrent double fires.
+    _ensureLoadedSync(userId);
+    if ((dk.isNotEmpty && _shownKeys.contains(dk)) ||
+        (ck.isNotEmpty && _shownKeys.contains(ck))) {
       return false;
     }
+    if (dk.isNotEmpty) _shownKeys.add(dk);
+    if (ck.isNotEmpty) _shownKeys.add(ck);
+    _persistKeysSync();
 
     final ready = await initialize();
     if (!ready || _plugin == null) return false;
@@ -119,13 +216,16 @@ class CitizenNotificationService {
     }
   }
 
-  void resetDedupe() {
+  void resetDedupe({String? userId}) {
+    _ensureLoadedSync(userId);
     _shownKeys.clear();
+    _persistKeysSync();
   }
 }
 
 final notificationServiceProvider = Provider<CitizenNotificationService>((ref) {
-  return CitizenNotificationService();
+  final prefs = ref.watch(sharedPreferencesProvider);
+  return CitizenNotificationService(prefs: prefs);
 });
 
 /// Real-time SSE listener connecting `/api/stream/citizen/{user_id}` to both
@@ -260,9 +360,13 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
       if (decoded is! Map<String, dynamic>) return;
       final eventType =
           (decoded['event_type'] ?? decoded['type'] ?? '').toString();
+      final lowerType = eventType.toLowerCase();
       if (eventType.isEmpty ||
-          eventType == 'stream.connected' ||
-          eventType == 'heartbeat') {
+          lowerType == 'stream.connected' ||
+          lowerType == 'heartbeat' ||
+          lowerType.startsWith('action.') ||
+          lowerType.startsWith('webhook.') ||
+          lowerType.startsWith('alert.')) {
         return;
       }
 
@@ -285,6 +389,23 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
           : (ticketId != null && ticketId.isNotEmpty
               ? '$ticketId · ${_humanTitleForEvent(eventType)}'
               : _humanTitleForEvent(eventType));
+      final displayBody = restricted
+          ? CitizenNotificationService.confidentialBody
+          : message;
+      final contentKey = CitizenNotificationService.buildContentKey(
+        ticketId: ticketId,
+        title: title,
+        body: displayBody,
+      );
+      final userId = ref.read(authProvider).user?.id;
+      final notifService = ref.read(notificationServiceProvider);
+      if (notifService.hasSeen(
+        dedupeKey: eventId,
+        contentKey: contentKey,
+        userId: userId,
+      )) {
+        return;
+      }
 
       final notif = CitizenNotification(
         id: eventId,
@@ -302,15 +423,17 @@ class CitizenRealtimeNotifier extends Notifier<bool> {
           ref.read(authProvider).user?.channels['push'] != false;
       if (pushAllowed) {
         unawaited(
-          ref.read(notificationServiceProvider).showLocalNotification(
-                dedupeKey: eventId,
-                title: title,
-                body: restricted
-                    ? 'You have a confidential update on your grievance.'
-                    : message,
-                ticketId: ticketId,
-              ),
+          notifService.showLocalNotification(
+            dedupeKey: eventId,
+            contentKey: contentKey,
+            userId: userId,
+            title: title,
+            body: displayBody,
+            ticketId: ticketId,
+          ),
         );
+      } else {
+        notifService.markSeen(<String>[eventId, contentKey], userId: userId);
       }
 
       if (ticketId != null && ticketId.isNotEmpty) {

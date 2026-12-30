@@ -38,6 +38,7 @@ vi.mock('react-leaflet', () => ({
     invalidateSize: vi.fn(),
     getZoom: () => 9,
     getContainer: () => document.createElement('div'),
+    project: () => ({ x: 0, y: 0, clone: () => ({ x: 0, y: 0, distanceTo: () => 0 }), distanceTo: () => 0 }),
     latLngToLayerPoint: () => ({ x: 0, y: 0, clone: () => ({ x: 0, y: 0, distanceTo: () => 0 }), distanceTo: () => 0 }),
     unproject: () => ({ lat: 19.16, lng: 77.31 }),
   }),
@@ -166,8 +167,8 @@ describe('Workstream 5 — Portal upgrades', () => {
     expect(screen.queryByText('0.00')).not.toBeInTheDocument();
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
 
-    // Provenance indicator
-    expect(screen.getByText('Synthetic Demo')).toBeInTheDocument();
+    // Provenance "Synthetic Demo" badge removed
+    expect(screen.queryByText('Synthetic Demo')).not.toBeInTheDocument();
 
     // AI estimate markers on both Sentiment and Priority estimates
     expect(screen.getAllByText('AI estimate').length).toBeGreaterThanOrEqual(2);
@@ -363,8 +364,9 @@ describe('Workstream 5 — Portal upgrades', () => {
 
     renderWithProviders(<DepartmentsAssetsPage />, '/cmd/assets');
 
-    // Directory tab provenance badge
-    expect(await screen.findByText('Synthetic Archive · Non-real contacts')).toBeInTheDocument();
+    // Directory tab omits synthetic archive banner
+    await screen.findByText('Public Works');
+    expect(screen.queryByText('Synthetic Archive · Non-real contacts')).not.toBeInTheDocument();
 
     // Category Master tab uses authenticated blob download via apiClient
     fireEvent.click(screen.getByRole('tab', { name: /Category Master/i }));
@@ -377,9 +379,11 @@ describe('Workstream 5 — Portal upgrades', () => {
     expect(createUrlSpy).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
 
-    // History tab provenance badge
+    // History tab omits synthetic archive banner
     fireEvent.click(screen.getByRole('tab', { name: /Grievance History/i }));
-    expect(await screen.findByText('Synthetic Archive · Non-real contacts')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('Synthetic Archive · Non-real contacts')).not.toBeInTheDocument();
+    });
   });
 
   it('DistrictMap renders reconciliation totals and DepartmentGeoSection filters Unspecified Taluka symmetrically', async () => {
@@ -437,6 +441,25 @@ describe('Workstream 5 — Portal upgrades', () => {
     expect(status.textContent).toContain('Mapped');
     expect(status.textContent).toContain('Approx/Cluster');
     expect(status.textContent).toContain('Unmapped/Hidden');
+
+    // Both grouped drawers start closed, open on click, and close on re-click
+    const filtersBtn = screen.getByRole('button', { name: /Map filters/i });
+    const layersBtn = screen.getByRole('button', { name: /Layer controls/i });
+    expect(filtersBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(layersBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('switch', { name: 'Hotspots' })).not.toBeInTheDocument();
+
+    fireEvent.click(filtersBtn);
+    expect(filtersBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Taluka view' })).toBeInTheDocument();
+    fireEvent.click(filtersBtn);
+    expect(filtersBtn).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(layersBtn);
+    expect(layersBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('switch', { name: 'Hotspots' })).toBeInTheDocument();
+    fireEvent.click(layersBtn);
+    expect(layersBtn).toHaveAttribute('aria-expanded', 'false');
 
     cleanup();
 

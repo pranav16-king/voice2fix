@@ -14,7 +14,10 @@ import {
   MapPin,
   Maximize,
   Minimize,
+  PanelRightClose,
+  PanelRightOpen,
   RotateCcw,
+  SlidersHorizontal,
   Target,
   TicketCheck,
 } from 'lucide-react';
@@ -27,6 +30,7 @@ import {
   Polyline,
   Popup,
   TileLayer,
+  Tooltip as LeafletTooltip,
   useMap,
   useMapEvents,
 } from 'react-leaflet';
@@ -105,7 +109,9 @@ function AreaLabels({
   const placed = useMemo(() => {
     const labelWidth = (text: string) => Math.max(26, (names ? text.length * 6.5 : 0) + 34);
     const labels = areas.map((a) => {
-      const point = map.latLngToLayerPoint(a.center as LatLngTuple);
+      // Both project() and unproject() operate in global world pixel space at `zoom`.
+      // Mixing latLngToLayerPoint() with unproject() threw labels & leader lines off to the top-left.
+      const point = map.project(a.center as LatLngTuple, zoom);
       const name = a.name.split(' ')[0];
       return { a, name, width: labelWidth(name), origin: point, point: point.clone() };
     });
@@ -118,7 +124,7 @@ function AreaLabels({
           const dx = a.point.x - b.point.x,
             dy = a.point.y - b.point.y;
           const overlapX = (a.width + b.width) / 2 + 4 - Math.abs(dx);
-          const overlapY = 30 - Math.abs(dy);
+          const overlapY = 28 - Math.abs(dy);
           if (overlapX < 0.1 || overlapY < 0.1) continue;
           const axis = overlapX < overlapY ? 'x' : 'y';
           const push =
@@ -145,7 +151,7 @@ function AreaLabels({
         iconSize: [width, 24],
         iconAnchor: [width / 2, 12],
       });
-      return { a, icon, position: map.unproject(point, zoom), shifted: point.distanceTo(origin) > 12 };
+      return { a, icon, position: map.unproject(point, zoom), shifted: point.distanceTo(origin) > 14 };
     });
   }, [areas, map, zoom, names, selected, heat, themeColors]);
   return placed.map(({ a, icon, position, shifted }) => (
@@ -174,7 +180,7 @@ function MarkerLabel({
         <Polyline
           interactive={false}
           positions={[a.center as LatLngTuple, position]}
-          pathOptions={{ weight: 1.5, color: lineColor, opacity: 0.75 }}
+          pathOptions={{ weight: 1, color: lineColor, opacity: 0.55, dashArray: '2 3' }}
         />
       )}
       <Marker
@@ -190,9 +196,16 @@ function MarkerLabel({
 function MapTools({ expanded, toggle }: { expanded: boolean; toggle: () => void }) {
   const map = useMap();
   useEffect(() => {
-    const observer = new ResizeObserver(() => {
+    let lastW = 0;
+    let lastH = 0;
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 10 || rect.height < 10) return;
+      if (Math.abs(rect.width - lastW) <= 4 && Math.abs(rect.height - lastH) <= 4) return;
+      lastW = rect.width;
+      lastH = rect.height;
       map.invalidateSize();
-      map.fitBounds(bounds, { padding: [40, 34], animate: false });
+      map.fitBounds(bounds, { padding: [36, 30], animate: false });
     });
     observer.observe(map.getContainer());
     return () => observer.disconnect();
@@ -221,6 +234,9 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
   const [locality, setLocality] = useState('');
   const [layers, setLayers] = useState(defaults);
   const [expanded, expand] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [areaPanelOpen, setAreaPanelOpen] = useState(true);
   const start = midnight(now) - (days - 1) * day;
   const query = useQuery({
     queryKey: ['cmd', 'district', user?.id, user?.role, start],
@@ -297,6 +313,13 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
   });
   const clustersWithoutGps = Math.max(0, clusters.length - pins.length);
   const choose = (name: string) => setSelected(selected === name ? '' : name);
+  const activeFilterCount =
+    Number(mode !== 'Heatmap') +
+    Number(Boolean(category)) +
+    Number(Boolean(department)) +
+    Number(Boolean(priority)) +
+    Number(Boolean(locality));
+  const activeLayerCount = options.filter((key) => layers[key]).length;
   const reset = () => {
     setSelected('');
     setCategory('');
@@ -330,58 +353,64 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
           <Tr text="The server returned a limited queue. Map totals may be incomplete." />
         </div>
       )}
-      <div className="cc-panel district-filters">
-        <div className="cc-switch">
-          {modes.map(([key, Icon]) => (
+      <div className="cc-panel district-toolbar">
+        <div className="district-group-buttons">
+          <button
+            type="button"
+            className="district-group-toggle"
+            aria-expanded={filtersOpen}
+            aria-controls="district-filters-panel"
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            <SlidersHorizontal />
+            <span><Tr text="Map filters" /></span>
+            <small className="tabular-nums">
+              {activeFilterCount > 0 ? activeFilterCount : mode}
+            </small>
+          </button>
+          <button
+            type="button"
+            className="district-group-toggle"
+            aria-expanded={layersOpen}
+            aria-controls="district-layers-panel"
+            onClick={() => setLayersOpen((v) => !v)}
+          >
+            <Layers />
+            <span><Tr text="Layer controls" /></span>
+            <small className="tabular-nums">
+              {activeLayerCount}/{options.length}
+            </small>
+          </button>
+          <button
+            type="button"
+            className="district-group-toggle"
+            aria-expanded={areaPanelOpen}
+            aria-controls="district-area-panel"
+            onClick={() => setAreaPanelOpen((v) => !v)}
+          >
+            {areaPanelOpen ? <PanelRightClose /> : <PanelRightOpen />}
+            <span><Tr text={mode === 'Clusters' ? 'Incident clusters' : 'Area grievances'} /></span>
+            <small className="tabular-nums">
+              {mode === 'Clusters' ? clusters.length : list.length}
+            </small>
+          </button>
+          {activeFilterCount > 0 && (
             <button
-              key={key}
-              aria-pressed={mode === key}
-              onClick={() => {
-                setMode(key);
-                if (key === 'Clusters') setSelected('');
-              }}
+              type="button"
+              className="district-group-reset"
+              onClick={reset}
             >
-              <Icon />
-              <Tr text={key} />
+              <RotateCcw />
+              <span><Tr text="Reset" /></span>
             </button>
-          ))}
+          )}
         </div>
-        {filter(
-          'Category',
-          available.map((t) => t.category),
-          category,
-          setCategory,
-        )}
-        {filter(
-          'Department',
-          available.map((t) => t.department),
-          department,
-          setDepartment,
-        )}
-        {filter(
-          'Priority',
-          available.map((t) => t.priority_band),
-          priority,
-          setPriority,
-        )}
-        {filter(
-          'City / locality',
-          available.map((t) => t.locality ?? ''),
-          locality,
-          setLocality,
-        )}
-        <button className="workspace-select" onClick={reset}>
-          <RotateCcw />
-          <Tr text="Reset" />
-        </button>
-      </div>
-      <div
-        role="status"
-        aria-label="Map count reconciliation"
-        className="rounded-[12px] bg-surface border border-line px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px]"
-      >
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-ink">
-          <span>
+        <div
+          role="status"
+          aria-label="Map count reconciliation"
+          className="district-reconcile"
+        >
+          <span className="text-ink">
             <strong className="font-semibold">{reconciliation.total}</strong>{' '}
             <Tr text="Total" />
           </span>
@@ -404,57 +433,114 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
               <Tr text="hidden" />)
             </span>
           </span>
+          {mode === 'Clusters' ? (
+            <span className="district-reconcile-note">
+              {clusters.length} <Tr text="clusters" /> · {pins.length} <Tr text="GPS pins" /> ·{' '}
+              {clustersWithoutGps} <Tr text="without GPS" />
+            </span>
+          ) : null}
         </div>
-        {mode === 'Clusters' ? (
-          <span className="text-[11px] text-muted tabular-nums">
-            {clusters.length} <Tr text="clusters" /> · {pins.length} <Tr text="GPS pins" /> ·{' '}
-            {clustersWithoutGps} <Tr text="without GPS (not zero incidents)" />
-          </span>
-        ) : (
-          <span className="text-[11px] text-muted">
-            <Tr text="Non-GPS taluka/locality rows remain counted in Approx/Cluster." />
-          </span>
-        )}
       </div>
-      <div className="district-board">
-        <aside className="cc-panel district-controls">
-          <div className="cc-head">
-            <h2>
-              <Layers />
-              <Tr text="Layer controls" />
-            </h2>
-          </div>
-          {options.map((key) => (
-            <button
-              key={key}
-              role="switch"
-              aria-checked={layers[key]}
-              onClick={() => setLayers({ ...layers, [key]: !layers[key] })}
-            >
-              <Tr text={key} />
-              <i />
-            </button>
-          ))}
-          <div className="district-legend">
-            <h3>
-              <Tr text="Highest priority" />
-            </h3>
-            {[
-              [80, 'Critical · 80+'],
-              [60, 'High · 60–79'],
-              [35, 'Medium · 35–59'],
-              [0, 'Low · under 35'],
-            ].map(([score, label]) => (
-              <div key={score}>
-                <i style={{ background: getPriorityMapColor(Number(score), themeColors) }} />
-                <Tr text={String(label)} />
+
+      {(filtersOpen || layersOpen) && (
+        <div className={filtersOpen && layersOpen ? 'district-groups-grid both-open' : 'district-groups-grid'}>
+          {filtersOpen && (
+            <section id="district-filters-panel" className="cc-panel district-filters-drawer">
+              <div className="district-drawer-head">
+                <SlidersHorizontal />
+                <h3><Tr text="Map filters & view" /></h3>
+                <button type="button" className="district-drawer-reset" onClick={reset}>
+                  <RotateCcw />
+                  <Tr text="Reset" />
+                </button>
               </div>
-            ))}
-            <small>
-              <Tr text="Numbers show grievance counts. Priority sets the colour." />
-            </small>
-          </div>
-        </aside>
+              <div className="cc-switch">
+                {modes.map(([key, Icon]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={mode === key}
+                    onClick={() => {
+                      setMode(key);
+                      if (key === 'Clusters') setSelected('');
+                    }}
+                  >
+                    <Icon />
+                    <Tr text={key} />
+                  </button>
+                ))}
+              </div>
+              <div className="district-filters-fields">
+                {filter(
+                  'Category',
+                  available.map((t) => t.category),
+                  category,
+                  setCategory,
+                )}
+                {filter(
+                  'Department',
+                  available.map((t) => t.department),
+                  department,
+                  setDepartment,
+                )}
+                {filter(
+                  'Priority',
+                  available.map((t) => t.priority_band),
+                  priority,
+                  setPriority,
+                )}
+                {filter(
+                  'City / locality',
+                  available.map((t) => t.locality ?? ''),
+                  locality,
+                  setLocality,
+                )}
+              </div>
+            </section>
+          )}
+
+          {layersOpen && (
+            <section id="district-layers-panel" className="cc-panel district-layers-drawer">
+              <div className="district-drawer-head">
+                <Layers />
+                <h3><Tr text="Layer controls" /></h3>
+              </div>
+              <div className="district-layer-toggles">
+                {options.map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="switch"
+                    aria-checked={layers[key]}
+                    onClick={() => setLayers({ ...layers, [key]: !layers[key] })}
+                  >
+                    <Tr text={key} />
+                    <i />
+                  </button>
+                ))}
+              </div>
+              <div className="district-legend-inline">
+                <span className="district-legend-title">
+                  <Tr text="Highest priority" />:
+                </span>
+                {[
+                  [80, 'Critical · 80+'],
+                  [60, 'High · 60–79'],
+                  [35, 'Medium · 35–59'],
+                  [0, 'Low · under 35'],
+                ].map(([score, label]) => (
+                  <div key={score}>
+                    <i style={{ background: getPriorityMapColor(Number(score), themeColors) }} />
+                    <Tr text={String(label)} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      <div className={areaPanelOpen ? 'district-board' : 'district-board area-collapsed'}>
         <div className={expanded ? 'district-map map-expanded' : 'district-map'}>
           <MapContainer
             bounds={bounds}
@@ -484,12 +570,12 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                   key={a.name}
                   positions={a.polygons as LatLngTuple[][][]}
                   pathOptions={{
-                    color: active ? themeColors.text : themeColors.muted,
-                    weight: active ? 2.5 : 1.25,
-                    opacity: active ? 1 : 0.8,
+                    color: active ? themeColors.text : hotspot ? color : themeColors.muted,
+                    weight: active ? 2.5 : hotspot ? 1.75 : 1.1,
+                    opacity: active ? 1 : hotspot ? 0.9 : 0.65,
                     stroke: layers.Boundaries || active,
                     fillColor: active && !hotspot ? themeColors.accent : color,
-                    fillOpacity: active ? 0.42 : hotspot ? 0.36 : mode === 'Clusters' ? 0.1 : 0.2,
+                    fillOpacity: active ? 0.45 : hotspot ? 0.42 : mode === 'Clusters' ? 0.06 : 0.08,
                   }}
                   eventHandlers={{
                     click: () => {
@@ -497,7 +583,11 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
                       choose(a.name);
                     },
                   }}
-                />
+                >
+                  <LeafletTooltip sticky direction="top" opacity={0.95}>
+                    {a.name} · {a.count}
+                  </LeafletTooltip>
+                </Polygon>
               );
             })}
             {mode !== 'Clusters' && (layers['Area names'] || layers.Hotspots) && (
@@ -547,13 +637,24 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
             <Tr text="Nanded District GIS Hotspot Map" />
           </span>
         </div>
-        <aside className="cc-panel district-list">
+        {areaPanelOpen && (
+        <aside id="district-area-panel" className="cc-panel district-list">
           <div className="cc-head">
             <h2>
               <MapPin />
               <Tr text={mode === 'Clusters' ? 'Incident clusters' : 'Area grievances'} />
             </h2>
-            <b>{mode === 'Clusters' ? clusters.length : list.length}</b>
+            <div className="flex items-center gap-1.5">
+              <b>{mode === 'Clusters' ? clusters.length : list.length}</b>
+              <button
+                type="button"
+                aria-label="Collapse area grievances panel"
+                onClick={() => setAreaPanelOpen(false)}
+                className="district-panel-close"
+              >
+                <PanelRightClose />
+              </button>
+            </div>
           </div>
           {mode === 'Clusters' ? (
             <>
@@ -619,6 +720,7 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
             </>
           )}
         </aside>
+        )}
       </div>
       <div className="district-bottom">
         <section className="cc-panel">

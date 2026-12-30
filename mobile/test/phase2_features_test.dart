@@ -65,6 +65,36 @@ AuthState _authenticatedCitizenState() {
   );
 }
 
+class _RecordingNotificationService extends CitizenNotificationService {
+  _RecordingNotificationService({super.prefs});
+
+  final List<String> shownKeys = <String>[];
+
+  @override
+  Future<bool> showLocalNotification({
+    required String dedupeKey,
+    String? contentKey,
+    String? userId,
+    required String title,
+    required String body,
+    String? ticketId,
+  }) async {
+    final ck = (contentKey ??
+            CitizenNotificationService.buildContentKey(
+              ticketId: ticketId,
+              title: title,
+              body: body,
+            ))
+        .trim();
+    if (hasSeen(dedupeKey: dedupeKey, contentKey: ck, userId: userId)) {
+      return false;
+    }
+    markSeen(<String>[dedupeKey, ck], userId: userId);
+    shownKeys.add(dedupeKey);
+    return true;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
@@ -701,6 +731,240 @@ void main() {
 
         expect(find.text('Live stream'), findsOneWidget);
         expect(find.text('PWD crew fixed pothole at Gate 4.'), findsOneWidget);
+      },
+    );
+  });
+
+  group('Push Notification Deduplication', () {
+    test(
+      'CitizenNotificationService persists dedupeKey & contentKey across restarts',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final first = CitizenNotificationService(prefs: prefs);
+        final ck = CitizenNotificationService.buildContentKey(
+          ticketId: 'GRV-20261205-0001',
+          title: 'GRV-20261205-0001 · Grievance Registered',
+          body: 'Ticket registered with Water Supply Department.',
+        );
+        first.markSeen(<String>['SSE-1', ck], userId: 'USR-001');
+        expect(first.hasSeen(dedupeKey: 'SSE-1', userId: 'USR-001'), isTrue);
+        expect(
+          first.hasSeen(
+            dedupeKey: 'NTF-999',
+            contentKey: ck,
+            userId: 'USR-001',
+          ),
+          isTrue,
+        );
+
+        // Fresh instance simulates app restart reading from SharedPreferences.
+        final restarted = CitizenNotificationService(prefs: prefs);
+        expect(
+          restarted.hasSeen(dedupeKey: 'SSE-1', userId: 'USR-001'),
+          isTrue,
+        );
+        expect(
+          restarted.hasSeen(
+            dedupeKey: 'NTF-999',
+            contentKey: ck,
+            userId: 'USR-001',
+          ),
+          isTrue,
+        );
+        expect(
+          restarted.hasSeen(
+            dedupeKey: 'NTF-999',
+            contentKey: ck,
+            userId: 'USR-OTHER',
+          ),
+          isFalse,
+        );
+
+        // showLocalNotification refuses duplicate ID or matching contentKey.
+        final dupResult = await restarted.showLocalNotification(
+          dedupeKey: 'NTF-999',
+          title: 'GRV-20261205-0001 · Grievance Registered',
+          body: 'Ticket registered with Water Supply Department.',
+          ticketId: 'GRV-20261205-0001',
+          userId: 'USR-001',
+        );
+        expect(dupResult, isFalse);
+      },
+    );
+
+    testWidgets(
+      'Hydration suppresses historical banners, collapses SSE/DB duplicates, and ignores action.* SSE events',
+      (tester) async {
+        final prefs = await SharedPreferences.getInstance();
+        final mockApi = _MockApiClient();
+        final recorder = _RecordingNotificationService(prefs: prefs);
+        final sseController = StreamController<List<int>>();
+        addTearDown(sseController.close);
+
+        var fetchCount = 0;
+        when(
+          () => mockApi.get<dynamic>(
+            '/api/citizen/dashboard',
+            queryParameters: any(named: 'queryParameters'),
+            options: any(named: 'options'),
+            cancelToken: any(named: 'cancelToken'),
+          ),
+        ).thenAnswer((_) async {
+          fetchCount += 1;
+          if (fetchCount == 1) {
+            throw const ApiException(message: 'Offline');
+          }
+          if (fetchCount == 2) {
+            return Response<dynamic>(
+              requestOptions: RequestOptions(path: '/api/citizen/dashboard'),
+              statusCode: 200,
+              data: const <String, dynamic>{
+                'counts': <String, dynamic>{'total_tickets': 1},
+                'tickets': <dynamic>[],
+                'notifications': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'notification_id': 'NTF-HIST-1',
+                    'ticket_id': 'GRV-100',
+                    'subject': 'GRV-100 · Grievance Registered',
+                    'body': 'Historical notification.',
+                    'unread': true,
+                  },
+                ],
+              },
+            );
+          }
+          return Response<dynamic>(
+            requestOptions: RequestOptions(path: '/api/citizen/dashboard'),
+            statusCode: 200,
+            data: const <String, dynamic>{
+              'counts': <String, dynamic>{'total_tickets': 1},
+              'tickets': <dynamic>[],
+              'notifications': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'notification_id': 'NTF-DB-2',
+                  'ticket_id': 'GRV-200',
+                  'subject': 'GRV-200 · Field Work In Progress',
+                  'body': 'Crew started repair.',
+                  'unread': true,
+                },
+                <String, dynamic>{
+                  'notification_id': 'NTF-HIST-1',
+                  'ticket_id': 'GRV-100',
+                  'subject': 'GRV-100 · Grievance Registered',
+                  'body': 'Historical notification.',
+                  'unread': true,
+                },
+              ],
+            },
+          );
+        });
+
+        when(
+          () => mockApi.get<dynamic>(
+            '/api/grievances',
+            queryParameters: any(named: 'queryParameters'),
+            options: any(named: 'options'),
+            cancelToken: any(named: 'cancelToken'),
+          ),
+        ).thenAnswer((_) async {
+          if (fetchCount == 1) {
+            throw const ApiException(message: 'Offline');
+          }
+          return Response<dynamic>(
+            requestOptions: RequestOptions(path: '/api/grievances'),
+            statusCode: 200,
+            data: const <String, dynamic>{'grievances': <dynamic>[]},
+          );
+        });
+
+        when(
+          () => mockApi.get<ResponseBody>(
+            '/api/stream/citizen/USR-001',
+            queryParameters: any(named: 'queryParameters'),
+            options: any(named: 'options'),
+            cancelToken: any(named: 'cancelToken'),
+          ),
+        ).thenAnswer((_) async {
+          return Response<ResponseBody>(
+            requestOptions: RequestOptions(path: '/api/stream/citizen/USR-001'),
+            statusCode: 200,
+            data: ResponseBody(
+              sseController.stream.map(Uint8List.fromList),
+              200,
+            ),
+          );
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            apiClientProvider.overrideWithValue(mockApi),
+            notificationServiceProvider.overrideWithValue(recorder),
+            authProvider.overrideWith(
+              () => _TestAuthNotifier(_authenticatedCitizenState()),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        container.read(citizenRealtimeProvider);
+        await tester.pump();
+
+        // 1. Offline initial attempt fails; subsequent first success MUST still
+        // hydrate historical notifications silently without showing OS banners.
+        await container.read(dashboardProvider.notifier).refresh();
+        await container.read(dashboardProvider.notifier).refresh();
+        expect(recorder.shownKeys, isEmpty);
+        expect(
+          recorder.hasSeen(dedupeKey: 'NTF-HIST-1', userId: 'USR-001'),
+          isTrue,
+        );
+
+        // 2. Internal action.*, webhook.*, alert.* SSE events are ignored.
+        for (final noisyType in <String>[
+          'action.ticket.assign',
+          'webhook.dispatch',
+          'alert.escalated',
+        ]) {
+          final noisy = jsonEncode(<String, dynamic>{
+            'event_id': 'NOISY-$noisyType',
+            'event_type': noisyType,
+            'ticket_id': 'GRV-200',
+            'message': 'Internal tool log.',
+          });
+          sseController.add(utf8.encode('data: $noisy\n\n'));
+        }
+        await tester.pump();
+        expect(recorder.shownKeys, isEmpty);
+        expect(
+          container
+              .read(dashboardProvider)
+              .notifications
+              .where((n) => n.id.startsWith('NOISY-')),
+          isEmpty,
+        );
+
+        // 3. Real SSE event fires once; subsequent DB refresh carrying the same
+        // content under NTF-DB-2 neither re-fires push nor duplicates the UI row.
+        final realEvent = jsonEncode(<String, dynamic>{
+          'event_id': 'SSE-200',
+          'event_type': 'ticket.in_progress',
+          'ticket_id': 'GRV-200',
+          'title': 'GRV-200 · Field Work In Progress',
+          'message': 'Crew started repair.',
+        });
+        sseController.add(utf8.encode('data: $realEvent\n\n'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(recorder.shownKeys, <String>['SSE-200']);
+        final matchingRows = container
+            .read(dashboardProvider)
+            .notifications
+            .where((n) => n.ticketId == 'GRV-200')
+            .toList();
+        expect(matchingRows.length, 1);
+        expect(matchingRows.first.id, 'NTF-DB-2');
       },
     );
   });

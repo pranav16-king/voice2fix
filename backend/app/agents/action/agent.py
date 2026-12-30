@@ -1097,12 +1097,15 @@ def execute_tool(
         )
 
         if ticket is not None:
+            # Broadcast internal tool execution events to Command Centre / Department
+            # dashboards only; citizens receive deduplicated status notifications
+            # via dispatch_ticket_status_notifications() / grievance.created.
             publish_event(
                 f"action.{tool}",
                 ticket_id=ticket.ticket_id,
                 incident_id=ticket.incident_id,
                 department_id=ticket.department_id,
-                citizen_user_id=ticket.user_id,
+                citizen_user_id=None,
                 actor=actor_type,
                 message=reasoning or f"{tool} executed on {ticket.ticket_id}",
                 restricted=bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding),

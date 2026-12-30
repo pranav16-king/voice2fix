@@ -1,0 +1,485 @@
+import React, { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardCheck,
+  GitCompareArrows,
+  Info,
+  RefreshCw,
+  Search,
+  XCircle,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  compareBurstVsRecurring,
+  fetchRecurringHotspots,
+  reviewHotspotInspection,
+  type RecurringHotspot,
+} from '../../api/hotspots';
+import { getApiErrorMessage } from '../../api/client';
+import { Tr } from '../../i18n/TranslatorProvider';
+import { EmptyState, ErrorBanner } from './CommandPrimitives';
+import {
+  Button,
+  Card,
+  Modal,
+  Select,
+  SkeletonCard,
+  StatusChip,
+  Textarea,
+} from '../ui/Primitives';
+
+const PATTERN_META: Record<string, { label: string; tone: 'neutral' | 'warning' | 'danger' | 'success' }> = {
+  CROSS_CATEGORY_SIGNAL: { label: 'Cross-category root cause', tone: 'danger' },
+  CHRONIC_POST_REPAIR: { label: 'Post-repair return', tone: 'danger' },
+  RECURRING_MULTI_INCIDENT: { label: 'Recurring incidents', tone: 'warning' },
+  WATCH_SEPARATED_EPISODES: { label: 'Separated episodes', tone: 'neutral' },
+  SINGLE_INCIDENT_BURST: { label: 'Single-incident burst', tone: 'success' },
+};
+
+const INSPECTION_TONE: Record<string, 'neutral' | 'success' | 'warning' | 'danger'> = {
+  PENDING_REVIEW: 'warning',
+  APPROVED: 'success',
+  DISMISSED: 'neutral',
+};
+
+export const RecurringHotspotsPanel: React.FC = () => {
+  const queryClient = useQueryClient();
+  const [lookbackDays, setLookbackDays] = useState<number>(365);
+  const [patternFilter, setPatternFilter] = useState<string>('ALL');
+  const [query, setQuery] = useState<string>('');
+  const [expandedId, setExpandedId] = useState<string>('');
+  const [reviewTarget, setReviewTarget] = useState<{
+    hotspot: RecurringHotspot;
+    decision: 'APPROVE' | 'DISMISS';
+  } | null>(null);
+  const [reviewNote, setReviewNote] = useState<string>('');
+
+  const hotspotsQuery = useQuery({
+    queryKey: ['cmd', 'hotspots', 'recurring', lookbackDays],
+    queryFn: () => fetchRecurringHotspots({ lookback_days: lookbackDays }),
+    staleTime: 25_000,
+    retry: 1,
+  });
+
+  const compareQuery = useQuery({
+    queryKey: ['cmd', 'hotspots', 'compare', lookbackDays],
+    queryFn: () => compareBurstVsRecurring({ lookback_days: lookbackDays }),
+    staleTime: 25_000,
+    retry: 1,
+  });
+
+  const reviewMutation = useMutation({
+    mutationFn: ({
+      hotspotId,
+      decision,
+      note,
+    }: {
+      hotspotId: string;
+      decision: 'PROPOSE' | 'APPROVE' | 'DISMISS';
+      note: string;
+    }) => reviewHotspotInspection(hotspotId, { decision, note, lookback_days: lookbackDays }),
+    onSuccess: (insp) => {
+      toast.success(`Inspection ${insp.inspection_id} marked ${insp.status.replace('_', ' ')}.`);
+      setReviewTarget(null);
+      setReviewNote('');
+      void queryClient.invalidateQueries({ queryKey: ['cmd', 'hotspots'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, 'Unable to update preventive inspection')),
+  });
+
+  const filteredHotspots = useMemo(() => {
+    const list = hotspotsQuery.data?.hotspots ?? [];
+    const term = query.trim().toLowerCase();
+    return list.filter((h) => {
+      if (patternFilter === 'CROSS_CATEGORY' && !h.is_cross_category) return false;
+      if (patternFilter === 'POST_REPAIR' && h.post_repair_returns === 0) return false;
+      if (term) {
+        const hay = [
+          h.locality,
+          h.taluka,
+          h.hotspot_id,
+          h.root_cause_title,
+          ...h.cited_cases.map((c) => c.primary_case_id),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [hotspotsQuery.data, patternFilter, query]);
+
+  const summary = hotspotsQuery.data?.summary;
+  const compare = compareQuery.data;
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Honest provenance note */}
+      <div className="rounded-[10px] border border-ask/30 bg-ask-bg px-4 py-3 text-[12.5px] text-ink flex items-start gap-2.5">
+        <Info className="w-4 h-4 text-ask shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+        <div>
+          <strong className="font-semibold"><Tr text="Unverified hypotheses · Officer review required" /></strong>
+          {' — '}
+          <Tr text="Derived from recorded database grievances and historical archive cases. Separate incidents over time are distinguished from duplicate report bursts; no work order is dispatched automatically." />
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {[
+          { label: 'Recurring hotspots', value: summary?.recurring_hotspots ?? '—' },
+          { label: 'Post-repair returns', value: summary?.post_repair_hotspots ?? '—' },
+          { label: 'Cross-category signals', value: summary?.cross_category_signals ?? '—' },
+          { label: 'Bursts excluded', value: summary?.single_incident_bursts_excluded ?? '—' },
+          { label: 'Approved inspections', value: summary?.approved_inspections ?? '—' },
+        ].map((kpi) => (
+          <Card key={kpi.label} padding="sm">
+            <div className="text-[11.5px] text-muted font-medium"><Tr text={kpi.label} /></div>
+            <div className="text-[22px] font-bold text-ink mt-1">{kpi.value}</div>
+          </Card>
+        ))}
+      </div>
+
+      {/* Controls */}
+      <Card padding="sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
+          <Select
+            aria-label="Lookback window"
+            value={String(lookbackDays)}
+            onChange={(e) => setLookbackDays(Number(e.target.value))}
+          >
+            <option value="90">Last 90 days</option>
+            <option value="180">Last 180 days</option>
+            <option value="365">Last 365 days</option>
+            <option value="730">Last 730 days</option>
+          </Select>
+
+          <Select
+            aria-label="Pattern filter"
+            value={patternFilter}
+            onChange={(e) => setPatternFilter(e.target.value)}
+          >
+            <option value="ALL">All recurring patterns</option>
+            <option value="CROSS_CATEGORY">Cross-category root causes</option>
+            <option value="POST_REPAIR">Returned after earlier repair</option>
+          </Select>
+
+          <div className="relative">
+            <Search className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search locality or case ID…"
+              className="w-full h-10 pl-9 pr-3 rounded-[8px] border border-line bg-raised text-ink text-[13px] outline-none focus:border-accent"
+            />
+          </div>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={hotspotsQuery.isFetching || compareQuery.isFetching}
+            icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
+            onClick={() => void queryClient.invalidateQueries({ queryKey: ['cmd', 'hotspots'] })}
+          >
+            <Tr text="Refresh analysis" />
+          </Button>
+        </div>
+      </Card>
+
+      {hotspotsQuery.error ? (
+        <ErrorBanner
+          message={getApiErrorMessage(hotspotsQuery.error, 'Unable to load recurring hotspots')}
+          onRetry={() => void hotspotsQuery.refetch()}
+        />
+      ) : null}
+
+      {/* Side-by-Side Comparison: Single-Incident Burst vs Recurring Problem */}
+      <Card padding="md">
+        <div className="flex items-center gap-2 mb-3">
+          <GitCompareArrows className="w-4 h-4 text-accent" strokeWidth={1.75} aria-hidden="true" />
+          <h3 className="text-[15px] font-semibold text-ink">
+            <Tr text="Single-incident burst vs recurring problem" />
+          </h3>
+        </div>
+        {compareQuery.isLoading ? (
+          <SkeletonCard lines={3} />
+        ) : compareQuery.error ? (
+          <ErrorBanner
+            message={getApiErrorMessage(compareQuery.error, 'Unable to load burst vs recurring comparison')}
+            onRetry={() => void compareQuery.refetch()}
+          />
+        ) : compare?.single_incident_burst && compare?.recurring_hotspot ? (
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-[10px] border border-allow/30 bg-allow-bg/40 p-3.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[13px] font-semibold text-ink">
+                    {compare.single_incident_burst.locality}
+                  </span>
+                  <StatusChip label="NOT recurring" tone="success" />
+                </div>
+                <p className="text-[12px] text-muted mb-2">{compare.single_incident_burst.explanation}</p>
+                <div className="text-[12px] text-ink flex flex-wrap gap-3">
+                  <span><strong>{compare.single_incident_burst.total_reports}</strong> reports</span>
+                  <span><strong>{compare.single_incident_burst.independent_incidents}</strong> incident</span>
+                  <span><strong>{compare.single_incident_burst.span_days}d</strong> span</span>
+                </div>
+              </div>
+
+              <div className="rounded-[10px] border border-block/30 bg-block-bg/40 p-3.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[13px] font-semibold text-ink">
+                    {compare.recurring_hotspot.locality}
+                  </span>
+                  <StatusChip label="Recurring problem" tone="danger" />
+                </div>
+                <p className="text-[12px] text-muted mb-2">{compare.recurring_hotspot.explanation}</p>
+                <div className="text-[12px] text-ink flex flex-wrap gap-3">
+                  <span><strong>{compare.recurring_hotspot.total_reports}</strong> reports</span>
+                  <span><strong>{compare.recurring_hotspot.independent_incidents}</strong> episodes</span>
+                  <span><strong>{compare.recurring_hotspot.post_repair_returns}</strong> post-repair</span>
+                  <span><strong>{compare.recurring_hotspot.span_days}d</strong> span</span>
+                </div>
+              </div>
+            </div>
+            {compare.why_only_recurring_counts.length > 0 ? (
+              <ul className="text-[12px] text-muted list-disc pl-5 space-y-1">
+                {compare.why_only_recurring_counts.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : (
+          <p className="text-[12.5px] text-muted">
+            <Tr text="No live single-incident burst with 2+ grouped reports is currently present alongside a recurring hotspot in this window. Separate multi-incident hotspots are listed below." />
+          </p>
+        )}
+      </Card>
+
+      {/* Recurring Hotspots List */}
+      {hotspotsQuery.isLoading ? (
+        <SkeletonCard lines={5} />
+      ) : filteredHotspots.length === 0 ? (
+        <EmptyState
+          icon={<CheckCircle2 className="w-5 h-5" strokeWidth={1.75} />}
+          title="No recurring hotspots found"
+          description="No locality met the multi-incident recurrence criteria for the selected filters and lookback window."
+        />
+      ) : (
+        <div className="flex flex-col gap-3">
+          {filteredHotspots.map((h) => {
+            const meta = PATTERN_META[h.pattern_type] ?? { label: h.pattern_type, tone: 'warning' as const };
+            const isOpen = expandedId === h.hotspot_id;
+            const insp = h.existing_inspection;
+            return (
+              <Card key={h.hotspot_id} padding="md">
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                      <h4 className="text-[15px] font-semibold text-ink">
+                        {h.locality}{h.taluka ? ` · ${h.taluka}` : ''}
+                      </h4>
+                      <StatusChip label={meta.label} tone={meta.tone} />
+                      <StatusChip label={`Confidence: ${h.confidence_level}`} tone="neutral" />
+                      {insp ? (
+                        <StatusChip
+                          label={`Inspection: ${insp.status.replace('_', ' ')}`}
+                          tone={INSPECTION_TONE[insp.status] ?? 'neutral'}
+                        />
+                      ) : null}
+                    </div>
+                    <p className="text-[13px] font-medium text-ink">{h.root_cause_title} <span className="text-muted font-normal">(unverified hypothesis)</span></p>
+                    <p className="text-[12.5px] text-muted mt-1">{h.root_cause_hypothesis}</p>
+                    <div className="flex flex-wrap gap-4 mt-2.5 text-[12px] text-muted">
+                      <span><strong className="text-ink">{h.independent_incidents}</strong> separate episodes</span>
+                      <span><strong className="text-ink">{h.total_reports}</strong> total reports</span>
+                      <span><strong className="text-ink">{h.post_repair_returns}</strong> post-repair return(s)</span>
+                      <span><strong className="text-ink">{h.span_days}d</strong> time span</span>
+                      <span>Source: <strong className="text-ink">{h.data_provenance}</strong></span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setExpandedId(isOpen ? '' : h.hotspot_id)}
+                    >
+                      {isOpen ? 'Hide evidence' : 'Inspect evidence'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      icon={<ClipboardCheck className="w-4 h-4" strokeWidth={1.75} />}
+                      onClick={() => {
+                        setReviewTarget({ hotspot: h, decision: 'APPROVE' });
+                        setReviewNote(insp?.review_note ?? '');
+                      }}
+                    >
+                      <Tr text="Approve inspection" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<XCircle className="w-4 h-4" strokeWidth={1.75} />}
+                      onClick={() => {
+                        setReviewTarget({ hotspot: h, decision: 'DISMISS' });
+                        setReviewNote('');
+                      }}
+                    >
+                      <Tr text="Dismiss" />
+                    </Button>
+                  </div>
+                </div>
+
+                {isOpen ? (
+                  <div className="mt-4 pt-4 border-t border-line flex flex-col gap-4">
+                    {/* Cited cases table */}
+                    <div>
+                      <h5 className="text-[12.5px] font-semibold text-ink mb-2">
+                        <Tr text="Cited case timeline" /> ({h.cited_cases.length})
+                      </h5>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[12px] border-collapse">
+                          <thead>
+                            <tr className="border-b border-line text-left text-muted">
+                              <th className="py-1.5 pr-3 font-medium">Case ID</th>
+                              <th className="py-1.5 pr-3 font-medium">Category</th>
+                              <th className="py-1.5 pr-3 font-medium">Location</th>
+                              <th className="py-1.5 pr-3 font-medium">Reported</th>
+                              <th className="py-1.5 pr-3 font-medium">Resolved</th>
+                              <th className="py-1.5 pr-3 font-medium">Gap</th>
+                              <th className="py-1.5 pr-3 font-medium">Reports</th>
+                              <th className="py-1.5 font-medium">Origin</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {h.cited_cases.map((ep) => (
+                              <tr key={`${h.hotspot_id}-${ep.primary_case_id}`} className="border-b border-line/60 text-ink">
+                                <td className="py-1.5 pr-3 font-mono whitespace-nowrap">{ep.primary_case_id}</td>
+                                <td className="py-1.5 pr-3">{ep.category} · {ep.subcategory}</td>
+                                <td className="py-1.5 pr-3 whitespace-nowrap">{ep.locality}</td>
+                                <td className="py-1.5 pr-3 whitespace-nowrap">{ep.submitted_date}</td>
+                                <td className="py-1.5 pr-3 whitespace-nowrap">{ep.resolved_date ?? 'Unresolved'}</td>
+                                <td className="py-1.5 pr-3 whitespace-nowrap">
+                                  {ep.gap_days_from_previous !== null
+                                    ? `${ep.gap_days_from_previous}d${ep.post_repair_return ? ' (post-repair)' : ''}`
+                                    : 'First'}
+                                </td>
+                                <td className="py-1.5 pr-3">{ep.report_count}</td>
+                                <td className="py-1.5 whitespace-nowrap text-muted">{ep.source}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* Uncertainty & proposed inspection side-by-side */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="rounded-[8px] border border-line bg-surface p-3">
+                        <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink mb-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-ask" aria-hidden="true" />
+                          <Tr text="Uncertainty & limitations" />
+                        </div>
+                        <ul className="text-[12px] text-muted list-disc pl-4 space-y-1">
+                          {h.uncertainty_factors.map((u, idx) => <li key={idx}>{u}</li>)}
+                        </ul>
+                      </div>
+                      <div className="rounded-[8px] border border-line bg-surface p-3">
+                        <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink mb-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                          {h.proposed_inspection.title}
+                        </div>
+                        <p className="text-[11.5px] text-muted mb-1.5">
+                          Departments: {h.proposed_inspection.departments.join(', ') || 'Pending assignment'}
+                        </p>
+                        <ul className="text-[12px] text-ink list-disc pl-4 space-y-1">
+                          {h.proposed_inspection.checklist.map((step, idx) => <li key={idx}>{step}</li>)}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Excluded single-incident bursts */}
+      {(hotspotsQuery.data?.single_incident_bursts ?? []).length > 0 ? (
+        <Card padding="sm">
+          <h4 className="text-[13.5px] font-semibold text-ink mb-2">
+            <Tr text="Single-incident bursts (excluded from recurrence)" />
+          </h4>
+          <div className="flex flex-col gap-2">
+            {hotspotsQuery.data!.single_incident_bursts.map((b) => (
+              <div key={b.hotspot_id} className="rounded-[8px] border border-line px-3 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-ink">{b.locality}</span>{' '}
+                  <span className="text-muted">— {b.explanation}</span>
+                </div>
+                <StatusChip label={`${b.total_reports} reports = 1 incident`} tone="success" />
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
+
+      {/* Review modal */}
+      <Modal
+        open={Boolean(reviewTarget)}
+        onClose={() => setReviewTarget(null)}
+        title={
+          reviewTarget?.decision === 'APPROVE'
+            ? 'Approve preventive inspection'
+            : 'Dismiss preventive inspection'
+        }
+        subtitle={
+          reviewTarget
+            ? `${reviewTarget.hotspot.locality} · ${reviewTarget.hotspot.proposed_inspection.title}`
+            : undefined
+        }
+      >
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!reviewTarget) return;
+            reviewMutation.mutate({
+              hotspotId: reviewTarget.hotspot.hotspot_id,
+              decision: reviewTarget.decision,
+              note: reviewNote.trim(),
+            });
+          }}
+        >
+          <Textarea
+            label={
+              reviewTarget?.decision === 'DISMISS'
+                ? 'Reason for dismissal (required)'
+                : 'Officer review note (optional)'
+            }
+            required={reviewTarget?.decision === 'DISMISS'}
+            value={reviewNote}
+            onChange={(e) => setReviewNote(e.target.value)}
+            placeholder={
+              reviewTarget?.decision === 'DISMISS'
+                ? 'Verified unrelated construction work / resolved asset replacement...'
+                : 'Schedule joint field pressure test before next resurfacing...'
+            }
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setReviewTarget(null)}>
+              <Tr text="Cancel" />
+            </Button>
+            <Button type="submit" loading={reviewMutation.isPending}>
+              <Tr text={reviewTarget?.decision === 'APPROVE' ? 'Confirm Approval' : 'Confirm Dismissal'} />
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

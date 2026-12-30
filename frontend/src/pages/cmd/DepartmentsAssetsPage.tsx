@@ -339,16 +339,6 @@ export const DepartmentsAssetsPage: React.FC = () => {
             <div className="w-full sm:w-72"><Input aria-label="Search departments" placeholder="Search departments or talukas" value={directorySearch} onChange={e=>setDirectorySearch(e.target.value)}/></div>
           </div>
 
-          <div
-            role="status"
-            className="px-4 py-2.5 border-b border-line bg-ask-bg/60 flex flex-wrap items-center gap-2 text-[12px] text-ink"
-          >
-            <StatusChip label="Synthetic Archive · Non-real contacts" tone="warning" />
-            <span className="text-muted">
-              <Tr text="Seeded directory contacts and mock webhooks are non-production placeholders unless updated by an administrator." />
-            </span>
-          </div>
-
           {deptsQuery.isLoading ? (
             <div className="p-4">
               <SkeletonCard lines={5} />
@@ -587,16 +577,6 @@ export const DepartmentsAssetsPage: React.FC = () => {
                 Historical Archive Records ({historyRes?.total ?? 0})
               </span>
               <span className="font-mono-code">Engine: {historyRes?.mode ?? 'mongodb_atlas'}</span>
-            </div>
-
-            <div
-              role="status"
-              className="px-4 py-2.5 border-b border-line bg-ask-bg/60 flex flex-wrap items-center gap-2 text-[12px] text-ink"
-            >
-              <StatusChip label="Synthetic Archive · Non-real contacts" tone="warning" />
-              <span className="text-muted">
-                <Tr text="Historical grievance archive records are synthetic/seeded reference data with non-real contacts." />
-              </span>
             </div>
 
             {historyQuery.isLoading ? (

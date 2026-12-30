@@ -39,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { fetchBackendHealth, fetchOverviewTickets } from '../../api/commandCentre';
+import { fetchOverviewTickets } from '../../api/commandCentre';
 import { getApiErrorMessage } from '../../api/client';
 import type { ReviewQueueItem } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
@@ -366,13 +366,6 @@ export const ReviewQueuePage: React.FC = () => {
     retry: 1,
   });
 
-  const healthQuery = useQuery({
-    queryKey: ['cmd', 'health-provenance'],
-    queryFn: fetchBackendHealth,
-    staleTime: 60_000,
-    retry: 0,
-  });
-
   useEffect(() => {
     const onSse = () => {
       void queryClient.invalidateQueries({ queryKey: ['cmd', 'review-queue'] });
@@ -405,38 +398,6 @@ export const ReviewQueuePage: React.FC = () => {
       resolved: resolvedCount,
     };
   }, [rawRows, nowMs]);
-
-  const provenanceMeta = useMemo(() => {
-    const origins = rawRows
-      .map((r) => (r.data_origin ?? '').trim().toLowerCase())
-      .filter(Boolean);
-    const hasSyntheticOrigin = origins.some((o) =>
-      /synthetic|demo|seed|mock/.test(o),
-    );
-    const healthProvenance = healthQuery.data?.data_provenance;
-    if (hasSyntheticOrigin || healthProvenance?.is_synthetic === true) {
-      return {
-        label: 'Synthetic Demo',
-        tone: 'warning' as const,
-        note: 'Includes synthetic or seeded demo dataset records.',
-      };
-    }
-    if (
-      (origins.length > 0 && origins.every((o) => /live/.test(o))) ||
-      healthProvenance?.is_synthetic === false
-    ) {
-      return {
-        label: 'Live',
-        tone: 'success' as const,
-        note: 'Records reported as live database data.',
-      };
-    }
-    return {
-      label: 'Origin unverified',
-      tone: 'neutral' as const,
-      note: 'Dataset provenance was not reported by the backend response.',
-    };
-  }, [rawRows, healthQuery.data]);
 
   useEffect(() => {
     if (lang === 'en' || rawRows.length === 0) return;
@@ -907,9 +868,6 @@ export const ReviewQueuePage: React.FC = () => {
                 {lastUpdatedText}
               </span>
             ) : null}
-            <span title={provenanceMeta.note}>
-              <StatusChip label={provenanceMeta.label} tone={provenanceMeta.tone} />
-            </span>
             <div className="inline-flex items-center rounded-[7px] border border-line bg-raised p-0.5" role="group" aria-label="View mode">
               <button
                 type="button"

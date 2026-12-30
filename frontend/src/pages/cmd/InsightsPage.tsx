@@ -7,7 +7,7 @@ import {
   Download,
   Printer,
 } from 'lucide-react';
-import { fetchBackendHealth, fetchOverviewTickets } from '../../api/commandCentre';
+import { fetchOverviewTickets } from '../../api/commandCentre';
 import type { ReviewQueueItem } from '../../api/types';
 import { PageHeader, ErrorBanner } from '../../components/cmd/CommandPrimitives';
 import { SkeletonCard } from '../../components/ui/Primitives';
@@ -106,12 +106,6 @@ export default function InsightsPage({ view = 'reports' }: { view?: keyof typeof
     staleTime: 20000,
     retry: 1,
   });
-  const health = useQuery({
-    queryKey: ['cmd', 'backend-health'],
-    queryFn: fetchBackendHealth,
-    staleTime: 30000,
-    retry: 0,
-  });
   const rows = query.data?.tickets.filter((t) => timestamp(t.created_at) >= start) ?? [];
   const totals = groupData(rows, group, now);
   const durations = rows
@@ -129,10 +123,6 @@ export default function InsightsPage({ view = 'reports' }: { view?: keyof typeof
     ['Overdue', rows.filter((t) => overdue(t, now)).length],
   ];
   const format = (n: number) => new Date(n + 330 * 60000).toISOString().slice(0, 10);
-  const source = health.data?.data_provenance;
-  const evaluation = source?.is_synthetic;
-  const verified = source?.provenance_verified;
-  const suffix = evaluation ? 'evaluation' : verified ? 'verified' : 'unverified';
   return (
     <div className="cc insights">
       <PageHeader
@@ -153,16 +143,9 @@ export default function InsightsPage({ view = 'reports' }: { view?: keyof typeof
           </select>
         }
       />
-      {(evaluation || !verified || query.data?.limited) && (
+      {query.data?.limited && (
         <div className="cc-notice">
-          {evaluation ? (
-            <Tr text="Synthetic HackFusion evaluation data" />
-          ) : !verified ? (
-            <Tr text="Data source unverified" />
-          ) : null}
-          {query.data?.limited && (
-            <Tr text="The server returned a limited queue. Totals may be incomplete." />
-          )}
+          <Tr text="The server returned a limited queue. Totals may be incomplete." />
         </div>
       )}
       {query.error ? (
@@ -205,8 +188,6 @@ export default function InsightsPage({ view = 'reports' }: { view?: keyof typeof
                           format(start) +
                           '-' +
                           format(now) +
-                          '-' +
-                          suffix +
                           (query.data?.limited ? '-partial' : ''),
                       )
                     }

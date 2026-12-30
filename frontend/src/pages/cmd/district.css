@@ -1,7 +1,3 @@
-.district .district-filters,
-.district-filters button,
-.district-controls button,
-.district-legend > div,
 .district-items > a,
 .district-items > button,
 .district footer a {
@@ -9,28 +5,177 @@
   align-items: center;
   gap: 8px;
 }
-.district .district-filters {
-  flex-flow: row wrap;
-  padding: 10px;
+.district .district-toolbar {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 12px;
 }
-.district .cc-switch button {
-  height: 38px;
-  padding-inline: 12px;
+.district-group-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.district-group-toggle,
+.district-group-reset,
+.district-drawer-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--cc-line);
+  background: rgb(var(--raised));
+  color: rgb(var(--text));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.district-group-toggle:hover,
+.district-group-reset:hover,
+.district-drawer-reset:hover {
+  border-color: rgb(var(--accent));
+}
+.district-group-toggle[aria-expanded='true'] {
+  background: rgb(var(--accent));
+  border-color: rgb(var(--accent));
+  color: rgb(var(--on-accent));
+}
+.district-group-toggle svg,
+.district-group-reset svg,
+.district-drawer-reset svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.district-group-toggle small {
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  background: rgb(var(--surface));
+  color: rgb(var(--text));
+}
+.district-group-toggle[aria-expanded='true'] small {
+  background: color-mix(in srgb, rgb(var(--on-accent)) 18%, transparent);
+  color: rgb(var(--on-accent));
+}
+.district-reconcile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.district-reconcile-note {
+  margin-left: 6px;
+  font-size: 11px;
+  color: rgb(var(--muted));
+}
+.district-groups-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  animation: districtPanelReveal 150ms ease-out;
+}
+.district-groups-grid.both-open {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+@keyframes districtPanelReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.district-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--cc-line);
+  background: rgb(var(--raised));
+  color: rgb(var(--muted));
+  cursor: pointer;
+}
+.district-panel-close:hover {
+  color: rgb(var(--text));
+  border-color: rgb(var(--accent));
+}
+.district-panel-close svg {
+  width: 14px;
+  height: 14px;
+}
+.district-filters-drawer,
+.district-layers-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.district-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.district-drawer-head svg {
+  width: 15px;
+  height: 15px;
+  color: rgb(var(--accent));
+}
+.district-drawer-head h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgb(var(--text));
+}
+.district-drawer-reset {
+  margin-left: auto;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.district-filters-drawer .cc-switch {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+.district-filters-drawer .cc-switch button {
+  height: 32px;
+  padding-inline: 11px;
+  font-size: 12px;
+}
+.district-filters-fields {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
 }
 .district-filter {
   display: grid;
-  flex: 1 1 120px;
   min-width: 0;
   gap: 2px;
   border: 1px solid var(--cc-line);
-  padding: 4px 12px;
+  padding: 4px 10px;
   border-radius: 8px;
   color: rgb(var(--muted));
   font-size: 11px;
 }
 .district-filter select {
   width: 100%;
-  font-size: 13px;
+  font-size: 12.5px;
   color: rgb(var(--text));
   background: transparent;
   font-weight: 600;
@@ -39,32 +184,26 @@
   background: rgb(var(--surface));
   color: rgb(var(--text));
 }
-.district-board,
-.district-bottom {
+.district-layer-toggles {
   display: grid;
-  gap: 12px;
-  min-width: 0;
-  grid-template-columns: clamp(166px, 15cqw, 210px) minmax(0, 1fr) clamp(260px, 24cqw, 380px);
+  gap: 6px 12px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
-.district-board {
-  height: clamp(490px, 38cqw, 570px);
-}
-.district-board > * {
-  min-height: 0;
-}
-.district-controls,
-.district-list {
-  padding: 16px;
-}
-.district-controls button {
-  font-weight: 500;
+.district-layer-toggles button {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--cc-line);
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cc-line);
+  background: rgb(var(--raised));
   font-size: 12px;
+  font-weight: 500;
   text-align: left;
+  cursor: pointer;
 }
-.district-controls button i {
+.district-layer-toggles button i {
   width: 30px;
   height: 17px;
   background: rgb(var(--muted));
@@ -72,7 +211,7 @@
   flex: none;
   padding: 3px;
 }
-.district-controls button i:after {
+.district-layer-toggles button i:after {
   content: '';
   display: block;
   background: rgb(var(--surface));
@@ -80,32 +219,55 @@
   height: 11px;
   border-radius: 50%;
 }
-.district-controls button[aria-checked='true'] i {
+.district-layer-toggles button[aria-checked='true'] i {
   background: rgb(var(--allow));
 }
-.district-controls button[aria-checked='true'] i:after {
+.district-layer-toggles button[aria-checked='true'] i:after {
   margin-left: auto;
 }
-.district-legend {
-  margin-top: auto;
-  padding-top: 12px;
+.district-legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cc-line);
+  font-size: 11.5px;
+  color: rgb(var(--muted));
 }
-.district-legend h3 {
-  font-size: 13px;
+.district-legend-title {
   font-weight: 600;
-  margin-bottom: 6px;
+  color: rgb(var(--text));
 }
-.district-legend > div {
-  font-size: 12px;
-  padding: 4px 0;
+.district-legend-inline > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgb(var(--text));
 }
-.district-legend i {
-  width: 10px;
-  height: 10px;
+.district-legend-inline i {
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
 }
-.district-legend small {
-  margin-top: 8px;
+.district-board,
+.district-bottom {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.district-board {
+  grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr);
+  height: clamp(580px, 72vh, 760px);
+}
+.district-board.area-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.district-board > * {
+  min-height: 0;
+}
+.district-list {
+  padding: 16px;
 }
 .district-map {
   min-width: 0;
@@ -172,6 +334,11 @@
   font-size: 11px;
   font-weight: 500;
   pointer-events: none;
+}
+.area-anchor {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
 }
 .area-label {
   display: flex;
@@ -252,7 +419,7 @@
   font-weight: 500;
 }
 .district-bottom {
-  grid-template-columns: 1.21fr 0.9fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .district-bottom .cc-panel {
   padding: 13px;
@@ -324,36 +491,12 @@
   background: rgb(var(--allow));
 }
 @container (max-width:942px) {
+  .district-groups-grid.both-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .district-board {
     grid-template-columns: minmax(0, 1fr) 265px;
-    height: auto;
-    grid-template-rows: auto 495px;
-  }
-  .district-controls {
-    grid-column: span 2;
-    display: flex;
-    flex-flow: row wrap;
-    align-items: center;
-    gap: 7px 15px;
-  }
-  .district-controls .cc-head,
-  .district-legend small {
-    margin: 0;
-  }
-  .district-controls button {
-    padding: 3px 0;
-    border: 0;
-  }
-  .district-legend {
-    width: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 12px;
-    padding: 0;
-  }
-  .district-legend h3 {
-    margin: 0;
+    height: clamp(500px, 64vh, 620px);
   }
   .district-bottom {
     grid-template-columns: 1fr 1fr;
@@ -361,18 +504,16 @@
   .district-bottom > section:first-child {
     grid-column: span 2;
   }
-  .district-filters .cc-switch {
-    width: 100%;
-  }
 }
 @container (max-width:740px) {
   .district-board,
   .district-bottom {
     display: flex;
     flex-direction: column;
+    height: auto;
   }
   .district-map {
-    height: 495px;
+    height: 520px;
   }
   .district-map.map-expanded {
     height: auto;
@@ -383,8 +524,7 @@
   .district .cc-switch button {
     font-size: 11px;
     gap: 4px;
-    padding: 5px;
-    flex: 1;
+    padding: 5px 8px;
   }
   .district .cc-switch button svg {
     width: 14px;
@@ -394,11 +534,5 @@
   }
   .district-metrics > div {
     min-width: 74px;
-  }
-  .district-controls .cc-head {
-    width: 100%;
-  }
-  .district-controls button {
-    flex: 1 1 40%;
   }
 }

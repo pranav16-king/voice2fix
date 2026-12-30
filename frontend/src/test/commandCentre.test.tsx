@@ -10,7 +10,6 @@ import { apiClient } from '../api/client';
 import { ReviewQueuePage } from '../pages/cmd/ReviewQueuePage';
 import { DepartmentsAssetsPage } from '../pages/cmd/DepartmentsAssetsPage';
 import { TaxonomyReview } from '../pages/cmd/TaxonomyReview';
-import { AuditTracesPage } from '../pages/cmd/AuditTracesPage';
 import { CaseDetailPage } from '../pages/cmd/CaseDetailPage';
 import { PolicyConfigPage } from '../pages/cmd/PolicyConfigPage';
 import { OverviewPage } from '../pages/cmd/OverviewPage';
@@ -288,111 +287,6 @@ describe('Voice2Fix Command Centre Phase 2', () => {
           service_scope: 'Solar streetlights and rural microgrids',
           jurisdictions: ['Nanded', 'Ardhapur'],
           initial_password: 'SolarPass@123',
-        }),
-      );
-    });
-  });
-
-  it('AuditTracesPage displays AI_SYSTEM actor badge, confidence, model, reasoning, and Langfuse traces', async () => {
-    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
-      if (url.includes('/audit')) {
-        return {
-          data: {
-            audit: [
-              {
-                audit_id: 'AUD-000412',
-                actor: 'AI_SYSTEM',
-                actor_id: 'agent:policy',
-                agent: 'policy',
-                model: 'llama-3.3-70b-versatile',
-                confidence: 0.94,
-                timestamp: '2026-11-10T10:21:00Z',
-                reasoning: 'Routine Water Supply case mapped to D002 with 3 similar resolved cases.',
-                action: 'POLICY_DECISION',
-                ticket_id: 'GRV-20261110-0017',
-                rule_applied: 'P-ROUTE',
-                trace_id: '9f2c8e4d1234567890abcdef12345678',
-                entry_hash: 'abcdef1234567890abcdef',
-              },
-              {
-                audit_id: 'AUD-000413',
-                actor: 'HUMAN',
-                actor_id: 'USR-STAFF-ADMIN',
-                agent: null,
-                model: null,
-                confidence: null,
-                timestamp: '2026-11-10T10:25:00Z',
-                reasoning: 'Officer accepted AI routing recommendation.',
-                action: 'REVIEW_ACCEPT_AI',
-                ticket_id: 'GRV-20261110-0017',
-                rule_applied: null,
-                trace_id: '9f2c8e4d1234567890abcdef12345678',
-                entry_hash: '1234567890abcdef123456',
-              },
-            ],
-          },
-        };
-      }
-      if (url.includes('/traces')) {
-        return {
-          data: {
-            traces: [
-              {
-                trace_id: '9f2c8e4d1234567890abcdef12345678',
-                ticket_id: 'GRV-20261110-0017',
-                scenario: 'scenario:auto_resolved',
-                langfuse_url: 'https://us.cloud.langfuse.com/trace/9f2c8e4d',
-                last_action: 'POLICY_DECISION',
-                spans: [
-                  {
-                    span_id: 'SP-1',
-                    name: 'policy_agent.decision',
-                    actor: 'AI_SYSTEM',
-                    model: 'llama-3.3-70b-versatile',
-                    confidence: 0.94,
-                    rule_applied: 'P-ROUTE',
-                    reasoning: 'Mapped via Category Master C003',
-                    timestamp: '2026-11-10T10:21:00Z',
-                  },
-                ],
-              },
-            ],
-          },
-        };
-      }
-      return { data: [] };
-    });
-
-    renderWithProviders(<AuditTracesPage />, '/cmd/audit');
-
-    await waitFor(() => {
-      expect(screen.getByText('POLICY_DECISION')).toBeInTheDocument();
-    });
-
-    // Verify AI_SYSTEM badge + filter chip, confidence 0.94, model, reasoning, rule_applied
-    expect(screen.getAllByText('AI_SYSTEM').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('0.94').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('llama-3.3-70b-versatile')).toBeInTheDocument();
-    expect(
-      screen.getByText('Routine Water Supply case mapped to D002 with 3 similar resolved cases.'),
-    ).toBeInTheDocument();
-    expect(screen.getByText('P-ROUTE')).toBeInTheDocument();
-
-    // Verify HUMAN actor badge and Langfuse external link + fallback span tree
-    expect(screen.getByText('USR-STAFF-ADMIN')).toBeInTheDocument();
-    const lfLink = screen.getByRole('link', { name: /Open in Langfuse/i });
-    expect(lfLink).toHaveAttribute('href', 'https://us.cloud.langfuse.com/trace/9f2c8e4d');
-
-    fireEvent.click(screen.getByRole('button', { name: /View Fallback Span Tree/i }));
-    expect(screen.getByText('policy_agent.decision')).toBeInTheDocument();
-
-    // Clicking AI_SYSTEM filter chip passes actor=AI_SYSTEM to GET /api/audit
-    fireEvent.click(screen.getByRole('button', { name: 'AI_SYSTEM' }));
-    await waitFor(() => {
-      expect(apiClient.get).toHaveBeenCalledWith(
-        '/audit',
-        expect.objectContaining({
-          params: expect.objectContaining({ actor: 'AI_SYSTEM' }),
         }),
       );
     });
@@ -693,11 +587,33 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     });
 
     renderWithProviders(<DuplicateGroupsMapPage />, '/cmd/duplicates');
+    expect(await screen.findByText('Nanded District GIS Hotspot Map')).toBeInTheDocument();
+
+    // Duplicate Groups accordion starts collapsed with compact counts
+    const dupToggle = screen.getByRole('button', { name: /^Duplicate Groups/i });
+    expect(dupToggle).toHaveAttribute('aria-expanded', 'false');
     await waitFor(() => {
-      expect(screen.getAllByText('INC-20261110-0088').length).toBeGreaterThanOrEqual(1);
+      expect(dupToggle.textContent).toContain('1');
+      expect(dupToggle.textContent).toContain('3');
     });
-    expect(screen.getByText('Nanded District GIS Hotspot Map')).toBeInTheDocument();
+
+    // Expanding opens paginated Master Incidents table; clicking row opens right-side drawer
+    fireEvent.click(dupToggle);
+    expect(dupToggle).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => {
+      expect(screen.getByText('INC-20261110-0088')).toBeInTheDocument();
+    });
     expect(screen.getByText('×3')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('INC-20261110-0088'));
+    const drawer = await screen.findByRole('dialog', { name: 'Incident INC-20261110-0088' });
+    expect(within(drawer).getByText('Zero Silent Drops Ledger')).toBeInTheDocument();
+    expect(within(drawer).getByRole('button', { name: /Notify All Members/i })).toBeInTheDocument();
+
+    // Closing drawer keeps accordion expanded & filters intact
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close incident details drawer' }));
+    expect(screen.queryByRole('dialog', { name: 'Incident INC-20261110-0088' })).not.toBeInTheDocument();
+    expect(dupToggle).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('resolveNandedCoords returns null for unmapped locations, OverviewPage omits fleet and quick navigation, and LoginPage supports empty-DB admin bootstrap', async () => {

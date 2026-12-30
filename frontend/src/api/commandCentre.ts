@@ -603,6 +603,24 @@ export async function fetchIncidentDetail(incidentId: string): Promise<IncidentC
   return incident;
 }
 
+export interface IncidentLedgerEntry {
+  ledger_id: string;
+  ticket_id: string;
+  event: string;
+  channel: string;
+  recipient: string;
+  status: string;
+  attempts: number;
+  created_at: string | null;
+}
+
+export async function fetchIncidentLedger(incidentId: string): Promise<IncidentLedgerEntry[]> {
+  const { data } = await apiClient.get<{ ledger?: IncidentLedgerEntry[] }>(
+    `/incidents/${encodeURIComponent(incidentId)}/ledger`,
+  );
+  return Array.isArray(data?.ledger) ? data.ledger : [];
+}
+
 export async function splitIncidentMember(
   incidentId: string,
   payload: { ticket_id: string; reason: string },

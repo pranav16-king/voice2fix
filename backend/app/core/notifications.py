@@ -312,8 +312,10 @@ def dispatch_ticket_status_notifications(
         raw_text = message or f"Your grievance {ticket.ticket_id} is now {_human_status(norm_status)} ({ticket.department or ticket.department_id})."
         short_body = redact_text(str(raw_text).strip())[0]
 
-    # Deduplicate same transition in NotificationLedger
-    existing_ledger = (
+    # Deduplicate same transition in NotificationLedger / Notification so mobile
+    # push and in-app updates are never sent repeatedly for the same event.
+    subject_line = f"{ticket.ticket_id} · {title}"
+    existing_in_app_ledger = (
         db.query(NotificationLedger)
         .filter(
             NotificationLedger.ticket_id == ticket.ticket_id,
@@ -322,14 +324,35 @@ def dispatch_ticket_status_notifications(
         )
         .first()
     )
-    if existing_ledger is not None and idempotency_key is not None:
+    existing_push_ledger = (
+        db.query(NotificationLedger)
+        .filter(
+            NotificationLedger.ticket_id == ticket.ticket_id,
+            NotificationLedger.event == norm_event,
+            NotificationLedger.channel == "PUSH",
+        )
+        .first()
+    )
+    existing_same_body = (
+        db.query(Notification)
+        .filter(
+            Notification.ticket_id == ticket.ticket_id,
+            Notification.channel == "IN_APP",
+            Notification.subject == subject_line,
+            Notification.body == short_body,
+        )
+        .first()
+    )
+    if (idempotency_key is not None and (existing_in_app_ledger is not None or existing_push_ledger is not None)) or (
+        existing_same_body is not None and existing_push_ledger is not None
+    ):
         return {"skipped_duplicate": True, "ticket_id": ticket.ticket_id, "event": norm_event}
 
     results: dict[str, Any] = {"ticket_id": ticket.ticket_id, "event": norm_event, "channels": {}}
     recipient_label = ticket.citizen_pseudonym or (user.user_id if user else "CITIZEN")
 
     # 1. In-App notification (always stored unless explicitly turned off)
-    if channels.get("in_app", True):
+    if channels.get("in_app", True) and existing_same_body is None:
         notif_id = f"NTF-{uuid.uuid4().hex[:12].upper()}"
         ledger_id = f"NL-{uuid.uuid4().hex[:12].upper()}"
         db.add(
@@ -340,7 +363,7 @@ def dispatch_ticket_status_notifications(
                 user_id=ticket.user_id,
                 channel="IN_APP",
                 recipient=recipient_label,
-                subject=f"{ticket.ticket_id} · {title}",
+                subject=subject_line,
                 body=short_body,
                 language=ticket.language or "en",
                 status="DELIVERED",
@@ -363,7 +386,7 @@ def dispatch_ticket_status_notifications(
         results["channels"]["in_app"] = {"notification_id": notif_id, "status": "DELIVERED"}
 
     # 2. Mobile Push record + SSE real-time event (drives OS notification on mobile & live badge on web/mobile)
-    if channels.get("push", True):
+    if channels.get("push", True) and not (existing_same_body is not None or (idempotency_key is not None and existing_push_ledger is not None)):
         push_ledger_id = f"NL-{uuid.uuid4().hex[:12].upper()}"
         db.add(
             NotificationLedger(

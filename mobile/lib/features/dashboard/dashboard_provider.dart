@@ -85,6 +85,7 @@ class DashboardState {
 /// Manages citizen dashboard metrics, grievance list, and updates/notifications.
 class DashboardNotifier extends Notifier<DashboardState> {
   Future<void>? _activeRefresh;
+  bool _notificationsHydrated = false;
 
   @override
   DashboardState build() {
@@ -93,6 +94,7 @@ class DashboardNotifier extends Notifier<DashboardState> {
           (prev?.status == AuthStatus.authenticated &&
               next.status == AuthStatus.unauthenticated)) {
         _activeRefresh = null;
+        _notificationsHydrated = false;
         if (ref.mounted) {
           state = const DashboardState();
         }
@@ -190,14 +192,29 @@ class DashboardNotifier extends Notifier<DashboardState> {
 
     // Preserve read state for already-seen notification IDs and dispatch local
     // OS notifications for newly arriving unread items when push is enabled.
+    String notifContentKey(CitizenNotification n) =>
+        CitizenNotificationService.buildContentKey(
+          ticketId: n.ticketId,
+          title: n.title,
+          body: n.restricted
+              ? CitizenNotificationService.confidentialBody
+              : n.body,
+        );
+
     final seenReadIds = state.notifications
         .where((n) => !n.unread)
         .map((n) => n.id)
         .toSet();
     final previousIds = state.notifications.map((n) => n.id).toSet();
     final incomingIds = notifs.map((n) => n.id).toSet();
+    final incomingContentKeys = notifs.map(notifContentKey).toSet();
     final livePreserved = state.notifications
-        .where((n) => n.unread && !incomingIds.contains(n.id))
+        .where(
+          (n) =>
+              n.unread &&
+              !incomingIds.contains(n.id) &&
+              !incomingContentKeys.contains(notifContentKey(n)),
+        )
         .toList(growable: false);
     final serverMerged = notifs.map((n) {
       if (seenReadIds.contains(n.id)) return n.copyWith(unread: false);
@@ -208,21 +225,39 @@ class DashboardNotifier extends Notifier<DashboardState> {
       ...serverMerged,
     ];
 
+    final notifService = ref.read(notificationServiceProvider);
+    final userId = ref.read(authProvider).user?.id;
     final pushAllowed = ref.read(authProvider).user?.channels['push'] != false;
-    if (pushAllowed) {
+    final isInitialHydration = !_notificationsHydrated;
+    _notificationsHydrated = true;
+
+    if (isInitialHydration) {
+      // Seed historical notification IDs & content fingerprints without
+      // buzzing the device for past updates on launch/login/restart.
+      final seedKeys = <String>[];
       for (final n in mergedNotifs) {
-        if (n.unread && !previousIds.contains(n.id)) {
-          unawaited(
-            ref.read(notificationServiceProvider).showLocalNotification(
-                  dedupeKey: n.id,
-                  title: n.title,
-                  body: n.restricted
-                      ? 'You have a confidential grievance update.'
-                      : n.body,
-                  ticketId: n.ticketId,
-                ),
-          );
-        }
+        seedKeys
+          ..add(n.id)
+          ..add(notifContentKey(n));
+      }
+      notifService.markSeen(seedKeys, userId: userId);
+    } else if (pushAllowed) {
+      for (final n in mergedNotifs) {
+        if (!n.unread || previousIds.contains(n.id)) continue;
+        final displayBody = n.restricted
+            ? CitizenNotificationService.confidentialBody
+            : n.body;
+        final ck = notifContentKey(n);
+        unawaited(
+          notifService.showLocalNotification(
+            dedupeKey: n.id,
+            contentKey: ck,
+            userId: userId,
+            title: n.title,
+            body: displayBody,
+            ticketId: n.ticketId,
+          ),
+        );
       }
     }
 
@@ -237,7 +272,25 @@ class DashboardNotifier extends Notifier<DashboardState> {
   }
 
   void pushIncomingNotification(CitizenNotification item) {
-    final existingIdx = state.notifications.indexWhere((n) => n.id == item.id);
+    final itemCk = CitizenNotificationService.buildContentKey(
+      ticketId: item.ticketId,
+      title: item.title,
+      body: item.restricted
+          ? CitizenNotificationService.confidentialBody
+          : item.body,
+    );
+    final existingIdx = state.notifications.indexWhere(
+      (n) =>
+          n.id == item.id ||
+          CitizenNotificationService.buildContentKey(
+                ticketId: n.ticketId,
+                title: n.title,
+                body: n.restricted
+                    ? CitizenNotificationService.confidentialBody
+                    : n.body,
+              ) ==
+              itemCk,
+    );
     if (existingIdx >= 0) return;
     state = state.copyWith(
       notifications: <CitizenNotification>[item, ...state.notifications],

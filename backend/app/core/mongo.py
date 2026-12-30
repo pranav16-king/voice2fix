@@ -366,6 +366,11 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
             ([("grievance_id", ASCENDING)], {"name": "ix_sec_grievance"}),
             ([("severity", ASCENDING)], {"name": "ix_sec_severity"}),
         ],
+        "preventive_inspections": [
+            ([("inspection_id", ASCENDING)], {"name": "uq_preventive_inspection_id", "unique": True}),
+            ([("hotspot_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_prev_insp_hotspot_created"}),
+            ([("status", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_prev_insp_status_created"}),
+        ],
         "intake_publications": [
             ([("version", ASCENDING)], {"name": "ix_intake_pub_version"}),
         ],

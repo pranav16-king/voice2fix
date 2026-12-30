@@ -1151,6 +1151,88 @@ def get_recurrence_flags_endpoint(
     return {"flags": flags, "total": len(flags)}
 
 
+# ---------------------------------------------------------------------------
+# Extension 06: Recurring Hotspots, Root-Cause Hypotheses & Preventive Review
+# ---------------------------------------------------------------------------
+
+
+class HotspotCompareRequest(BaseModel):
+    burst_hotspot_id: str | None = Field(default=None, max_length=120)
+    recurring_hotspot_id: str | None = Field(default=None, max_length=120)
+    lookback_days: int = Field(default=365, ge=30, le=730)
+
+
+class InspectionReviewRequest(BaseModel):
+    decision: str = Field(min_length=3, max_length=20)
+    note: str = Field(default="", max_length=500)
+    lookback_days: int = Field(default=365, ge=30, le=730)
+
+
+@router.get("/hotspots/recurring")
+def get_recurring_hotspots_endpoint(
+    lookback_days: int = Query(default=365, ge=30, le=730),
+    department_id: str | None = Query(default=None),
+    min_incidents: int = Query(default=2, ge=2, le=20),
+    include_single_bursts: bool = Query(default=True),
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return Extension 06 recurring hotspots, root-cause hypotheses, and single-incident bursts."""
+    return predictive.analyze_recurring_hotspots(
+        db,
+        lookback_days=lookback_days,
+        department_id=department_id,
+        min_incidents=min_incidents,
+        include_single_bursts=include_single_bursts,
+        actor_role=user.role,
+    )
+
+
+@router.post("/hotspots/compare")
+def compare_hotspots_endpoint(
+    body: HotspotCompareRequest | None = None,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Compare a single-incident report burst against a recurring multi-incident hotspot."""
+    req = body or HotspotCompareRequest()
+    return predictive.compare_burst_vs_recurring(
+        db,
+        burst_hotspot_id=req.burst_hotspot_id,
+        recurring_hotspot_id=req.recurring_hotspot_id,
+        lookback_days=req.lookback_days,
+        actor_role=user.role,
+    )
+
+
+@router.post("/hotspots/inspections/{hotspot_id}/review")
+def review_hotspot_inspection_endpoint(
+    hotspot_id: str,
+    body: InspectionReviewRequest,
+    staff: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Officer reviews (PROPOSE / APPROVE / DISMISS) a proposed preventive inspection."""
+    try:
+        row = predictive.review_hotspot_inspection(
+            db,
+            hotspot_id=hotspot_id,
+            decision=body.decision,
+            reviewer_id=staff.user_id,
+            reviewer_role=staff.role,
+            note=body.note,
+            lookback_days=body.lookback_days,
+        )
+        db.commit()
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    from app.agents.predictive.hotspots import _serialize_inspection
+
+    return {"inspection": _serialize_inspection(row)}
+
+
 class PolicySnapshotPreviewRequest(BaseModel):
     version: str = Field(min_length=1, max_length=40)
     files: dict[str, str]

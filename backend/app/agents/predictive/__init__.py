@@ -11,6 +11,12 @@ from .agent import (
     run_backtest,
     run_predictive_scan,
 )
+from .hotspots import (
+    analyze_recurring_hotspots,
+    classify_episode_sequence,
+    compare_burst_vs_recurring,
+    review_hotspot_inspection,
+)
 from .pipeline import get_pipeline_status, run_full_prediction_pipeline
 from .stats import (
     get_historical_profiles,
@@ -20,8 +26,11 @@ from .stats import (
 )
 
 __all__ = [
+    "analyze_recurring_hotspots",
     "assess_ticket_risk",
     "build_predictive_summary",
+    "classify_episode_sequence",
+    "compare_burst_vs_recurring",
     "compute_duration_baselines",
     "detect_recurrence_hotspots",
     "generate_bottleneck_insights",
@@ -31,6 +40,7 @@ __all__ = [
     "invalidate_prediction_cache",
     "normalize_locality",
     "predict_recurrence_cohorts",
+    "review_hotspot_inspection",
     "run_backtest",
     "run_full_prediction_pipeline",
     "run_predictive_scan",

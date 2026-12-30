@@ -760,6 +760,36 @@ class SecurityEvent(MongoDocument):
     created_at = field("datetime", default_factory=utc_now, nullable=False)
 
 
+class PreventiveInspection(MongoDocument):
+    """Extension 06: Officer-reviewed preventive inspection proposals linked to recurring hotspots."""
+
+    __collection__ = "preventive_inspections"
+    __pk__ = "inspection_id"
+    __unique_fields__ = (("inspection_id",),)
+
+    inspection_id = field("str", primary_key=True, nullable=False)
+    hotspot_id = field("str", default="", nullable=False)
+    locality = field("str", default="", nullable=False)
+    normalized_locality = field("str", default="", nullable=False)
+    taluka = field("str", default="", nullable=False)
+    pattern_type = field("str", default="RECURRING_MULTI_INCIDENT", nullable=False)
+    root_cause_hypothesis = field("str", default="", nullable=False)
+    uncertainty_summary = field("str", default="", nullable=False)
+    proposed_action = field("str", default="", nullable=False)
+    checklist_json = field("json", default_factory=list, nullable=False)
+    cited_case_ids_json = field("json", default_factory=list, nullable=False)
+    department_ids_json = field("json", default_factory=list, nullable=False)
+    departments_json = field("json", default_factory=list, nullable=False)
+    status = field("str", default="PENDING_REVIEW", nullable=False)  # PENDING_REVIEW | APPROVED | DISMISSED
+    proposed_by = field("str", default="AI_SYSTEM", nullable=False)
+    reviewed_by = field("str", default=None)
+    review_note = field("str", default=None)
+    reviewed_at = field("datetime", default=None)
+    data_provenance = field("str", default="SYNTHETIC_ARCHIVE + LIVE_DATABASE", nullable=False)
+    created_at = field("datetime", default_factory=utc_now, nullable=False)
+    updated_at = field("datetime", default_factory=utc_now, onupdate=utc_now, nullable=False)
+
+
 __all__ = [
     "MongoDocument",
     "utc_now",
@@ -796,5 +826,6 @@ __all__ = [
     "MockDeptInboxItem",
     "TraceSpanRecord",
     "BottleneckReport",
+    "PreventiveInspection",
     "SecurityEvent",
 ]

@@ -35,7 +35,6 @@ import { toast } from 'sonner';
 import {
   fetchAlerts,
   fetchAuditLogs,
-  fetchBackendHealth,
   fetchIncidents,
   fetchOverviewTickets,
 } from '../../api/commandCentre';
@@ -101,13 +100,6 @@ export const OverviewPage: React.FC = () => {
     queryFn: () => fetchAuditLogs({ limit: 12 }),
     staleTime: 20_000,
     retry: 1,
-  });
-
-  const healthQuery = useQuery({
-    queryKey: ['cmd', 'backend-health'],
-    queryFn: () => fetchBackendHealth(),
-    staleTime: 30_000,
-    retry: 0,
   });
 
   useEffect(() => {
@@ -279,19 +271,6 @@ export const OverviewPage: React.FC = () => {
           </button>
         </div>
       </div>
-      {(healthQuery.data?.data_provenance?.is_synthetic ||
-        healthQuery.data?.data_provenance?.provenance_verified === false) && (
-        <div role="status" className="cc-notice">
-          <AlertTriangle />
-          <Tr
-            text={
-              healthQuery.data?.data_provenance?.is_synthetic
-                ? 'Synthetic HackFusion evaluation data. Records, routing, SLAs and contacts are illustrative, not official civic information.'
-                : 'Unverified data source. Verify the records before taking action.'
-            }
-          />
-        </div>
-      )}
       {anyError && (
         <ErrorBanner
           message={getApiErrorMessage(anyError, 'Unable to load the dashboard')}
@@ -383,8 +362,8 @@ export const OverviewPage: React.FC = () => {
                       <Activity />
                       <Tr text="Recent agent traces" />
                     </h2>
-                    <Link to="/cmd/audit">
-                      <Tr text="Audit" />
+                    <Link to="/cmd/security">
+                      <Tr text="Security logs" />
                       <ArrowUpRight />
                     </Link>
                   </div>
