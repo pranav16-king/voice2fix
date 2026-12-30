@@ -55,7 +55,7 @@ _otel_starting = False
 _pool_lock = threading.Lock()
 _groq_clients: dict[str, Any] = {}
 _openrouter_clients: dict[str, Any] = {}
-_gemini_client: Any = None
+_gemini_clients: dict[str, Any] = {}
 _client_cache: dict[str, "LLMClient"] = {}
 _usage_lock = threading.Lock()
 _agent_key_usage: dict[str, dict[str, Any]] = {}
@@ -185,25 +185,49 @@ class LLMClient:
         cooled = [(slot, key) for slot, key in active if is_key_in_cooldown("openrouter", key)]
         return healthy + cooled
 
-    def _get_gemini(self) -> Any | None:
-        global _gemini_client
-        key = (self.settings.gemini_api_key or "").strip()
+    def gemini_key_chain(self) -> list[tuple[str, str]]:
+        """Ordered deduplicated [(env_slot_name, api_key)] for Gemini primary + fallback keys."""
+        chain: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for field_name, env_name in (
+            ("gemini_api_key", "GEMINI_API_KEY"),
+            ("gemini_api_key_2", "GEMINI_API_KEY_2"),
+            ("gemini_api_key_3", "GEMINI_API_KEY_3"),
+        ):
+            val = (getattr(self.settings, field_name, None) or "").strip()
+            if val and val not in seen:
+                chain.append((env_name, val))
+                seen.add(val)
+        with _pool_lock:
+            disabled = set(_disabled_keys)
+        active = [(slot, key) for slot, key in chain if key not in disabled]
+        healthy = [(slot, key) for slot, key in active if not is_key_in_cooldown("gemini", key)]
+        cooled = [(slot, key) for slot, key in active if is_key_in_cooldown("gemini", key)]
+        return healthy + cooled
+
+    def _get_gemini_sdk(self, api_key: str) -> Any | None:
+        key = (api_key or "").strip()
         if not key:
             return None
         _ensure_openinference()
         with _pool_lock:
-            if _gemini_client is None:
+            if key not in _gemini_clients:
                 from google import genai
 
-                _gemini_client = genai.Client(api_key=key)
-            return _gemini_client
+                _gemini_clients[key] = genai.Client(api_key=key)
+            return _gemini_clients[key]
+
+    def _get_gemini(self) -> Any | None:
+        chain = self.gemini_key_chain()
+        return self._get_gemini_sdk(chain[0][1]) if chain else None
 
     def provider_order(self) -> list[str]:
-        primary = (self.settings.llm_provider or "groq").strip().lower()
-        if primary == "gemini":
+        raw = (self.settings.llm_provider or "auto").strip().lower()
+        has_gemini = bool(self.gemini_key_chain())
+        if raw == "gemini" or (raw == "auto" and has_gemini):
             return ["gemini", "groq", "openrouter"]
-        if primary == "openrouter":
-            return ["openrouter", "groq", "gemini"]
+        if raw == "openrouter":
+            return ["openrouter", "gemini", "groq"]
         return ["groq", "openrouter", "gemini"]
 
     def health(self) -> dict[str, Any]:
@@ -222,6 +246,7 @@ class LLMClient:
             if val and val.strip()
         }
         or_keys = self.openrouter_key_chain()
+        gem_keys = self.gemini_key_chain()
         routing: dict[str, dict[str, Any]] = {}
         for agent_name, (field_name, env_name) in AGENT_KEY_SLOTS.items():
             primary_set = bool((getattr(self.settings, field_name, None) or "").strip())
@@ -231,15 +256,18 @@ class LLMClient:
                 "primary_configured": primary_set,
                 "groq_failover_keys": max(0, len(chain) - (1 if primary_set else 0)),
                 "openrouter_backups": len(or_keys),
+                "gemini_keys": len(gem_keys),
             }
-        has_live = bool(unique_groq or or_keys or (self.settings.gemini_api_key or "").strip())
+        has_live = bool(unique_groq or or_keys or gem_keys)
         return {
             "primary_provider": self.settings.llm_provider,
+            "effective_order": self.provider_order(),
             "groq_configured": bool(unique_groq),
             "groq_unique_keys": len(unique_groq),
             "openrouter_configured": bool(or_keys),
             "openrouter_keys": len(or_keys),
-            "gemini_configured": bool(self.settings.gemini_api_key),
+            "gemini_configured": bool(gem_keys),
+            "gemini_keys": len(gem_keys),
             "groq_llm_model": self.settings.groq_llm_model,
             "groq_fallback_llm_model": self.settings.groq_fallback_llm_model,
             "groq_fast_llm_model": self.settings.groq_fast_llm_model,
@@ -529,6 +557,9 @@ class LLMClient:
                                     _disabled_keys.add(api_key)
                                 mark_key_cooldown("groq", api_key, ttl_s=300)
                                 break
+                            if "requests per day" in err_l or "(rpd)" in err_l:
+                                mark_key_cooldown("groq", api_key, ttl_s=600)
+                                break
                             if "429" in err_l or "rate" in err_l or "timeout" in err_l or "timed out" in err_l or "connect" in err_l:
                                 mark_key_cooldown("groq", api_key, ttl_s=30)
                                 break
@@ -574,32 +605,49 @@ class LLMClient:
                         )
 
             elif provider == "gemini":
-                client = self._get_gemini()
-                if client is None:
+                gem_chain = self.gemini_key_chain()
+                if not gem_chain:
                     continue
-                try:
-                    from google.genai import types
+                for g_idx, (slot_name, g_key) in enumerate(gem_chain):
+                    client = self._get_gemini_sdk(g_key)
+                    if client is None:
+                        continue
+                    try:
+                        from google.genai import types
 
-                    resp = client.models.generate_content(
-                        model=self.settings.gemini_model,
-                        contents=safe_user,
-                        config=types.GenerateContentConfig(
-                            system_instruction=system_prompt,
-                            response_mime_type="application/json",
-                            temperature=temperature,
-                        ),
-                    )
-                    parsed = extract_json_object(resp.text or "")
-                    _record_usage(
-                        eff_agent,
-                        provider="gemini",
-                        slot="GEMINI_API_KEY",
-                        model=self.settings.gemini_model,
-                        backup_used=self.provider_order()[0] != "gemini",
-                    )
-                    return parsed, self.settings.gemini_model
-                except Exception as exc:
-                    logger.warning("Gemini JSON generation failed (%s); trying fallback.", exc)
+                        resp = client.models.generate_content(
+                            model=self.settings.gemini_model,
+                            contents=safe_user,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_prompt,
+                                response_mime_type="application/json",
+                                temperature=temperature,
+                            ),
+                        )
+                        parsed = extract_json_object(resp.text or "")
+                        _record_usage(
+                            eff_agent,
+                            provider="gemini",
+                            slot=slot_name,
+                            model=self.settings.gemini_model,
+                            backup_used=(self.provider_order()[0] != "gemini" or g_idx > 0),
+                        )
+                        return parsed, self.settings.gemini_model
+                    except Exception as exc:
+                        err_l = str(exc).lower()
+                        if "401" in err_l or "403" in err_l or "api_key_invalid" in err_l:
+                            with _pool_lock:
+                                _disabled_keys.add(g_key)
+                            mark_key_cooldown("gemini", g_key, ttl_s=300)
+                        elif "429" in err_l or "quota" in err_l or "rate" in err_l or "resource_exhausted" in err_l:
+                            ttl = 600 if ("per day" in err_l or "rpd" in err_l) else 60
+                            mark_key_cooldown("gemini", g_key, ttl_s=ttl)
+                        logger.warning(
+                            "Gemini JSON failed for agent=%s slot=%s (%s); failing over.",
+                            eff_agent,
+                            slot_name,
+                            exc,
+                        )
 
         if fallback_fn is not None:
             _record_usage(
@@ -1053,11 +1101,10 @@ def get_llm_client(agent: str | None = None) -> LLMClient:
 
 def reset_llm_client_for_tests() -> None:
     """Clear cached SDK pools and per-agent LLM clients for isolated test runs."""
-    global _gemini_client
     _client_cache.clear()
     _groq_clients.clear()
     _openrouter_clients.clear()
-    _gemini_client = None
+    _gemini_clients.clear()
     _agent_key_usage.clear()
     _unavailable_models.clear()
     _disabled_keys.clear()

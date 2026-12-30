@@ -45,3 +45,4 @@ soundfile==0.13.1
 soxr==1.2.0
 cryptography>=44.0.1
 spacy>=3.7,<4
+edge-tts==7.4.3

@@ -94,7 +94,8 @@ class Settings(BaseSettings):
     brevo_sender_name: str = Field(default="Voice2Fix Civic System")
 
     # LLM providers & per-agent key routing + multi-key backup pool
-    llm_provider: str = Field(default="groq")
+    # "auto" prefers Gemini when GEMINI_API_KEY is set, else Groq -> OpenRouter.
+    llm_provider: str = Field(default="auto")
     groq_api_key: str | None = Field(default=None)
     groq_api_key_intake: str | None = Field(default=None)
     groq_api_key_arena: str | None = Field(default=None)
@@ -106,6 +107,8 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(default=None)
     openrouter_api_key_2: str | None = Field(default=None)
     gemini_api_key: str | None = Field(default=None)
+    gemini_api_key_2: str | None = Field(default=None)
+    gemini_api_key_3: str | None = Field(default=None)
     groq_llm_model: str = Field(default="openai/gpt-oss-120b")
     groq_fallback_llm_model: str = Field(default="openai/gpt-oss-20b")
     groq_fast_llm_model: str = Field(default="qwen/qwen3.8-27b")
@@ -204,6 +207,18 @@ class Settings(BaseSettings):
     twilio_account_sid: str | None = Field(default=None)
     twilio_auth_token: str | None = Field(default=None)
     twilio_whatsapp_from: str | None = Field(default=None)
+
+    # Exotel Calling AI Grievance Agent
+    exotel_calling_enabled: bool = Field(default=False)
+    exotel_account_sid: str | None = Field(default=None)
+    exotel_api_key: str | None = Field(default=None)
+    exotel_api_token: str | None = Field(default=None)
+    exotel_subdomain: str = Field(default="api.in.exotel.com")
+    exotel_caller_id: str | None = Field(default=None)
+    exotel_app_id: str | None = Field(default=None)
+    exotel_flow_url: str | None = Field(default=None)
+    exotel_webhook_token: str | None = Field(default=None)
+    exotel_recording_enabled: bool = Field(default=True)
 
     # Security / Auth / Service tokens
     jwt_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
@@ -308,6 +323,15 @@ class Settings(BaseSettings):
             (self.green_api_url or "").strip()
             and (self.green_api_instance_id or "").strip()
             and (self.green_api_token or "").strip()
+        )
+
+    @property
+    def exotel_configured(self) -> bool:
+        return bool(
+            (self.exotel_account_sid or "").strip()
+            and (self.exotel_api_key or "").strip()
+            and (self.exotel_api_token or "").strip()
+            and (self.exotel_caller_id or "").strip()
         )
 
     def agent_static_tokens(self) -> dict[str, str]:

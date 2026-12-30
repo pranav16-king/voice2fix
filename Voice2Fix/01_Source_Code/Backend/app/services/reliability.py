@@ -37,7 +37,7 @@ from app.whatsapp.config import mask_chat_id, to_chat_id
 
 logger = logging.getLogger("voice2fix.reliability")
 
-SUBMISSION_SOURCES = frozenset({"mobile", "whatsapp"})
+SUBMISSION_SOURCES = frozenset({"mobile", "whatsapp", "calling"})
 SUBMISSION_STATUSES = frozenset({"PENDING", "FAILED", "RETRYING", "SYNCED", "ALREADY_SUBMITTED", "CONFLICT"})
 FOLLOWUP_QUESTION_TYPES = frozenset({
     "missing_location",

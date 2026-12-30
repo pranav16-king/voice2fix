@@ -57,6 +57,10 @@ from app.whatsapp import (
     stop_whatsapp_poller,
     whatsapp_poller_status,
 )
+from app.calling import (
+    exotel_status as calling_exotel_status,
+    router as calling_router,
+)
 from app.core.config import get_settings
 from app.core.database import get_session_factory, init_db, mongo_status, session_scope
 from app.core.llm import get_llm_client
@@ -342,6 +346,7 @@ def create_app() -> FastAPI:
         civic_assets.router,
         assets_3d.router,
         whatsapp_router,
+        calling_router,
     ):
         application.include_router(r)
     application.include_router(escalations.router)
@@ -444,6 +449,7 @@ def create_app() -> FastAPI:
                     "configured": settings.green_api_configured,
                     "poller": whatsapp_poller_status(),
                 },
+                "calling": calling_exotel_status(),
                 "counts": counts,
                 "data_provenance": {
                     "status": "synthetic_evaluation_data" if is_synthetic_dataset else "operator_source_unverified",
