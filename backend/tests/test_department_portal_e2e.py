@@ -1109,6 +1109,10 @@ def test_tasks_escalations_followups_and_orphan_free_resolve(dept_env) -> None:
         headers=h["d002"],
         json={"status": "COMPLETED"},
     ).status_code == 200
+    # the road task stays blocked until the department's pipe work is verified
+    assert client.post(
+        f"/api/tasks/{pipe_task['task_id']}/verify", headers=h["admin"], json={"approve": True, "note": "Checked"}
+    ).status_code == 200
     assert client.post(
         f"/api/tasks/{road_task['task_id']}/status",
         headers=h["d007"],

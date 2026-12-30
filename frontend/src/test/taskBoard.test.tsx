@@ -14,7 +14,12 @@ const task = (over: object) => ({
 });
 
 const show = (tasks: object[]) => {
-  vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { summary: 'Burst pipe', overall_status: 'OPEN', tasks } });
+  const escalations = tasks.some((t) => (t as { loop?: unknown }).loop)
+    ? [{ escalation_id: 'ESC-1', task_id: 'GRV-1-T1', ticket_id: 'GRV-1', departments: [], transfer_count: 2, pattern: 'A -> B -> A',
+        why: 'Returned without progress.', last_transfer_reason: 'x', current_department: 'Water', accountable_officer: 'Water team',
+        created_at: '2027-01-01T00:00:00Z', status: 'PENDING_REVIEW', interventions: [] }]
+    : [];
+  vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { summary: 'Burst pipe', overall_status: 'OPEN', tasks, escalations } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -36,14 +41,16 @@ describe('TaskBoard', () => {
     expect(await screen.findByText('Waiting for: Repair pipe (Water)')).toBeTruthy();
     expect(screen.getByLabelText('then')).toBeTruthy();
     expect(screen.getAllByText('Start work')).toHaveLength(1);
-    fireEvent.click(screen.getByText('Mark completed'));
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/tasks/GRV-1-T1/status', { status: 'COMPLETED' }));
+    fireEvent.click(screen.getByText('Submit completion'));
+    fireEvent.change(screen.getByLabelText('Work done'), { target: { value: 'Pipe replaced' } });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/tasks/GRV-1-T1/complete', { note: 'Pipe replaced', evidence_url: '' }));
   });
 
   it('explains a hand-off loop and offers only the senior decision', async () => {
     show([task({ status: 'HANDOFF_LOOP_DETECTED', loop: { why: 'Water already passed this task away.', sequence: [], detected_at: '' } })]);
-    expect(await screen.findByText('Water already passed this task away.')).toBeTruthy();
-    expect(screen.queryByText('Transfer')).toBeNull();
-    expect(screen.getByText('Assign to Works')).toBeTruthy();
+    expect(await screen.findByText(/Water already passed this task away/)).toBeTruthy();
+    expect(screen.queryByText('Transfer task')).toBeNull();
+    expect(screen.getByText('Approve reassignment')).toBeTruthy();
   });
 });
