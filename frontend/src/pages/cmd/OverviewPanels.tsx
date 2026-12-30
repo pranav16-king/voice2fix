@@ -11,6 +11,11 @@ import {
   MapPin,
 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  CompactSortSelect,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
 import { Tr, useTr } from '../../i18n/TranslatorProvider';
 import type { ReviewQueueItem as Ticket } from '../../api/types';
 import {
@@ -254,6 +259,8 @@ export function District({ rows, now, days }: PanelProps & { days: number }) {
 
 export function Queue({ rows, now, privileged }: PanelProps & { privileged: boolean }) {
   const [filter, choose] = useState('All');
+  const [sortBy, setSortBy] = useState<GrievanceSortKey>('latest');
+  const [priorityFilter, setPriorityFilter] = useState('');
   const [page, go] = useState(0);
   const [liveNow, setLiveNow] = useState(now);
   useEffect(() => {
@@ -268,19 +275,53 @@ export function Queue({ rows, now, privileged }: PanelProps & { privileged: bool
     ['Duplicates', rows.filter(duplicate)],
     ['SLA risk', rows.filter((t) => atRisk(t) || overdue(t, liveNow))],
   ];
-  const filtered = tabs.find(([name]) => name === filter)![1];
+  const baseFiltered = tabs.find(([name]) => name === filter)![1];
+  const priFiltered = priorityFilter
+    ? baseFiltered.filter((t) => (t.priority_band || '').toUpperCase() === priorityFilter)
+    : baseFiltered;
+  const filtered = sortGrievanceItems(priFiltered, sortBy, {
+    date: (t) => t.created_at,
+    priority: (t) => t.priority_score,
+    sla: (t) => t.sla_deadline,
+  });
   const pages = Math.ceil(filtered.length / 5);
   const index = Math.max(0, Math.min(page, pages - 1));
   return (
     <section className="cc-panel cc-queue">
-      <div className="cc-head">
+      <div className="cc-head flex-wrap gap-2">
         <h2>
           <ListFilter />
           <Tr text="Live grievance queue" />
         </h2>
-        <Link to="/cmd/queue">
-          <Tr text="View all" /> <ArrowUpRight />
-        </Link>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            aria-label="Filter by priority"
+            value={priorityFilter}
+            onChange={(e) => {
+              setPriorityFilter(e.target.value);
+              go(0);
+            }}
+            className="h-7 px-2 rounded-[7px] border border-line bg-surface text-ink text-[11px] font-medium outline-none cursor-pointer"
+          >
+            <option value="">All priorities</option>
+            <option value="CRITICAL">Critical</option>
+            <option value="HIGH">High</option>
+            <option value="MEDIUM">Medium</option>
+            <option value="LOW">Low</option>
+          </select>
+          <CompactSortSelect
+            compact
+            value={sortBy}
+            onChange={(v) => {
+              setSortBy(v);
+              go(0);
+            }}
+            ariaLabel="Sort live grievance queue"
+          />
+          <Link to="/cmd/queue">
+            <Tr text="View all" /> <ArrowUpRight />
+          </Link>
+        </div>
       </div>
       <div className="cc-tabs">
         {tabs.map(([name, items]) => (

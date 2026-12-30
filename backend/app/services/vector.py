@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlparse
 
@@ -295,8 +296,12 @@ class VectorStore:
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Compute embedding vectors using configured EmbeddingProvider with safe dimension-checked fallback."""
+        vectors, _ = self._embed_batch_with_family(texts)
+        return vectors
+
+    def _embed_batch_with_family(self, texts: list[str]) -> tuple[list[list[float]], str | None]:
         if not texts:
-            return []
+            return [], None
         provider = self.embedding_provider
         if provider.provider_name == "sentence_transformers":
             try:
@@ -309,7 +314,7 @@ class VectorStore:
                 out = [[float(x) for x in v.tolist()] for v in vecs]
                 if all(len(v) == self.dim for v in out):
                     self._fallback_active = False
-                    return out
+                    return out, f"dense:{self.embedding_version.lower()}"
                 raise ValueError("sentence-transformers output dimension mismatch.")
             except Exception as exc:
                 if self.dim != 384:
@@ -318,23 +323,23 @@ class VectorStore:
                     ) from exc
                 logger.warning("sentence-transformers unavailable (%s); using %s.", exc, _FALLBACK_PROVIDER_NAME)
                 self._fallback_active = True
-                return [deterministic_hashed_embedding(t, dim=self.dim) for t in texts]
+                return [deterministic_hashed_embedding(t, dim=self.dim) for t in texts], "hashed"
         if provider.provider_name == "openai_compatible":
             try:
                 out = provider.embed_batch(texts)
                 self._fallback_active = False
-                return out
+                return out, f"dense:{self.embedding_version.lower()}"
             except Exception as exc:
                 logger.warning("Dense embedding provider failed (%s); refusing silent mixed-space fallback.", type(exc).__name__)
                 raise
         self._fallback_active = True
-        return [deterministic_hashed_embedding(t, dim=self.dim) for t in texts]
+        return [deterministic_hashed_embedding(t, dim=self.dim) for t in texts], "hashed"
 
     def embed_text(self, text: str) -> list[float]:
         """Compute embedding vector using configured provider with honest fallback tracking."""
         return self.embed_batch([text])[0]
 
-    def _validate_collection_compatibility(self, client: QdrantClient, name: str) -> None:
+    def _validate_collection_compatibility(self, client: QdrantClient, name: str, active_family: str | None = None) -> None:
         """Prevent mixing hashed-384 and dense vectors or mismatched dimensions inside one collection."""
         info = client.get_collection(name)
         vectors_cfg = info.config.params.vectors
@@ -345,7 +350,8 @@ class VectorStore:
                 f"collection_dim={existing_size}, provider_dim={self.dim} ({self.embedding_version}). "
                 "Use a separate collection or reindex before querying/upserting."
             )
-        active_family = "hashed" if (self.embedding_provider.is_fallback or self._fallback_active) else f"dense:{self.embedding_version.lower()}"
+        if active_family is None:
+            active_family = "hashed" if (self.embedding_provider.is_fallback or self._fallback_active) else f"dense:{self.embedding_version.lower()}"
         try:
             pts, _ = client.scroll(collection_name=name, limit=1, with_payload=True, with_vectors=False)
         except Exception:
@@ -484,6 +490,29 @@ class VectorStore:
         q_vec = self.embed_text(query)
         self.ensure_collection(name)
 
+        return self._query_vector(client, name, q_vec, limit, filters, case_ids, score_threshold)
+
+    def search_existing_collections(
+        self, query: str, targets: list[tuple[str, int]]
+    ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+        """Embed once and yield results in order, skipping absent collections."""
+        client = self.get_client()
+        query_vector = None
+        family = None
+        for name, limit in targets:
+            if not client.collection_exists(name):
+                continue
+            if query_vector is None:
+                vectors, family = self._embed_batch_with_family([query])
+                query_vector = vectors[0]
+            self._validate_collection_compatibility(client, name, family)
+            yield name, self._query_vector(client, name, query_vector, limit)
+
+    def _query_vector(
+        self, client: QdrantClient, name: str, q_vec: list[float], limit: int,
+        filters: dict[str, Any] | None = None, case_ids: list[str] | None = None,
+        score_threshold: float | None = None,
+    ) -> list[dict[str, Any]]:
         conditions: list[models.Condition] = []
         if case_ids is not None:
             if not case_ids:

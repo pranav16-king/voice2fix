@@ -6,6 +6,7 @@ import csv
 import io
 import secrets
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from app.core.mongo_orm import Session, func, or_
 
 from app.core.audit import log_human_audit
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.emailer import send_email
 from app.core.rbac import (
@@ -20,6 +22,7 @@ from app.core.rbac import (
     SENSITIVE_ROLES,
     get_current_user,
     get_optional_user,
+    invalidate_user_cache,
     require_admin,
 )
 from app.core.redact import mask_email
@@ -271,6 +274,48 @@ def get_master_categories(
     return payload
 
 
+_DEPARTMENTS_CACHE_NS = "directory_departments"
+_DEPARTMENTS_CACHE_TTL_S = 30
+_DEPARTMENTS_CACHE_KEYS = (
+    "active=0:mask=0",
+    "active=0:mask=1",
+    "active=1:mask=0",
+    "active=1:mask=1",
+)
+
+
+def _should_bypass_dept_cache(db: Session) -> bool:
+    if get_settings().app_env.strip().lower() == "test":
+        return True
+    raw_db = getattr(db, "_db", None)
+    if raw_db is not None and "mongomock" in type(raw_db).__module__:
+        return True
+    return bool(getattr(db, "_new", None) or getattr(db, "_deleted_pks", None))
+
+
+def invalidate_departments_cache(dept_id: str | None = None) -> None:
+    """Invalidate cached department directory responses and department portal context cache."""
+    from app.core.redis_cache import cache_delete
+
+    cache_delete(_DEPARTMENTS_CACHE_NS, *_DEPARTMENTS_CACHE_KEYS)
+    try:
+        from app.api.department_portal import invalidate_department_context_cache
+
+        invalidate_department_context_cache(dept_id)
+    except Exception:
+        pass
+
+
+def _can_parallel_assets_read(db: Session) -> bool:
+    raw_db = getattr(db, "_db", None)
+    if raw_db is None or "mongomock" in type(raw_db).__module__:
+        return False
+    if getattr(db, "_new", None) or getattr(db, "_deleted_pks", None):
+        return False
+    has_dirty = getattr(db, "_has_dirty", None)
+    return not (callable(has_dirty) and has_dirty())
+
+
 @router.get("/directory/departments")
 def list_departments(
     active_only: bool = Query(default=True),
@@ -278,25 +323,66 @@ def list_departments(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return department directory entries (contact emails masked for citizen callers)."""
-    query = db.query(Department)
-    if active_only:
-        query = query.filter(Department.is_active.is_(True))
-    rows = query.order_by(Department.department_id.asc()).all()
-    mask_contacts = user is None or user.role == "citizen"
+    from app.core.redis_cache import cache_get_json, cache_set_json
 
-    ticket_counts = dict(
-        db.query(Ticket.department_id, func.count(Ticket.ticket_id))
-        .filter(Ticket.status.notin_(("CLOSED", "CLOSED_AUTO")))
-        .group_by(Ticket.department_id)
-        .all()
-    )
-    wo_counts = dict(
-        db.query(WorkOrder.department_id, func.count(WorkOrder.work_order_id))
-        .filter(WorkOrder.status.notin_(("RESOLVED", "COMPLETED", "CANCELLED")))
-        .group_by(WorkOrder.department_id)
-        .all()
-    )
-    return {
+    mask_contacts = user is None or user.role == "citizen"
+    bypass_cache = _should_bypass_dept_cache(db)
+    cache_key = f"active={1 if active_only else 0}:mask={1 if mask_contacts else 0}"
+    if not bypass_cache:
+        cached = cache_get_json(_DEPARTMENTS_CACHE_NS, cache_key)
+        if isinstance(cached, dict) and "departments" in cached:
+            return cached
+
+    if _can_parallel_assets_read(db):
+        raw_db = db._db
+
+        def _fetch_depts() -> list[Department]:
+            s = Session(raw_db)
+            q = s.query(Department)
+            if active_only:
+                q = q.filter(Department.is_active.is_(True))
+            return q.order_by(Department.department_id.asc()).all()
+
+        def _fetch_ticket_counts() -> dict[Any, int]:
+            rows_agg = raw_db["tickets"].aggregate([
+                {"$match": {"status": {"$nin": ["CLOSED", "CLOSED_AUTO"]}}},
+                {"$group": {"_id": "$department_id", "n": {"$sum": 1}}},
+            ])
+            return {r["_id"]: int(r["n"]) for r in rows_agg}
+
+        def _fetch_wo_counts() -> dict[Any, int]:
+            rows_agg = raw_db["work_orders"].aggregate([
+                {"$match": {"status": {"$nin": ["RESOLVED", "COMPLETED", "CANCELLED"]}}},
+                {"$group": {"_id": "$department_id", "n": {"$sum": 1}}},
+            ])
+            return {r["_id"]: int(r["n"]) for r in rows_agg}
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_depts = ex.submit(_fetch_depts)
+            f_tcnt = ex.submit(_fetch_ticket_counts)
+            f_wcnt = ex.submit(_fetch_wo_counts)
+            rows = f_depts.result()
+            ticket_counts = f_tcnt.result()
+            wo_counts = f_wcnt.result()
+    else:
+        query = db.query(Department)
+        if active_only:
+            query = query.filter(Department.is_active.is_(True))
+        rows = query.order_by(Department.department_id.asc()).all()
+        ticket_counts = dict(
+            db.query(Ticket.department_id, func.count(Ticket.ticket_id))
+            .filter(Ticket.status.notin_(("CLOSED", "CLOSED_AUTO")))
+            .group_by(Ticket.department_id)
+            .all()
+        )
+        wo_counts = dict(
+            db.query(WorkOrder.department_id, func.count(WorkOrder.work_order_id))
+            .filter(WorkOrder.status.notin_(("RESOLVED", "COMPLETED", "CANCELLED")))
+            .group_by(WorkOrder.department_id)
+            .all()
+        )
+
+    payload = {
         "departments": [
             _serialize_department(
                 d,
@@ -308,6 +394,9 @@ def list_departments(
         ],
         "total": len(rows),
     }
+    if not bypass_cache:
+        cache_set_json(_DEPARTMENTS_CACHE_NS, cache_key, payload, ttl_s=_DEPARTMENTS_CACHE_TTL_S)
+    return payload
 
 
 def _next_department_id(db: Session) -> str:
@@ -444,6 +533,7 @@ def create_department(
         output_ref=f"departments/{dept_id}",
         commit=True,
     )
+    invalidate_departments_cache(dept_id)
 
     return {
         "department": _serialize_department(dept),
@@ -514,6 +604,9 @@ def update_department_email(
         output_ref=f"departments/{dept_id}",
         commit=True,
     )
+    invalidate_departments_cache(dept_id)
+    if dept_user is not None:
+        invalidate_user_cache(dept_user.user_id)
 
     return {
         "department": _serialize_department(dept),

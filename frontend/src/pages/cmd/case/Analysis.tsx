@@ -160,14 +160,6 @@ function PriorityAndDecision({ c }: { c: CaseRecord }) {
           ['Recommended action', decision(c)],
           ['Final confidence', formatPercent(p?.confidence?.final)],
           ['Auto-resolution', eligibility(c)],
-          ...(c.sentiment?.label
-            ? ([
-                [
-                  'Sentiment · AI estimate',
-                  `${humanize(c.sentiment.label)} · ${formatConfidence(c.sentiment.score)}`,
-                ],
-              ] as [string, string][])
-            : []),
         ]}
       />
 

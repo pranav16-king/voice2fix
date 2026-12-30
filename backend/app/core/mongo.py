@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import certifi
@@ -238,6 +239,7 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
             ([("incident_id", ASCENDING)], {"name": "uq_incidents_incident_id", "unique": True}),
             ([("status", ASCENDING), ("priority_score", DESCENDING)], {"name": "ix_incidents_status_priority"}),
             ([("department_id", ASCENDING)], {"name": "ix_incidents_department_id"}),
+            ([("department_id", ASCENDING), ("member_count", DESCENDING), ("last_reported_at", DESCENDING)], {"name": "ix_incidents_dept_members"}),
             ([("category_id", ASCENDING)], {"name": "ix_incidents_category_id"}),
             ([("location_id", ASCENDING)], {"name": "ix_incidents_location_id"}),
             ([("location_geo", GEOSPHERE)], {"name": "ix_incidents_location_geo"}),
@@ -259,6 +261,7 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
             ([("user_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_tickets_user_created"}),
             ([("status", ASCENDING), ("priority_score", DESCENDING)], {"name": "ix_tickets_status_priority"}),
             ([("department_id", ASCENDING)], {"name": "ix_tickets_department_id"}),
+            ([("department_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_tickets_dept_created"}),
             ([("incident_id", ASCENDING)], {"name": "ix_tickets_incident_id"}),
             ([("restricted", ASCENDING)], {"name": "ix_tickets_restricted"}),
             ([("location_geo", GEOSPHERE)], {"name": "ix_tickets_location_geo"}),
@@ -266,30 +269,36 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
         "ticket_timeline": [
             ([("event_id", ASCENDING)], {"name": "uq_ticket_timeline_event", "unique": True}),
             ([("ticket_id", ASCENDING), ("created_at", ASCENDING)], {"name": "ix_ticket_timeline_ticket"}),
+            ([("ticket_id", ASCENDING), ("event_type", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_ticket_timeline_ticket_event"}),
         ],
         "policy_decisions": [
             ([("decision_id", ASCENDING)], {"name": "uq_policy_dec_id", "unique": True}),
             ([("ticket_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_policy_dec_ticket"}),
+            ([("ticket_id", ASCENDING), ("created_at", DESCENDING), ("decision_id", DESCENDING)], {"name": "ix_policy_dec_ticket_latest"}),
         ],
         "risk_assessments": [
             ([("assessment_id", ASCENDING)], {"name": "uq_risk_assess_id", "unique": True}),
             ([("ticket_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_risk_assess_ticket"}),
+            ([("ticket_id", ASCENDING), ("created_at", DESCENDING), ("assessment_id", DESCENDING)], {"name": "ix_risk_assess_ticket_latest"}),
         ],
         "work_orders": [
             ([("work_order_id", ASCENDING)], {"name": "uq_wo_id", "unique": True}),
             ([("incident_id", ASCENDING)], {"name": "ix_wo_incident"}),
             ([("ticket_id", ASCENDING)], {"name": "ix_wo_ticket"}),
             ([("department_id", ASCENDING)], {"name": "ix_wo_dept"}),
+            ([("department_id", ASCENDING), ("created_at", DESCENDING)], {"name": "ix_wo_dept_created"}),
         ],
         "alerts": [
             ([("alert_id", ASCENDING)], {"name": "uq_alert_id", "unique": True}),
             ([("ticket_id", ASCENDING)], {"name": "ix_alert_ticket"}),
             ([("state", ASCENDING)], {"name": "ix_alert_state"}),
+            ([("ticket_id", ASCENDING), ("state", ASCENDING), ("created_at", DESCENDING), ("alert_id", DESCENDING)], {"name": "ix_alert_ticket_state_latest"}),
         ],
         "attachments": [
             ([("att_id", ASCENDING)], {"name": "uq_att_id", "unique": True}),
             ([("draft_id", ASCENDING)], {"name": "ix_att_draft"}),
             ([("ticket_id", ASCENDING)], {"name": "ix_att_ticket"}),
+            ([("ticket_id", ASCENDING), ("created_at", ASCENDING)], {"name": "ix_att_ticket_created"}),
             ([("sha256", ASCENDING)], {"name": "ix_att_sha256"}),
         ],
         "notifications": [
@@ -436,7 +445,8 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
     }
 
     created: dict[str, list[str]] = {}
-    for coll_name, index_defs in specs.items():
+
+    def _create_for_collection(coll_name: str, index_defs: list[tuple[Any, dict[str, Any]]]) -> tuple[str, list[str]]:
         coll = db[coll_name]
         names: list[str] = []
         for keys, kwargs in index_defs:
@@ -448,7 +458,16 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
             except (DuplicateKeyError, OperationFailure) as exc:
                 # Skip only conflicts caused by pre-existing Atlas indexes/duplicates (never crash startup).
                 logger.warning("Skipping MongoDB index %s.%s (%s)", coll_name, kwargs.get("name"), exc)
-        created[coll_name] = names
+        return coll_name, names
+
+    if is_mock:
+        for coll_name, index_defs in specs.items():
+            cname, names = _create_for_collection(coll_name, index_defs)
+            created[cname] = names
+    else:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for cname, names in ex.map(lambda item: _create_for_collection(item[0], item[1]), specs.items()):
+                created[cname] = names
 
     _indexes_bootstrapped_for = db_key
     return created

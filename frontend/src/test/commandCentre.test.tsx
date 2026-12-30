@@ -168,7 +168,7 @@ describe('Voice2Fix Command Centre Phase 2', () => {
     // Required brief columns
     expect(screen.getByText('Ticket ID')).toBeInTheDocument();
     expect(screen.getByText('AI Summary')).toBeInTheDocument();
-    expect(screen.getByText('Sentiment')).toBeInTheDocument();
+    expect(screen.queryByText('Sentiment')).not.toBeInTheDocument();
     expect(screen.getByText('Confidence')).toBeInTheDocument();
     expect(screen.getByText('Priority')).toBeInTheDocument();
     expect(screen.getByText('Policy Gate Rule')).toBeInTheDocument();

@@ -493,8 +493,6 @@ def classify_intent_via_ai(
         if existing_draft is not None
         else "None"
     )
-    categories = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
-    cat_summary = list(dict.fromkeys(c.category for c in categories))[:25]
     recent_turns = _recent_session_context(db, user=user, session_id=session_id, limit=4)
 
     # L1+L2 Redis cache for repeated/common conversational queries (zero cross-user/draft bleed).
@@ -513,6 +511,9 @@ def classify_intent_via_ai(
                 "elapsed_ms": max(1, int((time.perf_counter() - t0) * 1000)),
             }
 
+    categories = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
+    cat_summary = list(dict.fromkeys(c.category for c in categories))[:25]
+
     def _offline_intent_fallback() -> dict[str, Any]:
         low = cleaned_text.lower().strip()
         is_status_or_help_q = bool(
@@ -523,7 +524,7 @@ def classify_intent_via_ai(
             )
         )
         desc_en = normalize_to_english(cleaned_text, source_lang=lang, db=db)
-        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text)
+        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text, category_rows=categories)
         loc_str, _, _, _ = extract_location(db, cleaned_text)
         if existing_draft is not None and not cleaned_text.strip().endswith("?"):
             intent_val = "grievance"
@@ -572,7 +573,7 @@ def classify_intent_via_ai(
         and not cleaned_text.strip().endswith("?")
     ):
         desc_en = normalize_to_english(cleaned_text, source_lang=lang, db=db)
-        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text)
+        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text, category_rows=categories)
         loc_str, _, _, _ = extract_location(db, cleaned_text)
         if existing_draft is not None or (m_row is not None and float(cat_conf or 0.0) >= 0.55) or bool(loc_str):
             intent_val = "grievance"
@@ -648,7 +649,7 @@ def _classify_and_maybe_answer_via_ai(
 
     def _offline_router_fallback() -> dict[str, Any]:
         desc_en = normalize_to_english(cleaned_text, source_lang=lang, db=db)
-        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text)
+        m_row, cat_conf, _ = match_category_master(db, desc_en, cleaned_text, category_rows=categories)
         loc_str, _, _, _ = extract_location(db, cleaned_text)
 
         if req == "query":
@@ -1124,16 +1125,16 @@ def process_intake_message(
             {"category_id": c.category_id, "category": c.category, "subcategory": c.subcategory}
             for c in categories
         ]
-        rag_query_en = (
-            cleaned_text
-            if (lang == "en" and cleaned_text.isascii())
-            else normalize_to_english(cleaned_text, source_lang=lang, db=db)
-        )
-        rag_candidates = (
-            []
-            if (existing_draft is not None and is_short_followup and existing_draft.category_id not in (None, "", "UNMAPPED"))
-            else retrieve_category_candidates(db, rag_query_en, cleaned_text, limit=5)
-        )
+        rag_query_en = ""
+        rag_candidates = []
+        has_mapped_category = existing_draft is not None and existing_draft.category_id not in (None, "", "UNMAPPED")
+        if not (is_short_followup and has_mapped_category):
+            rag_query_en = (
+                cleaned_text
+                if lang == "en" and cleaned_text.isascii()
+                else normalize_to_english(cleaned_text, source_lang=lang, db=db)
+            )
+            rag_candidates = retrieve_category_candidates(db, rag_query_en, cleaned_text, limit=5, category_rows=categories)
         rag_hint_list = [
             {
                 "category_id": item["category_id"],
@@ -1170,7 +1171,7 @@ def process_intake_message(
         def _fallback_extract() -> dict[str, Any]:
             desc_en = rag_query_en or normalize_to_english(cleaned_text, source_lang=lang, db=db)
             loc_str, taluka_det, locality_det, loc_id, _, _ = extract_taluka_and_locality(db, cleaned_text)
-            m_row, cat_conf, match_reason = match_category_master(db, desc_en, cleaned_text)
+            m_row, cat_conf, match_reason = match_category_master(db, desc_en, cleaned_text, category_rows=categories)
             if rag_candidates and (m_row is None or rag_candidates[0]["fused_score"] >= 0.48):
                 top_rag = rag_candidates[0]
                 rag_row = db.get(CategoryMaster, top_rag["category_id"])
@@ -1289,7 +1290,7 @@ def process_intake_message(
                 else normalize_to_english(desc_orig, source_lang=eff_lang, db=db)
             )
 
-        fb_row, fb_conf, fb_reason = match_category_master(db, desc_en, cleaned_text)
+        fb_row, fb_conf, fb_reason = match_category_master(db, desc_en, cleaned_text, category_rows=categories)
         fb_urg = extract_urgency(desc_en, cleaned_text)
         fb_sens = detect_possibly_sensitive(desc_en, cleaned_text, fb_row)
         fb_sent = compute_sentiment(desc_en, cleaned_text, fb_urg)
@@ -1323,6 +1324,7 @@ def process_intake_message(
                     db,
                     desc_en,
                     cleaned_text,
+                    category_rows=categories,
                     requested_category=req_cat_txt,
                     requested_subcategory=req_sub_txt,
                 )
@@ -3256,8 +3258,8 @@ def prepare_conversational_stream(
         .limit(10)
         .all()
     )
-    categories = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
-    cat_summary = list(dict.fromkeys(c.category for c in categories))
+    category_names = db.mongo_db[CategoryMaster.__collection__].find({}, {"_id": 0, "category": 1}).sort("category_id", 1)
+    cat_summary = list(dict.fromkeys(row.get("category", "") for row in category_names))
     ticket_summary = _format_ticket_summary(tickets)
     recent_turns = _recent_session_context(db, user=user, session_id=session_id, limit=6)
 

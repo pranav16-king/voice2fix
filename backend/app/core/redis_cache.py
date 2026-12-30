@@ -20,6 +20,7 @@ import queue
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterable
 from typing import Any
 
 logger = logging.getLogger("voice2fix.redis")
@@ -226,6 +227,45 @@ def cache_get_json(namespace: str, key: str, *, allow_l2: bool = True) -> Any | 
                 logger.debug("Redis GET failed (%s)", type(exc).__name__)
     _inc("misses")
     return None
+
+
+def cache_get_many_json(namespace: str, keys: Iterable[str]) -> dict[str, Any]:
+    """Resolve local hits first and fetch all remaining keys in one Redis round trip."""
+    hits: dict[str, Any] = {}
+    missing: dict[str, str] = {}
+    for key in dict.fromkeys(keys):
+        fk = full_key(namespace, key)
+        raw = _l1_get(fk)
+        if raw is not None:
+            try:
+                hits[key] = json.loads(raw)
+                _inc("l1_hits")
+                continue
+            except ValueError:
+                _l1_del(fk)
+        missing[key] = fk
+    if not missing:
+        return hits
+    client = get_redis_client()
+    if client is not None:
+        try:
+            values = client.mget(list(missing.values()))
+            for (key, fk), raw in zip(missing.items(), values):
+                if raw is None:
+                    continue
+                try:
+                    hits[key] = json.loads(raw)
+                except ValueError:
+                    continue
+                _l1_set(fk, raw, 120)
+                _inc("l2_hits")
+        except Exception as exc:
+            _inc("errors")
+            logger.debug("Redis MGET failed (%s)", type(exc).__name__)
+    for key in missing:
+        if key not in hits:
+            _inc("misses")
+    return hits
 
 
 def cache_set_json(namespace: str, key: str, value: Any, *, ttl_s: int = 300, async_l2: bool = True) -> None:

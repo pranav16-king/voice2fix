@@ -37,6 +37,11 @@ import type { WorkOrder } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
 import { Tr, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import {
+  CompactSortSelect,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
+import {
   Button,
   Card,
   Input,
@@ -198,6 +203,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
   const [afterPhotoPreview, setAfterPhotoPreview] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [resolutionNote, setResolutionNote] = useState('');
+  const [sortBy, setSortBy] = useState<GrievanceSortKey>('latest');
   const [deptEmailInput, setDeptEmailInput] = useState(user?.email ?? '');
   const [deptEmailDirty, setDeptEmailDirty] = useState(false);
   const [deptEmailError, setDeptEmailError] = useState<string | null>(null);
@@ -536,7 +542,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return workOrders.filter((wo) => {
+    const list = workOrders.filter((wo) => {
       if (filter === 'PENDING_ACCEPT' && !isPendingAccept(wo)) return false;
       if (filter === 'IN_PROGRESS' && !isInProgressStatus(wo)) return false;
       if (filter === 'DISPUTED' && !wo.is_disputed) return false;
@@ -560,7 +566,12 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
       }
       return true;
     });
-  }, [workOrders, filter, categoryFilter, search, nowMs]);
+    return sortGrievanceItems(list, sortBy, {
+      date: (wo) => wo.ticket_created_at || wo.created_at,
+      priority: (wo) => wo.priority_score,
+      sla: (wo) => wo.sla_deadline,
+    });
+  }, [workOrders, filter, categoryFilter, search, nowMs, sortBy]);
 
   const activeSelectedOrder = useMemo(() => {
     if (view !== 'work-orders') return null;
@@ -881,7 +892,14 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                 </select>
               ) : null}
 
-              <div className="w-full sm:w-64">
+              <CompactSortSelect
+                compact
+                value={sortBy}
+                onChange={setSortBy}
+                ariaLabel="Sort work orders"
+              />
+
+              <div className="w-full sm:w-56">
                 <Input
                   placeholder={trSearchPlaceholder}
                   aria-label={trSearchPlaceholder}
@@ -1725,14 +1743,6 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
                     <div className="text-ink mt-0.5 font-mono-code text-[12px]">
                       {liveInspectOrder.incident_id}
                     </div>
-                  </div>
-                ) : null}
-                {liveInspectOrder.sentiment_label ? (
-                  <div>
-                    <div className="text-[11px] font-medium text-muted">
-                      <Tr text="Sentiment" />
-                    </div>
-                    <div className="text-ink mt-0.5">{liveInspectOrder.sentiment_label}</div>
                   </div>
                 ) : null}
               </div>

@@ -482,6 +482,7 @@ export interface CaseDetail {
   last_actor: ActorType;
   trace_id?: string | null;
   trace_url?: string | null;
+  langfuse_url?: string | null;
   master_row?: CategoryMasterItem | null;
   policy_decision?: {
     decision_id?: string;

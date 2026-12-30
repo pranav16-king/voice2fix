@@ -21,6 +21,11 @@ import {
   Target,
   TicketCheck,
 } from 'lucide-react';
+import {
+  CompactSortSelect,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
 import { divIcon, latLngBounds, type LatLngTuple } from 'leaflet';
 import {
   MapContainer,
@@ -234,6 +239,7 @@ export function DistrictMap({ days, initialArea, resetDays }: Props) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [areaPanelOpen, setAreaPanelOpen] = useState(true);
+  const [listSort, setListSort] = useState<GrievanceSortKey>('latest');
   const start = midnight(now) - (days - 1) * day;
   const query = useQuery({
     queryKey: ['cmd', 'district', user?.id, user?.role, start],
@@ -299,9 +305,15 @@ export function DistrictMap({ days, initialArea, resetDays }: Props) {
   const areas = useMemo(() => district(rows, now, false), [rows, now]);
   const ranked = [...areas].sort((a, b) => b.count - a.count);
   const missing = rows.filter((t) => !areaFor(t));
-  const list = (
-    selected === 'unmapped' ? missing : rows.filter((t) => !selected || areaFor(t) === selected)
-  ).sort((a, b) => timestamp(b.created_at) - timestamp(a.created_at));
+  const list = sortGrievanceItems(
+    selected === 'unmapped' ? missing : rows.filter((t) => !selected || areaFor(t) === selected),
+    listSort,
+    {
+      date: (t) => t.created_at,
+      priority: (t) => t.priority_score,
+      sla: (t) => t.sla_deadline,
+    },
+  );
   const choose = (name: string) => setSelected(selected === name ? '' : name);
   const activeFilterCount =
     Number(mode !== 'Heatmap') +
@@ -601,20 +613,28 @@ export function DistrictMap({ days, initialArea, resetDays }: Props) {
               </button>
             </div>
           </div>
-          <select
-            className="workspace-select"
-                aria-label="Select taluka"
-                value={selected}
-                onChange={(e) => setSelected(e.target.value)}
-              >
-                <option value="">All talukas ({rows.length})</option>
-                {areas.map((a) => (
-                  <option key={a.name} value={a.name}>
-                    {a.name} ({a.count})
-                  </option>
-                ))}
-                <option value="unmapped">Unmapped ({missing.length})</option>
-              </select>
+          <div className="flex items-center gap-1.5">
+            <select
+              className="workspace-select flex-1 min-w-0 !h-7 !text-[11px] !px-2"
+              aria-label="Select taluka"
+              value={selected}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              <option value="">All talukas ({rows.length})</option>
+              {areas.map((a) => (
+                <option key={a.name} value={a.name}>
+                  {a.name} ({a.count})
+                </option>
+              ))}
+              <option value="unmapped">Unmapped ({missing.length})</option>
+            </select>
+            <CompactSortSelect
+              compact
+              value={listSort}
+              onChange={setListSort}
+              ariaLabel="Sort area grievances"
+            />
+          </div>
               <div className="district-items" key={selected}>
                 {list.map((t) => (
                   <Grievance key={t.ticket_id} ticket={t} />

@@ -1,3 +1,9 @@
+import {
+  CompactSortSelect,
+  INCIDENT_SORT_OPTIONS,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CircleMarker,
@@ -155,6 +161,8 @@ export const DepartmentGeoSection: React.FC<Props> = ({
   const colors = useThemeColors();
   const [tab, setTab] = useState<GeoTab>('map');
   const [selectedTaluka, setSelectedTaluka] = useState<string>('ALL');
+  const [woSort, setWoSort] = useState<GrievanceSortKey>('latest');
+  const [incSort, setIncSort] = useState<GrievanceSortKey>('latest');
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -289,36 +297,58 @@ export const DepartmentGeoSection: React.FC<Props> = ({
   }, [areaCoverage, selectedTaluka]);
 
   const filteredIncidents = useMemo(() => {
-    if (selectedTaluka === 'ALL') return groupedIncidents;
-    return groupedIncidents.filter((inc) => {
-      if (isUnspecifiedTaluka(selectedTaluka)) {
-        return isUnspecifiedTaluka(inc?.taluka);
-      }
-      const incTal = (inc?.taluka ?? '').trim();
-      if (incTal) {
-        return talukaMatches(incTal, selectedTaluka);
-      }
-      return (inc?.location_label ?? '').toLowerCase().includes(selectedTaluka.toLowerCase());
+    const base =
+      selectedTaluka === 'ALL'
+        ? groupedIncidents
+        : groupedIncidents.filter((inc) => {
+            if (isUnspecifiedTaluka(selectedTaluka)) {
+              return isUnspecifiedTaluka(inc?.taluka);
+            }
+            const incTal = (inc?.taluka ?? '').trim();
+            if (incTal) {
+              return talukaMatches(incTal, selectedTaluka);
+            }
+            return (inc?.location_label ?? '').toLowerCase().includes(selectedTaluka.toLowerCase());
+          });
+    const bandRank = (b?: string | null) => {
+      const u = (b || '').toUpperCase();
+      if (u === 'CRITICAL') return 4;
+      if (u === 'HIGH') return 3;
+      if (u === 'MEDIUM') return 2;
+      if (u === 'LOW') return 1;
+      return 0;
+    };
+    return sortGrievanceItems(base, incSort, {
+      date: (inc) => inc.last_reported_at,
+      priority: (inc) => bandRank(inc.priority_band),
+      reports: (inc) => inc.member_count ?? 1,
     });
-  }, [groupedIncidents, selectedTaluka]);
+  }, [groupedIncidents, selectedTaluka, incSort]);
 
   const filteredWorkOrders = useMemo(() => {
-    if (selectedTaluka === 'ALL') return safeWorkOrders;
-    return safeWorkOrders.filter((wo) => {
-      if (isUnspecifiedTaluka(selectedTaluka)) {
-        return isUnspecifiedTaluka(wo?.taluka);
-      }
-      const woTal = (wo?.taluka ?? '').trim();
-      if (woTal) {
-        return talukaMatches(woTal, selectedTaluka);
-      }
-      const selLow = selectedTaluka.toLowerCase();
-      return (
-        (wo?.location ?? '').toLowerCase().includes(selLow) ||
-        (wo?.locality ?? '').toLowerCase().includes(selLow)
-      );
+    const base =
+      selectedTaluka === 'ALL'
+        ? safeWorkOrders
+        : safeWorkOrders.filter((wo) => {
+            if (isUnspecifiedTaluka(selectedTaluka)) {
+              return isUnspecifiedTaluka(wo?.taluka);
+            }
+            const woTal = (wo?.taluka ?? '').trim();
+            if (woTal) {
+              return talukaMatches(woTal, selectedTaluka);
+            }
+            const selLow = selectedTaluka.toLowerCase();
+            return (
+              (wo?.location ?? '').toLowerCase().includes(selLow) ||
+              (wo?.locality ?? '').toLowerCase().includes(selLow)
+            );
+          });
+    return sortGrievanceItems(base, woSort, {
+      date: (wo) => wo.ticket_created_at || wo.created_at,
+      priority: (wo) => wo.priority_score,
+      sla: (wo) => wo.sla_deadline,
     });
-  }, [safeWorkOrders, selectedTaluka]);
+  }, [safeWorkOrders, selectedTaluka, woSort]);
 
   if (isLoading && !geo) {
     return (
@@ -678,15 +708,23 @@ export const DepartmentGeoSection: React.FC<Props> = ({
             <Card padding="none" className="overflow-hidden">
               <div
                 role="status"
-                className="px-4 py-2.5 border-b border-line bg-raised text-[12px] text-muted flex items-start gap-2"
+                className="px-4 py-2.5 border-b border-line bg-raised text-[12px] text-muted flex flex-wrap items-center justify-between gap-2"
               >
-                <Info className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
-                <span>
-                  <Tr text="Showing all-time active work orders" /> ({filteredWorkOrders.length}).{' '}
-                  <Tr
-                    text={`The ${days}d selector above filters the map, area coverage, and incident summary only.`}
-                  />
+                <span className="flex items-start gap-2 min-w-0">
+                  <Info className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    <Tr text="Showing all-time active work orders" /> ({filteredWorkOrders.length}).{' '}
+                    <Tr
+                      text={`The ${days}d selector above filters the map, area coverage, and incident summary only.`}
+                    />
+                  </span>
                 </span>
+                <CompactSortSelect
+                  compact
+                  value={woSort}
+                  onChange={setWoSort}
+                  ariaLabel="Sort geo work orders"
+                />
               </div>
               {filteredWorkOrders.length === 0 ? (
                 <div className="p-8 text-center text-[13px] text-muted">
@@ -913,14 +951,23 @@ export const DepartmentGeoSection: React.FC<Props> = ({
           </Card>
 
           <Card padding="none" className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h2 className="text-[14px] font-semibold text-ink">
                   <Tr text="Incident Clusters" />
                 </h2>
                 <p className="text-[11px] text-muted"><Tr text="All-time department clusters" /></p>
               </div>
-              <StatusChip label={`${filteredIncidents.length}`} tone="neutral" />
+              <div className="flex items-center gap-1.5">
+                <CompactSortSelect
+                  compact
+                  value={incSort}
+                  onChange={setIncSort}
+                  options={INCIDENT_SORT_OPTIONS}
+                  ariaLabel="Sort incident clusters"
+                />
+                <StatusChip label={`${filteredIncidents.length}`} tone="neutral" />
+              </div>
             </div>
 
             {filteredIncidents.length === 0 ? (

@@ -56,8 +56,12 @@ import {
   ErrorBanner,
   PageHeader,
   PriorityChip,
-  SentimentChip,
 } from '../../components/cmd/CommandPrimitives';
+import {
+  CompactSortSelect,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
 import {
   Button,
   Card,
@@ -159,9 +163,8 @@ const routingLabel = (
 };
 
 const isIncoherentSummary = (item: ReviewQueueItem) => {
-  const sent = (item.sentiment?.label || '').toUpperCase();
   const txt = (item.summary_en || '').trim();
-  return sent === 'UNKNOWN' || (txt.length > 0 && txt.split(/\s+/).length < 4);
+  return txt.length > 0 && txt.split(/\s+/).length < 4;
 };
 
 const queueFeatures = tableFeatures({
@@ -279,12 +282,12 @@ export const ReviewQueuePage: React.FC = () => {
   const [activeFilter, setActiveFilter] = useState<QueueFilterKey>(initialTab);
   const [viewMode, setViewMode] = useState<ViewMode>(initialView);
   const [showFilters, setShowFilters] = useState(false);
+  const [sortBy, setSortBy] = useState<GrievanceSortKey>('latest');
   const [facets, setFacets] = useState({
     category: searchParams.get('category') ?? '',
     department: searchParams.get('department') ?? '',
     priority_band: searchParams.get('priority') ?? '',
     status: searchParams.get('status') ?? '',
-    sentiment: searchParams.get('sentiment') ?? '',
     decision: searchParams.get('decision') ?? '',
     sla_risk: searchParams.get('sla') ?? '',
     location: searchParams.get('location') ?? '',
@@ -316,7 +319,6 @@ export const ReviewQueuePage: React.FC = () => {
     if (facets.department) next.set('department', facets.department);
     if (facets.priority_band) next.set('priority', facets.priority_band);
     if (facets.status) next.set('status', facets.status);
-    if (facets.sentiment) next.set('sentiment', facets.sentiment);
     if (facets.decision) next.set('decision', facets.decision);
     if (facets.sla_risk) next.set('sla', facets.sla_risk);
     if (facets.location) next.set('location', facets.location);
@@ -335,7 +337,6 @@ export const ReviewQueuePage: React.FC = () => {
   const trSearch = useTr('Search ID, summary, dept, locality...');
   const trColTicket = useTr('Ticket ID');
   const trColSummary = useTr('AI Summary');
-  const trColSentiment = useTr('Sentiment');
   const trColConfidence = useTr('Confidence');
   const trColPriority = useTr('Priority');
   const trColPolicy = useTr('Policy Gate Rule');
@@ -413,7 +414,6 @@ export const ReviewQueuePage: React.FC = () => {
       if (facets.department && facets.department !== item.department) return false;
       if (facets.priority_band && facets.priority_band !== item.priority_band) return false;
       if (facets.status && facets.status !== item.status) return false;
-      if (facets.sentiment && facets.sentiment !== (item.sentiment.label || 'UNKNOWN').toUpperCase()) return false;
       if (facets.decision && facets.decision !== item.decision) return false;
       if (facets.location && facets.location !== (item.taluka || item.locality || item.location)) return false;
       if (facets.sla_risk === 'AT_RISK' && !atRisk(item)) return false;
@@ -469,6 +469,20 @@ export const ReviewQueuePage: React.FC = () => {
     });
   }, [rawRows, activeFilter, facets, debouncedSearch, canAccessRestricted, nowMs]);
 
+  const sortedFilteredData = useMemo(
+    () =>
+      sortGrievanceItems(filteredData, sortBy, {
+        date: (item) => item.created_at,
+        priority: (item) => item.priority_score,
+        sla: (item) => item.sla_deadline,
+        confidence: (item) =>
+          item.has_policy_decision === false || item.confidence_available === false
+            ? null
+            : item.confidence.final,
+      }),
+    [filteredData, sortBy],
+  );
+
   const activeFacetCount = useMemo(
     () => Object.values(facets).filter(Boolean).length,
     [facets],
@@ -508,7 +522,6 @@ export const ReviewQueuePage: React.FC = () => {
       department: '',
       priority_band: '',
       status: '',
-      sentiment: '',
       decision: '',
       sla_risk: '',
       location: '',
@@ -525,7 +538,6 @@ export const ReviewQueuePage: React.FC = () => {
       'Department',
       'Location',
       'Affected',
-      'Sentiment',
       'Confidence %',
       'Priority Score',
       'Priority Band',
@@ -551,7 +563,6 @@ export const ReviewQueuePage: React.FC = () => {
           item.department,
           restrictedMasked ? 'Restricted' : item.location,
           restrictedMasked ? 'Restricted' : (item.affected_scope || item.affected_households || ''),
-          restrictedMasked ? 'Locked' : item.sentiment.label,
           confPct,
           item.priority_score,
           item.priority_band,
@@ -620,17 +631,6 @@ export const ReviewQueuePage: React.FC = () => {
           cell: (info) => (
             <SummaryCell item={info.row.original} canAccessRestricted={canAccessRestricted} />
           ),
-        }),
-        colHelper.accessor((row) => row.sentiment.label, {
-          id: 'sentiment',
-          header: () => <span>{trColSentiment}</span>,
-          cell: (info) => {
-            const item = info.row.original;
-            if (item.restricted && !canAccessRestricted) {
-              return <span className="text-[11px] text-muted opacity-60">Locked</span>;
-            }
-            return <SentimentChip sentiment={item.sentiment} />;
-          },
         }),
         colHelper.accessor((row) => row.confidence.final ?? -1, {
           id: 'confidence',
@@ -797,7 +797,6 @@ export const ReviewQueuePage: React.FC = () => {
     [
       trColTicket,
       trColSummary,
-      trColSentiment,
       trColConfidence,
       trColPriority,
       trColPolicy,
@@ -812,7 +811,7 @@ export const ReviewQueuePage: React.FC = () => {
 
   const table = useTable({
     features: queueFeatures,
-    data: filteredData,
+    data: sortedFilteredData,
     columns,
     initialState: {
       pagination: { pageIndex: 0, pageSize: 20 },
@@ -1001,6 +1000,18 @@ export const ReviewQueuePage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <CompactSortSelect
+                value={sortBy}
+                onChange={setSortBy}
+                options={[
+                  { value: 'latest', label: 'Latest' },
+                  { value: 'oldest', label: 'Oldest' },
+                  { value: 'priority_desc', label: 'Highest priority' },
+                  { value: 'sla_asc', label: 'SLA due soonest' },
+                  { value: 'confidence_asc', label: 'Lowest confidence' },
+                ]}
+                ariaLabel="Sort grievances"
+              />
               <button
                 type="button"
                 onClick={() => setShowFilters((v) => !v)}
@@ -1029,7 +1040,7 @@ export const ReviewQueuePage: React.FC = () => {
           </div>
 
           {showFilters ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 pt-2 border-t border-line">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 pt-2 border-t border-line">
               {(['category', 'department', 'priority_band'] as const).map((key, i) => (
                 <select
                   key={key}
@@ -1052,17 +1063,6 @@ export const ReviewQueuePage: React.FC = () => {
               >
                 <option value="">All statuses</option>
                 {[...new Set(rawRows.map((r) => r.status))].sort().map((v) => (
-                  <option key={v} value={v}>{humanizeStatus(v)}</option>
-                ))}
-              </select>
-              <select
-                className="workspace-select !h-8 !text-[11px] !px-2"
-                aria-label="Sentiment"
-                value={facets.sentiment}
-                onChange={(e) => setFacets({ ...facets, sentiment: e.target.value })}
-              >
-                <option value="">All sentiments</option>
-                {['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'STRONGLY_NEGATIVE', 'MIXED', 'UNKNOWN'].map((v) => (
                   <option key={v} value={v}>{humanizeStatus(v)}</option>
                 ))}
               </select>
@@ -1202,8 +1202,7 @@ export const ReviewQueuePage: React.FC = () => {
                   <StatusChip label={rt.shortText} tone={rt.tone} />
                   <StatusChip label={sla.text} tone={sla.tone} />
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[10px] text-muted">
-                  <span>{locked ? 'Locked' : (item.sentiment.label === 'UNKNOWN' ? 'Sentiment: Unknown' : `Sentiment: ${humanizeStatus(item.sentiment.label)}`)}</span>
+                <div className="flex items-center justify-end gap-2 text-[10px] text-muted">
                   <span className="tabular-nums">{pct != null ? `${pct}% conf.` : '—'}</span>
                 </div>
               </div>
@@ -1280,7 +1279,6 @@ export const ReviewQueuePage: React.FC = () => {
                               {
                                 confidence: trColConfidence,
                                 priority_score: trColPriority,
-                                sentiment: trColSentiment,
                                 duplicate_count: trColDup,
                                 sla_deadline: trColSla,
                                 rule_applied: trColPolicy,

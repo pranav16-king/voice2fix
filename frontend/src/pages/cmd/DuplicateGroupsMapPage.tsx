@@ -1,4 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CompactSortSelect,
+  INCIDENT_SORT_OPTIONS,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -65,6 +71,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   const [filterCategory, setFilterCategory] = useState<string>('');
   const [filterDept, setFilterDept] = useState<string>('');
   const [chronicOnly, setChronicOnly] = useState<boolean>(false);
+  const [sortBy, setSortBy] = useState<GrievanceSortKey>('latest');
   const [duplicatesOpen, setDuplicatesOpen] = useState<boolean>(false);
   const [pageSize, setPageSize] = useState<number>(5);
   const [pageIndex, setPageIndex] = useState<number>(0);
@@ -124,14 +131,19 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   }, [initialIncidentId]);
 
   const visibleIncidents = useMemo(() => {
-    return (incidentsQuery.data ?? []).filter((inc) => {
+    const filtered = (incidentsQuery.data ?? []).filter((inc) => {
       if (inc.restricted && !canAccessRestricted) return false;
       if (filterCategory && inc.category !== filterCategory) return false;
       if (filterDept && inc.department_id !== filterDept) return false;
       if (chronicOnly && !inc.is_chronic) return false;
       return true;
     });
-  }, [incidentsQuery.data, canAccessRestricted, filterCategory, filterDept, chronicOnly]);
+    return sortGrievanceItems(filtered, sortBy, {
+      date: (inc) => inc.last_reported_at || inc.first_reported_at,
+      priority: (inc) => inc.priority_score,
+      reports: (inc) => Math.max(inc.member_count, inc.members.length),
+    });
+  }, [incidentsQuery.data, canAccessRestricted, filterCategory, filterDept, chronicOnly, sortBy]);
 
   const totalLinkedReports = useMemo(
     () => visibleIncidents.reduce((sum, inc) => sum + Math.max(inc.member_count, inc.members.length), 0),
@@ -146,7 +158,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
 
   useEffect(() => {
     setPageIndex(0);
-  }, [filterCategory, filterDept, chronicOnly, pageSize]);
+  }, [filterCategory, filterDept, chronicOnly, sortBy, pageSize]);
 
   useEffect(() => {
     if (!selectedIncidentId) return;
@@ -356,9 +368,17 @@ export const DuplicateGroupsMapPage: React.FC = () => {
                 </label>
               </div>
 
-              <div className="inline-flex items-center gap-2 text-[12px] px-3 py-2 rounded-[8px] bg-raised text-muted border border-line">
-                <Info className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                <span><Tr text="Rule 02: Map weights & priority scores exclude report count" /></span>
+              <div className="inline-flex items-center gap-2 flex-wrap">
+                <CompactSortSelect
+                  value={sortBy}
+                  onChange={setSortBy}
+                  options={INCIDENT_SORT_OPTIONS}
+                  ariaLabel="Sort master incidents"
+                />
+                <div className="inline-flex items-center gap-2 text-[12px] px-3 py-2 rounded-[8px] bg-raised text-muted border border-line">
+                  <Info className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span><Tr text="Rule 02: Map weights & priority scores exclude report count" /></span>
+                </div>
               </div>
             </div>
 

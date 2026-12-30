@@ -422,6 +422,7 @@ def retrieve_category_candidates(
     raw_text: str,
     *,
     limit: int = 5,
+    category_rows: list[CategoryMaster] | None = None,
 ) -> list[dict[str, Any]]:
     """Fuse Qdrant vector search across category_master_v1, departments_v1, and grievances_v1 with lexical match."""
     query = " ".join(p for p in ((query_en or "").strip(), (raw_text or "").strip()) if p and p.strip())
@@ -430,7 +431,7 @@ def retrieve_category_candidates(
     if not query:
         return []
 
-    rows = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
+    rows = category_rows if category_rows is not None else db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
     if not rows:
         return []
     by_id = {r.category_id: r for r in rows}
@@ -444,44 +445,43 @@ def retrieve_category_candidates(
 
     try:
         vs = get_vector_store()
-        client = vs.get_client()
+        targets = [(CATEGORY_MASTER_COLLECTION, 6), (DEPARTMENTS_COLLECTION, 4), (vs.collection_name, 8)]
+        for name, hits in vs.search_existing_collections(query, targets):
+            if name == CATEGORY_MASTER_COLLECTION:
+                for hit in hits:
+                    cid = str((hit.get("payload") or {}).get("category_id") or "")
+                    if cid in by_id:
+                        score = max(0.0, float(hit.get("score") or 0.0))
+                        if score > cat_vec_scores.get(cid, 0.0):
+                            cat_vec_scores[cid] = score
 
-        if client.collection_exists(CATEGORY_MASTER_COLLECTION):
-            for hit in vs.search(query, limit=6, collection_name=CATEGORY_MASTER_COLLECTION):
-                cid = str((hit.get("payload") or {}).get("category_id") or "")
-                if cid in by_id:
+            elif name == DEPARTMENTS_COLLECTION:
+                for hit in hits:
+                    did = str((hit.get("payload") or {}).get("department_id") or "")
+                    if did:
+                        score = max(0.0, float(hit.get("score") or 0.0))
+                        if score > dept_vec_scores.get(did, 0.0):
+                            dept_vec_scores[did] = score
+
+            else:
+                for idx, hit in enumerate(hits):
+                    payload = hit.get("payload") or {}
+                    cid = str(payload.get("category_id") or "")
                     score = max(0.0, float(hit.get("score") or 0.0))
-                    if score > cat_vec_scores.get(cid, 0.0):
-                        cat_vec_scores[cid] = score
-
-        if client.collection_exists(DEPARTMENTS_COLLECTION):
-            for hit in vs.search(query, limit=4, collection_name=DEPARTMENTS_COLLECTION):
-                did = str((hit.get("payload") or {}).get("department_id") or "")
-                if did:
-                    score = max(0.0, float(hit.get("score") or 0.0))
-                    if score > dept_vec_scores.get(did, 0.0):
-                        dept_vec_scores[did] = score
-
-        if client.collection_exists(vs.collection_name):
-            hist_hits = vs.search(query, limit=8, collection_name=vs.collection_name)
-            for idx, hit in enumerate(hist_hits):
-                payload = hit.get("payload") or {}
-                cid = str(payload.get("category_id") or "")
-                score = max(0.0, float(hit.get("score") or 0.0))
-                if cid not in by_id or score < 0.25:
-                    continue
-                if score > hist_top_scores.get(cid, 0.0):
-                    hist_top_scores[cid] = score
-                if idx < 5 and score >= 0.35:
-                    hist_hit_counts[cid] = hist_hit_counts.get(cid, 0) + 1
-                    total_hist_votes += 1
-                origin = str(payload.get("data_origin") or "")
-                if origin:
-                    hist_origins.setdefault(cid, set()).add(origin)
+                    if cid not in by_id or score < 0.25:
+                        continue
+                    if score > hist_top_scores.get(cid, 0.0):
+                        hist_top_scores[cid] = score
+                    if idx < 5 and score >= 0.35:
+                        hist_hit_counts[cid] = hist_hit_counts.get(cid, 0) + 1
+                        total_hist_votes += 1
+                    origin = str(payload.get("data_origin") or "")
+                    if origin:
+                        hist_origins.setdefault(cid, set()).add(origin)
     except Exception as exc:
         logger.warning("Qdrant taxonomy RAG lookup degraded (%s); using lexical matcher.", type(exc).__name__)
 
-    lex_row, lex_conf, _ = match_category_master(db, query_en, raw_text)
+    lex_row, lex_conf, _ = match_category_master(db, query_en, raw_text, category_rows=rows)
     lex_id = lex_row.category_id if lex_row is not None else None
     lex_score_norm = max(0.0, min(1.0, float(lex_conf))) if lex_id else 0.0
 

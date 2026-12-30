@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -223,6 +224,16 @@ def _serialize_workorder_item(
     }
 
 
+def _can_parallel_read(db: Session) -> bool:
+    raw_db = getattr(db, "_db", None)
+    if raw_db is None or "mongomock" in type(raw_db).__module__:
+        return False
+    if getattr(db, "_new", None) or getattr(db, "_deleted_pks", None):
+        return False
+    has_dirty = getattr(db, "_has_dirty", None)
+    return not (callable(has_dirty) and has_dirty())
+
+
 @router.get("/review/queue")
 def get_review_queue(
     filter_mode: str | None = Query(default=None, alias="filter"),
@@ -248,27 +259,59 @@ def get_review_queue(
     search_term = (q or "").strip().lower()
 
     # A district or report page can request hundreds of tickets. Fetch each
-    # related record type once, keeping only the latest row for each ticket.
+    # related record type once in parallel, keeping only the latest row for each ticket.
     if not tickets:
         return {"queue": [], "total": 0, "next_offset": None}
     ticket_ids = [ticket.ticket_id for ticket in tickets]
-
-    def latest_by_ticket(model: Any, key: Any, extra_match: dict[str, Any] | None = None) -> dict[str, Any]:
-        return db.latest_by(
-            model,
-            "ticket_id",
-            ticket_ids,
-            key_field=key.name,
-            extra_match=extra_match,
-        )
-
-    policies = latest_by_ticket(PolicyDecision, PolicyDecision.decision_id)
-    risks = latest_by_ticket(RiskAssessment, RiskAssessment.assessment_id)
-    alerts = latest_by_ticket(Alert, Alert.alert_id, {"state": {"$in": ["OPEN", "ESCALATED"]}})
     incident_ids = {ticket.incident_id for ticket in tickets if ticket.incident_id}
-    incidents = {
-        inc.incident_id: inc for inc in db.query(Incident).filter(Incident.incident_id.in_(incident_ids))
-    }
+
+    if _can_parallel_read(db):
+        raw_db = db._db
+
+        def _fetch_latest(model: Any, key_name: str, extra_match: dict[str, Any] | None = None) -> dict[str, Any]:
+            return Session(raw_db).latest_by(
+                model,
+                "ticket_id",
+                ticket_ids,
+                key_field=key_name,
+                extra_match=extra_match,
+            )
+
+        def _fetch_incidents() -> dict[str, Incident]:
+            if not incident_ids:
+                return {}
+            return {
+                inc.incident_id: inc
+                for inc in Session(raw_db).query(Incident).filter(Incident.incident_id.in_(incident_ids)).all()
+            }
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            f_pol = ex.submit(_fetch_latest, PolicyDecision, PolicyDecision.decision_id.name, None)
+            f_rsk = ex.submit(_fetch_latest, RiskAssessment, RiskAssessment.assessment_id.name, None)
+            f_alr = ex.submit(_fetch_latest, Alert, Alert.alert_id.name, {"state": {"$in": ["OPEN", "ESCALATED"]}})
+            f_inc = ex.submit(_fetch_incidents)
+            policies = f_pol.result()
+            risks = f_rsk.result()
+            alerts = f_alr.result()
+            incidents = f_inc.result()
+    else:
+        def latest_by_ticket(model: Any, key: Any, extra_match: dict[str, Any] | None = None) -> dict[str, Any]:
+            return db.latest_by(
+                model,
+                "ticket_id",
+                ticket_ids,
+                key_field=key.name,
+                extra_match=extra_match,
+            )
+
+        policies = latest_by_ticket(PolicyDecision, PolicyDecision.decision_id)
+        risks = latest_by_ticket(RiskAssessment, RiskAssessment.assessment_id)
+        alerts = latest_by_ticket(Alert, Alert.alert_id, {"state": {"$in": ["OPEN", "ESCALATED"]}})
+        incidents = (
+            {inc.incident_id: inc for inc in db.query(Incident).filter(Incident.incident_id.in_(incident_ids))}
+            if incident_ids
+            else {}
+        )
     items: list[dict[str, Any]] = []
     for t in tickets:
         pol = policies.get(t.ticket_id)
@@ -746,9 +789,7 @@ def list_workorders(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """List department work orders cleanly scoped by department user or Command Centre staff."""
-    q = db.query(WorkOrder)
-    all_wo_q = db.query(WorkOrder.ticket_id)
-    tq = db.query(Ticket)
+    effective_dept_id: str | None = None
     if user.role == "department":
         if not user.department_id:
             raise HTTPException(
@@ -757,71 +798,157 @@ def list_workorders(
             )
         if department_id and department_id != user.department_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot view another department's work orders.")
-        q = q.filter(WorkOrder.department_id == user.department_id)
-        all_wo_q = all_wo_q.filter(WorkOrder.department_id == user.department_id)
-        tq = tq.filter(Ticket.department_id == user.department_id)
+        effective_dept_id = user.department_id
     elif department_id:
-        q = q.filter(WorkOrder.department_id == department_id)
-        all_wo_q = all_wo_q.filter(WorkOrder.department_id == department_id)
-        tq = tq.filter(Ticket.department_id == department_id)
+        effective_dept_id = department_id
 
-    if status_filter:
-        q = q.filter(WorkOrder.status == status_filter.upper())
-        tq = tq.filter(Ticket.status == status_filter.upper())
+    status_upper = status_filter.upper() if status_filter else None
 
-    rows = q.order_by(WorkOrder.created_at.desc()).all()
-    # Cover ALL persisted work orders in scope (not just status-filtered ones) so a ticket
-    # with a RESOLVED work order never reappears as a synthetic OPEN/ASSIGNED work order.
-    covered_ticket_ids = {tid for (tid,) in all_wo_q.all() if tid}
+    if _can_parallel_read(db):
+        raw_db = db._db
+
+        def _fetch_wos() -> list[WorkOrder]:
+            wq = Session(raw_db).query(WorkOrder)
+            if effective_dept_id:
+                wq = wq.filter(WorkOrder.department_id == effective_dept_id)
+            if status_upper:
+                wq = wq.filter(WorkOrder.status == status_upper)
+            return wq.order_by(WorkOrder.created_at.desc()).all()
+
+        def _fetch_tickets() -> list[Ticket]:
+            tq = Session(raw_db).query(Ticket)
+            if effective_dept_id:
+                tq = tq.filter(Ticket.department_id == effective_dept_id)
+            if status_upper:
+                tq = tq.filter(Ticket.status == status_upper)
+            return tq.order_by(Ticket.created_at.desc()).all()
+
+        def _fetch_covered_wo_tids() -> set[str]:
+            flt = {"department_id": effective_dept_id} if effective_dept_id else {}
+            return {
+                d["ticket_id"]
+                for d in raw_db["work_orders"].find(flt, {"ticket_id": 1, "_id": 0})
+                if d.get("ticket_id")
+            }
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_wo = ex.submit(_fetch_wos)
+            f_tq = ex.submit(_fetch_tickets)
+            f_cov = ex.submit(_fetch_covered_wo_tids) if status_upper else None
+            rows = f_wo.result()
+            tq_rows = f_tq.result()
+            # When status_filter is absent, `rows` already covers every WorkOrder in scope.
+            covered_ticket_ids = (
+                f_cov.result()
+                if f_cov is not None
+                else {wo.ticket_id for wo in rows if wo.ticket_id}
+            )
+    else:
+        q = db.query(WorkOrder)
+        tq = db.query(Ticket)
+        if effective_dept_id:
+            q = q.filter(WorkOrder.department_id == effective_dept_id)
+            tq = tq.filter(Ticket.department_id == effective_dept_id)
+        if status_upper:
+            all_wo_q = db.query(WorkOrder.ticket_id)
+            if effective_dept_id:
+                all_wo_q = all_wo_q.filter(WorkOrder.department_id == effective_dept_id)
+            q = q.filter(WorkOrder.status == status_upper)
+            tq = tq.filter(Ticket.status == status_upper)
+            rows = q.order_by(WorkOrder.created_at.desc()).all()
+            # Cover ALL persisted work orders in scope (not just status-filtered ones) so a ticket
+            # with a RESOLVED work order never reappears as a synthetic OPEN/ASSIGNED work order.
+            covered_ticket_ids = {tid for (tid,) in all_wo_q.all() if tid}
+        else:
+            rows = q.order_by(WorkOrder.created_at.desc()).all()
+            covered_ticket_ids = {wo.ticket_id for wo in rows if wo.ticket_id}
+        tq_rows = tq.order_by(Ticket.created_at.desc()).all()
 
     # Include tickets routed to this department that do not yet have a persisted WorkOrder record
     # (e.g. tickets mirrored prior to workorder sync or pending triage).
-    extra_tickets = [
-        t for t in tq.order_by(Ticket.created_at.desc()).all()
-        if t.ticket_id not in covered_ticket_ids
-    ]
-    for t in extra_tickets:
-        rows.append(
-            WorkOrder(
-                work_order_id=t.ticket_id,
-                incident_id=t.incident_id or "",
-                ticket_id=t.ticket_id,
-                department_id=t.department_id,
-                department=t.department,
-                assignee_id=t.assignee_id,
-                status=t.status or "IN_REVIEW",
-                notes="",
-                created_at=t.created_at,
-                updated_at=t.updated_at,
+    for t in tq_rows:
+        if t.ticket_id not in covered_ticket_ids:
+            rows.append(
+                WorkOrder(
+                    work_order_id=t.ticket_id,
+                    incident_id=t.incident_id or "",
+                    ticket_id=t.ticket_id,
+                    department_id=t.department_id,
+                    department=t.department,
+                    assignee_id=t.assignee_id,
+                    status=t.status or "IN_REVIEW",
+                    notes="",
+                    created_at=t.created_at,
+                    updated_at=t.updated_at,
+                )
             )
-        )
 
     if not rows:
         return {"workorders": [], "total": 0}
     rows.sort(key=lambda w: _as_utc(w.created_at) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     t_ids = list({wo.ticket_id for wo in rows if wo.ticket_id})
-    tickets_map = (
-        {t.ticket_id: t for t in db.query(Ticket).filter(Ticket.ticket_id.in_(t_ids)).all()}
-        if t_ids
-        else {}
-    )
+    # Reuse already-fetched tickets; only query any missing IDs (e.g. when status_filter narrowed tq_rows).
+    tickets_map: dict[str, Ticket] = {t.ticket_id: t for t in tq_rows if t.ticket_id}
+    missing_t_ids = [tid for tid in t_ids if tid not in tickets_map]
     disputes_map: dict[str, TicketTimeline] = {}
     atts_map: dict[str, list[Attachment]] = {}
     if t_ids:
-        for ev in (
-            db.query(TicketTimeline)
-            .filter(TicketTimeline.ticket_id.in_(t_ids), TicketTimeline.event_type == "CITIZEN_DISPUTED")
-            .order_by(TicketTimeline.created_at.desc())
-            .all()
-        ):
+        if _can_parallel_read(db):
+            raw_db = db._db
+
+            def _fetch_missing_tickets() -> list[Ticket]:
+                if not missing_t_ids:
+                    return []
+                return Session(raw_db).query(Ticket).filter(Ticket.ticket_id.in_(missing_t_ids)).all()
+
+            def _fetch_disputes() -> list[TicketTimeline]:
+                return (
+                    Session(raw_db)
+                    .query(TicketTimeline)
+                    .filter(TicketTimeline.ticket_id.in_(t_ids), TicketTimeline.event_type == "CITIZEN_DISPUTED")
+                    .order_by(TicketTimeline.created_at.desc())
+                    .all()
+                )
+
+            def _fetch_atts() -> list[Attachment]:
+                return (
+                    Session(raw_db)
+                    .query(Attachment)
+                    .filter(Attachment.ticket_id.in_(t_ids))
+                    .order_by(Attachment.created_at.asc())
+                    .all()
+                )
+
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                f_miss = ex.submit(_fetch_missing_tickets) if missing_t_ids else None
+                f_disp = ex.submit(_fetch_disputes)
+                f_atts = ex.submit(_fetch_atts)
+                if f_miss is not None:
+                    for t in f_miss.result():
+                        tickets_map[t.ticket_id] = t
+                dispute_events = f_disp.result()
+                att_rows = f_atts.result()
+        else:
+            if missing_t_ids:
+                for t in db.query(Ticket).filter(Ticket.ticket_id.in_(missing_t_ids)).all():
+                    tickets_map[t.ticket_id] = t
+            dispute_events = (
+                db.query(TicketTimeline)
+                .filter(TicketTimeline.ticket_id.in_(t_ids), TicketTimeline.event_type == "CITIZEN_DISPUTED")
+                .order_by(TicketTimeline.created_at.desc())
+                .all()
+            )
+            att_rows = (
+                db.query(Attachment)
+                .filter(Attachment.ticket_id.in_(t_ids))
+                .order_by(Attachment.created_at.asc())
+                .all()
+            )
+
+        for ev in dispute_events:
             if ev.ticket_id and ev.ticket_id not in disputes_map:
                 disputes_map[ev.ticket_id] = ev
-        for att in (
-            db.query(Attachment)
-            .filter(Attachment.ticket_id.in_(t_ids))
-            .order_by(Attachment.created_at.asc())
-            .all()
-        ):
+        for att in att_rows:
             if att.ticket_id:
                 atts_map.setdefault(att.ticket_id, []).append(att)
 

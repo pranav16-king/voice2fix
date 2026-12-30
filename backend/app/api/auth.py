@@ -20,7 +20,7 @@ from app.core.audit import log_human_audit
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.emailer import send_email
-from app.core.rbac import STAFF_ROLES, get_current_user, get_mongo_auth_repo_or_none
+from app.core.rbac import STAFF_ROLES, get_current_user, get_mongo_auth_repo_or_none, invalidate_user_cache
 from app.core.redact import mask_email
 from app.core.security import (
     create_access_token,
@@ -488,6 +488,7 @@ def _apply_profile_update(body: ProfileUpdateRequest, user: User, db: Session) -
             updated_doc = repo.update_profile(user.user_id, updates)
             if updated_doc is not None:
                 user = MongoAuthRepository.doc_to_user_model(updated_doc)
+            invalidate_user_cache(user.user_id)
             log_human_audit(
                 db,
                 actor=_audit_actor_for_user(user),  # type: ignore[arg-type]
@@ -552,6 +553,7 @@ def change_email(
         updated_doc = repo.update_email(user.user_id, body.new_email)
         if updated_doc is not None:
             user = MongoAuthRepository.doc_to_user_model(updated_doc)
+        invalidate_user_cache(user.user_id)
     else:
         conflict = db.query(User).filter(User.email == body.new_email, User.user_id != user.user_id).first()
         if conflict is not None:
@@ -705,6 +707,7 @@ def reset_password(
             else "Invalid or expired reset credential."
         )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+    invalidate_user_cache(str(updated_doc.get("user_id") or user_doc.get("user_id") or ""))
     user = MongoAuthRepository.doc_to_user_model(updated_doc)
     log_human_audit(
         db,

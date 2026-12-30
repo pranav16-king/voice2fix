@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -330,10 +331,11 @@ def create_app() -> FastAPI:
 
     _health_lock = threading.Lock()
     _health_cache: dict[str, Any] = {"ts": 0.0, "payload": None}
-    _HEALTH_TTL_SECONDS = 10.0
+    _HEALTH_TTL_SECONDS = 30.0
 
-    def _vector_collection_counts() -> dict[str, int]:
+    def _vector_health_snapshot() -> dict[str, Any]:
         vs = get_vector_store()
+        status_info = vs.status()
         client = vs.get_client()
         out: dict[str, int] = {}
         for col_name in ("departments_v1", "category_master_v1", vs.collection_name):
@@ -345,7 +347,29 @@ def create_app() -> FastAPI:
                 )
             except Exception:
                 out[col_name] = -1
-        return out
+        return {**status_info, "collections": out}
+
+    def _mongo_counts_snapshot() -> dict[str, int]:
+        db = get_session_factory()()
+        try:
+            raw_db = getattr(db, "_db", None)
+            if raw_db is not None and "mongomock" not in type(raw_db).__module__:
+                with ThreadPoolExecutor(max_workers=3) as cex:
+                    f_cat = cex.submit(raw_db[CategoryMaster.__collection__].count_documents, {})
+                    f_tkt = cex.submit(raw_db[Ticket.__collection__].count_documents, {})
+                    f_inc = cex.submit(raw_db[Incident.__collection__].count_documents, {})
+                    return {
+                        "categories": int(f_cat.result()),
+                        "tickets": int(f_tkt.result()),
+                        "incidents": int(f_inc.result()),
+                    }
+            return {
+                "categories": db.query(CategoryMaster).count(),
+                "tickets": db.query(Ticket).count(),
+                "incidents": db.query(Incident).count(),
+            }
+        finally:
+            db.close()
 
     @application.get("/health", tags=["health"])
     @application.get("/api/health", tags=["health"])
@@ -360,15 +384,11 @@ def create_app() -> FastAPI:
             if cached_payload is not None and (now_mono - float(_health_cache["ts"])) < _HEALTH_TTL_SECONDS:
                 return cached_payload
 
-            db = get_session_factory()()
-            try:
-                counts = {
-                    "categories": db.query(CategoryMaster).count(),
-                    "tickets": db.query(Ticket).count(),
-                    "incidents": db.query(Incident).count(),
-                }
-            finally:
-                db.close()
+            with ThreadPoolExecutor(max_workers=2) as hex_:
+                f_counts = hex_.submit(_mongo_counts_snapshot)
+                f_vec = hex_.submit(_vector_health_snapshot)
+                counts = f_counts.result()
+                vector_snapshot = f_vec.result()
 
             provenance_file = settings.datasets_dir / "README_dataset_notes.txt"
             provenance_text = provenance_file.read_text(encoding="utf-8-sig").lower() if provenance_file.is_file() else ""
@@ -384,10 +404,7 @@ def create_app() -> FastAPI:
                 "operational_store": "mongodb",
                 "sla_scan_worker": _sla_worker_status(settings),
                 "mongodb": mongo_status(),
-                "vector_store": {
-                    **get_vector_store().status(),
-                    "collections": _vector_collection_counts(),
-                },
+                "vector_store": vector_snapshot,
                 "langfuse": langfuse_health(verify_live=False),
                 "redis": __import__("app.core.redis_cache", fromlist=["health"]).health(ping=False),
                 "llm": get_llm_client().health(),

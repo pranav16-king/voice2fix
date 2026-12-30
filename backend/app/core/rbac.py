@@ -5,12 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+import copy
 import logging
+import threading
+import time
+from typing import Any
 
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.mongo import get_mongo_database
 from app.core.mongo_orm import Session
@@ -82,11 +87,64 @@ def _token_version_matches(payload: dict, user: User) -> bool:
         return False
 
 
+_USER_CACHE_TTL_SECONDS = 15.0
+_user_cache_lock = threading.Lock()
+_user_cache: dict[tuple[int, str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def _should_bypass_user_cache(mongo_db: Any) -> bool:
+    if get_settings().app_env.strip().lower() == "test":
+        return True
+    if mongo_db is not None and "mongomock" in type(mongo_db).__module__:
+        return True
+    return False
+
+
+def _user_cache_key(mongo_db: Any, user_id: str) -> tuple[int, str, str]:
+    client_obj = getattr(mongo_db, "client", mongo_db)
+    return (id(client_obj), str(getattr(mongo_db, "name", "")), user_id)
+
+
+def invalidate_user_cache(user_id: str | None = None) -> None:
+    """Clear cached auth user snapshot(s) after profile, email, role, or token_version updates."""
+    with _user_cache_lock:
+        if user_id is None:
+            _user_cache.clear()
+            return
+        stale_keys = [k for k in _user_cache if k[2] == user_id]
+        for k in stale_keys:
+            _user_cache.pop(k, None)
+
+
 def _load_user_by_id(user_id: str, db: Session) -> User | None:
     repo = get_mongo_auth_repo_or_none()
     if repo is not None:
+        mongo_db = repo.db
+        bypass = _should_bypass_user_cache(mongo_db)
+        if not bypass:
+            ck = _user_cache_key(mongo_db, user_id)
+            now = time.monotonic()
+            with _user_cache_lock:
+                entry = _user_cache.get(ck)
+                if entry is not None:
+                    exp, cached_doc = entry
+                    if now < exp:
+                        return MongoAuthRepository.doc_to_user_model(copy.deepcopy(cached_doc))
+                    _user_cache.pop(ck, None)
         doc = repo.find_by_user_id(user_id)
-        return MongoAuthRepository.doc_to_user_model(doc) if doc is not None else None
+        if doc is None:
+            return None
+        if not bypass:
+            ck = _user_cache_key(mongo_db, user_id)
+            snap = copy.deepcopy(doc)
+            now = time.monotonic()
+            with _user_cache_lock:
+                if len(_user_cache) > 2048:
+                    expired = [k for k, (e, _) in _user_cache.items() if now >= e]
+                    for k in expired:
+                        _user_cache.pop(k, None)
+                _user_cache[ck] = (now + _USER_CACHE_TTL_SECONDS, snap)
+        return MongoAuthRepository.doc_to_user_model(doc)
     return db.query(User).filter(User.user_id == user_id).first()
 
 

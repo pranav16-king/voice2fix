@@ -460,7 +460,11 @@ export async function fetchCaseDetail(ticketId: string): Promise<CaseDetail> {
     reopen_count: asNum(ticketObj.reopen_count, 0),
     last_actor: normActor(ticketObj.last_actor),
     trace_id: ticketObj.trace_id ? asStr(ticketObj.trace_id) : null,
-    trace_url: root.trace_url ? asStr(root.trace_url) : null,
+    trace_url: root.trace_url ?? ticketObj.trace_url ? asStr(root.trace_url ?? ticketObj.trace_url) : null,
+    langfuse_url:
+      root.langfuse_url ?? ticketObj.langfuse_url
+        ? asStr(root.langfuse_url ?? ticketObj.langfuse_url)
+        : null,
     master_row: Object.keys(masterObj).length > 0
       ? {
           category_id: asStr(masterObj.category_id, asStr(ticketObj.category_id)),

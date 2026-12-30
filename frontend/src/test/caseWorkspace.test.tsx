@@ -124,4 +124,33 @@ describe('Case workspace', () => {
     expect(screen.queryByText('Agent execution')).toBeNull();
     expect(get.mock.calls.some(([path]) => path === '/traces')).toBe(false);
   });
+
+  it('renders Open in Langfuse only when a real trace URL is returned', async () => {
+    const langfuseUrl = 'https://langfuse.example.invalid/project/test/traces/trace-1';
+    const get = vi
+      .spyOn(apiClient, 'get')
+      .mockResolvedValueOnce({ data: { ...ticket, trace_id: 'trace-1', langfuse_url: langfuseUrl } });
+    mount('');
+    const link = await screen.findByRole('link', { name: 'Open in Langfuse' });
+    expect(link).toHaveAttribute('href', langfuseUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+
+    cleanup();
+    const fallbackUrl = 'https://langfuse.example.invalid/project/test/traces/trace-2';
+    get.mockResolvedValueOnce({ data: { ...ticket, trace_id: 'trace-2', trace_url: fallbackUrl } });
+    mount('');
+    const fallbackLink = await screen.findByRole('link', { name: 'Open in Langfuse' });
+    expect(fallbackLink).toHaveAttribute('href', fallbackUrl);
+    expect(fallbackLink).toHaveAttribute('target', '_blank');
+    expect(fallbackLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    cleanup();
+    get.mockResolvedValueOnce({
+      data: { ...ticket, trace_id: 'trace-3', langfuse_url: null, trace_url: null },
+    });
+    mount('');
+    await screen.findByRole('button', { name: 'Refresh' });
+    expect(screen.queryByRole('link', { name: 'Open in Langfuse' })).toBeNull();
+  });
 });

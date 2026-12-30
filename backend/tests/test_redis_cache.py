@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from unittest.mock import patch
 
 from app.core import redis_cache
 from app.core.llm import LLMClient
@@ -32,6 +33,10 @@ class _FakeRedis:
         self.store[key] = value
         return True
 
+    def mget(self, keys: list[str]) -> list[str | None]:
+        return [self.get(key) for key in keys]
+
+
     def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None) -> bool:
         if self.fail:
             raise ConnectionError("redis down")
@@ -51,6 +56,32 @@ class _FakeRedis:
     def publish(self, channel: str, payload: str) -> int:
         self.published.append((channel, payload))
         return 1
+
+
+def test_translation_batch_keeps_order_and_duplicates_across_cache_layers(monkeypatch):
+    from app.core import translate
+
+    redis_cache.reset_for_tests()
+    fake = _FakeRedis()
+    redis_cache.set_client_for_tests(fake)
+    monkeypatch.setattr(translate, "_MEM_CACHE", translate._MEM_CACHE.copy())
+    translate._MEM_CACHE.clear()
+    hot = translate.make_cache_key("en", "mr", "first")
+    cold = translate.make_cache_key("en", "mr", "second")
+    redis_cache.cache_set_json("translate", hot, {"t": "A"}, async_l2=False)
+    fake.store[redis_cache.full_key("translate", cold)] = '{"t":"B"}'
+    try:
+        with patch.object(fake, "mget", wraps=fake.mget) as get_many:
+            output = translate.translate_texts(["second", "first", "", "second"], source="en", target="mr")
+            get_many.assert_called_once_with([redis_cache.full_key("translate", cold)])
+        assert output["translations"] == ["B", "A", "", "B"]
+        assert output["cache_hits"] == 4
+        fake.fail = True
+        assert redis_cache.cache_get_many_json("translate", [hot, cold, "missing"]) == {
+            hot: {"t": "A"}, cold: {"t": "B"}
+        }
+    finally:
+        redis_cache.reset_for_tests()
 
 
 def test_l1_and_l2_read_through_and_invalidation():

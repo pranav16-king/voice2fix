@@ -291,6 +291,25 @@ def test_ensure_reference_sql_seeded_updates_existing_categories_and_preserves_r
     assert by_cid["C037"]["auto_resolution_allowed"] is False
 
 
+def test_multi_collection_search_reuses_one_embedding_and_preserves_ranked_hits(fresh_env: TestClient) -> None:
+    store = vector.get_vector_store()
+    names = ["test_category", "test_department", "test_history"]
+    for name in names:
+        store.upsert_grievances([
+            {"case_id": "first", "canonical_text": "Road repairs"},
+            {"case_id": "second", "canonical_text": "Water supply"},
+        ], collection_name=name)
+    targets = [(name, limit) for name, limit in zip(names, [1, 2, 1])]
+    query = "Road repairs"
+    expected = [(name, store.search(query, collection_name=name, limit=limit)) for name, limit in targets]
+    with patch.object(store, "_embed_batch_with_family", wraps=store._embed_batch_with_family) as embed:
+        assert list(store.search_existing_collections(query, [("missing", 3)])) == []
+        embed.assert_not_called()
+        assert list(store.search_existing_collections(query, [targets[0], ("missing", 3), *targets[1:]])) == expected
+        embed.assert_called_once_with([query])
+    assert not store.get_client().collection_exists("missing")
+
+
 def test_unrelated_noise_stays_unmapped(fresh_env: TestClient) -> None:
     grievance_index.reconcile(history=True, seed_missing_sql=True)
     db = get_session_factory()()

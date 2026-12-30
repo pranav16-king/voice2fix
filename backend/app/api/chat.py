@@ -599,14 +599,10 @@ def list_chat_sessions(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    known_ids = {
-        row[0] for row in db.query(ChatSession.session_id)
-        .filter(ChatSession.user_id == user.user_id)
-        .all()
-    }
+    known_ids = set(db.mongo_db[ChatSession.__collection__].distinct("session_id", {"user_id": user.user_id}))
     legacy_drafts = (
         db.query(Draft)
-        .filter(Draft.user_id == user.user_id)
+        .filter(Draft.user_id == user.user_id, Draft.session_id.notin_(list(known_ids)))
         .order_by(Draft.updated_at.desc())
         .all()
     )
@@ -621,8 +617,7 @@ def list_chat_sessions(
             updated_at=draft.updated_at,
         ))
         known_ids.add(draft.session_id)
-    db.flush()
-    if known_ids:
+    if legacy_drafts:
         db.commit()
     rows = (
         db.query(ChatSession)
@@ -634,12 +629,11 @@ def list_chat_sessions(
     session_ids = [row.session_id for row in rows]
     counts: dict[str, int] = {sid: 0 for sid in session_ids}
     if session_ids:
-        for (sid,) in (
-            db.query(ChatSessionMessage.session_id)
-            .filter(ChatSessionMessage.session_id.in_(session_ids))
-            .all()
-        ):
-            counts[sid] = counts.get(sid, 0) + 1
+        grouped = db.mongo_db[ChatSessionMessage.__collection__].aggregate([
+            {"$match": {"session_id": {"$in": session_ids}}},
+            {"$group": {"_id": "$session_id", "count": {"$sum": 1}}},
+        ])
+        counts.update((row["_id"], row["count"]) for row in grouped)
     return {"sessions": [_serialize_session(row, counts.get(row.session_id, 0)) for row in rows]}
 
 

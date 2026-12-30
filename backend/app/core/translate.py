@@ -14,7 +14,7 @@ from deep_translator import GoogleTranslator
 from deep_translator.exceptions import TooManyRequests
 
 from app.core.mongo_orm import Session
-from app.core.redis_cache import cache_get_json, cache_set_json
+from app.core.redis_cache import cache_get_many_json, cache_set_json
 from app.db.models import TranslationCache
 
 logger = logging.getLogger("voice2fix.translate")
@@ -314,15 +314,17 @@ def translate_texts(
             providers_used.add(mem[1])
             cache_hits += 1
         else:
-            r_hit = cache_get_json("translate", key)
-            if isinstance(r_hit, dict) and isinstance(r_hit.get("t"), str):
-                prov = str(r_hit.get("p") or "redis_cache")
-                _mem_set(key, r_hit["t"], prov)
-                results[idx] = r_hit["t"]
-                providers_used.add(prov)
-                cache_hits += 1
-            else:
-                db_keys_needed.setdefault(key, []).append((idx, clean))
+            db_keys_needed.setdefault(key, []).append((idx, clean))
+
+    for key, hit in cache_get_many_json("translate", db_keys_needed).items():
+        if isinstance(hit, dict) and isinstance(hit.get("t"), str):
+            provider = str(hit.get("p") or "redis_cache")
+            _mem_set(key, hit["t"], provider)
+            providers_used.add(provider)
+            positions = db_keys_needed.pop(key)
+            for idx, _ in positions:
+                results[idx] = hit["t"]
+            cache_hits += len(positions)
 
     if db_keys_needed and db is not None:
         try:

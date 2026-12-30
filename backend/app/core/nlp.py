@@ -1523,9 +1523,10 @@ def match_category_master(
     *,
     requested_category: str | None = None,
     requested_subcategory: str | None = None,
+    category_rows: list[CategoryMaster] | None = None,
 ) -> tuple[CategoryMaster | None, float, str]:
     """Match complaint text against CategoryMaster rows in DB cleanly and deterministically."""
-    rows = db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
+    rows = category_rows if category_rows is not None else db.query(CategoryMaster).order_by(CategoryMaster.category_id.asc()).all()
     if not rows:
         return None, 0.0, "Category Master table is empty."
 

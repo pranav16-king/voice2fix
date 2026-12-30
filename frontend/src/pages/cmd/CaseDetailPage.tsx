@@ -7,6 +7,7 @@ import {
   BrainCircuit,
   ChevronRight,
   ClipboardList,
+  ExternalLink,
   FolderSearch,
   Image,
   LayoutGrid,
@@ -22,7 +23,7 @@ import { Button, SkeletonCard, StatusChip } from '../../components/ui/Primitives
 import { formatSlaCountdown } from '../../utils/formatters';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { CaseSelector } from './case/CaseSelector';
-import { closed, getCase, humanize, restricted, urlFor, utc } from './case/model';
+import { closed, getCase, humanize, restricted, traceUrl, urlFor, utc } from './case/model';
 import { Overview } from './case/Overview';
 import { ActionMenu } from './case/Actions';
 import './case/workspace.css';
@@ -107,6 +108,7 @@ function Workspace({ id, section }: { id: string; section: string }) {
       : countdown.text;
   const tone = sla === countdown.text ? countdown.tone : 'neutral';
   const sensitive = c.sensitive || c.master_row?.sensitive;
+  const langfuseHref = traceUrl(c.langfuse_url) ?? traceUrl(c.trace_url);
   return (
     <div className="case-workspace">
       <header className="case-header">
@@ -124,6 +126,17 @@ function Workspace({ id, section }: { id: string; section: string }) {
             </div>
           </div>
           <div className="case-buttons">
+            {langfuseHref && (
+              <a
+                href={langfuseHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-[8px] border border-line bg-surface px-3 text-[13px] font-semibold text-ink transition-[background-color,color,transform,opacity] duration-120 ease-out hover:bg-raised active:scale-[0.98] cursor-pointer"
+              >
+                <Tr text="Open in Langfuse" />
+                <ExternalLink aria-hidden="true" />
+              </a>
+            )}
             <Button
               variant="secondary"
               size="sm"

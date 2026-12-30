@@ -170,8 +170,8 @@ describe('Workstream 5 — Portal upgrades', () => {
     // Provenance "Synthetic Demo" badge removed
     expect(screen.queryByText('Synthetic Demo')).not.toBeInTheDocument();
 
-    // AI estimate markers on both Sentiment and Priority estimates
-    expect(screen.getAllByText('AI estimate').length).toBeGreaterThanOrEqual(2);
+    // AI estimate marker on Priority estimate (Sentiment column removed)
+    expect(screen.getAllByText('AI estimate').length).toBeGreaterThanOrEqual(1);
   });
 
   it('DepartmentCaseSidePanel displays unverified/estimate badges on Policy, SLA Risk, and RAG cards', () => {

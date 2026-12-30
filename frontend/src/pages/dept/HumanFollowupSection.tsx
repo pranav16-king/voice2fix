@@ -1,3 +1,8 @@
+import {
+  CompactSortSelect,
+  sortGrievanceItems,
+  type GrievanceSortKey,
+} from '../../components/ui/CompactSortSelect';
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ClipboardEdit, PhoneCall, UserCheck } from 'lucide-react';
@@ -58,6 +63,8 @@ export const HumanFollowupSection: React.FC<HumanFollowupSectionProps> = ({
   const [outcome, setOutcome] = useState('CONTACTED');
   const [notes, setNotes] = useState('');
   const [notesError, setNotesError] = useState('');
+  const [sortBy, setSortBy] = useState<GrievanceSortKey>('latest');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'RESOLVED'>('ALL');
 
   const trModalTitle = useTr('Record Follow-up Notes & Outcome');
   const trOutcomeLabel = useTr('Outcome');
@@ -132,13 +139,31 @@ export const HumanFollowupSection: React.FC<HumanFollowupSectionProps> = ({
     });
   };
 
-  const escalations = Array.isArray(followupsQuery.data?.escalations)
+  const rawEscalations = Array.isArray(followupsQuery.data?.escalations)
     ? followupsQuery.data.escalations
     : [];
+  const urgencyRank = (p?: string | null) => {
+    const u = (p || '').toUpperCase();
+    if (u === 'CRITICAL') return 4;
+    if (u === 'HIGH') return 3;
+    if (u === 'MEDIUM') return 2;
+    if (u === 'LOW') return 1;
+    return 0;
+  };
+  const filteredEscalations = rawEscalations.filter((esc) => {
+    const st = (esc.status ?? '').toUpperCase();
+    if (statusFilter === 'OPEN') return st !== 'RESOLVED';
+    if (statusFilter === 'RESOLVED') return st === 'RESOLVED';
+    return true;
+  });
+  const escalations = sortGrievanceItems(filteredEscalations, sortBy, {
+    date: (esc) => esc.created_at,
+    priority: (esc) => urgencyRank(esc.priority),
+  });
   const total =
     followupsQuery.data?.total_escalations ??
     followupsQuery.data?.total ??
-    escalations.length;
+    rawEscalations.length;
 
   return (
     <Card padding="none" className="overflow-hidden flex flex-col">
@@ -154,7 +179,30 @@ export const HumanFollowupSection: React.FC<HumanFollowupSectionProps> = ({
             </p>
           </div>
         </div>
-        <StatusChip label={`${total} assigned`} tone={total > 0 ? 'warning' : 'neutral'} />
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            aria-label="Filter follow-ups by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'OPEN' | 'RESOLVED')}
+            className="h-7 px-2 rounded-[7px] border border-line bg-surface text-ink text-[11px] font-medium outline-none cursor-pointer"
+          >
+            <option value="ALL">All statuses</option>
+            <option value="OPEN">Open</option>
+            <option value="RESOLVED">Resolved</option>
+          </select>
+          <CompactSortSelect
+            compact
+            value={sortBy}
+            onChange={setSortBy}
+            options={[
+              { value: 'latest', label: 'Latest' },
+              { value: 'oldest', label: 'Oldest' },
+              { value: 'priority_desc', label: 'Highest priority' },
+            ]}
+            ariaLabel="Sort human follow-ups"
+          />
+          <StatusChip label={`${total} assigned`} tone={total > 0 ? 'warning' : 'neutral'} />
+        </div>
       </div>
 
       {followupsQuery.isLoading ? (

@@ -1,19 +1,14 @@
 import React from 'react';
 import {
   ChartColumn, ChartPie, Activity, Database, FileText, FolderSearch, Inbox, MapPinned, Send, SlidersHorizontal, LayoutDashboard,
-  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Flame,
-  Frown,
   Info,
-  Meh,
   RefreshCw,
-  ShieldAlert,
-  Smile,
 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
-import type { PriorityBand, PriorityFactors, SentimentInfo } from '../../api/types';
+import type { PriorityBand, PriorityFactors } from '../../api/types';
 import { useTr } from '../../i18n/TranslatorProvider';
 import { Button, Card } from '../ui/Primitives';
 
@@ -87,73 +82,6 @@ export const PriorityChip: React.FC<{
       <span>{Math.round(score)}</span>
       <span className="opacity-85">{trBand}</span>
     </span>
-  );
-};
-
-/* =========================================================
-   SentimentChip (Rule 04 AI Estimate — decoupled from priority)
-   ========================================================= */
-const SENTIMENT_LABELS: Record<string, string> = {
-  POSITIVE: 'Positive',
-  NEUTRAL: 'Neutral',
-  NEGATIVE: 'Negative',
-  STRONGLY_NEGATIVE: 'Strongly negative',
-  MIXED: 'Mixed',
-  DISTRESSED: 'Negative',
-  UNKNOWN: 'Unknown',
-};
-
-export const SentimentChip: React.FC<{ sentiment: SentimentInfo }> = ({ sentiment }) => {
-  const rawLabel = (sentiment.label || 'UNKNOWN').toUpperCase();
-  const displayLabel = SENTIMENT_LABELS[rawLabel] ?? 'Unknown';
-  const trLabel = useTr(displayLabel);
-  const trAiNote = useTr('AI estimate');
-
-  const meta =
-    rawLabel === 'DISTRESSED' || rawLabel === 'STRONGLY_NEGATIVE'
-      ? { cls: 'bg-block-bg text-block border-block/25', Icon: AlertCircle }
-      : rawLabel === 'NEGATIVE' || rawLabel === 'MIXED'
-        ? { cls: 'bg-ask-bg text-ask border-ask/25', Icon: Frown }
-        : rawLabel === 'POSITIVE'
-          ? { cls: 'bg-allow-bg text-allow border-allow/25', Icon: Smile }
-          : { cls: 'bg-raised text-muted border-line', Icon: Meh };
-
-  const Icon = meta.Icon;
-  const isUnknown = rawLabel === 'UNKNOWN' || !(sentiment.score > 0);
-  const hasConfidenceMeaning = sentiment.score_meaning === 'confidence_estimate';
-  const scorePct = Math.round(
-    Math.min(100, Math.max(0, sentiment.score <= 1 ? sentiment.score * 100 : sentiment.score)),
-  );
-  const ctxHint = sentiment.emotional_context ? ` · ${sentiment.emotional_context}` : '';
-  const indicatorsHint = sentiment.indicators?.length
-    ? ` Indicators: ${sentiment.indicators.join(', ')}.`
-    : '';
-  const explHint = sentiment.explanation ? ` ${sentiment.explanation}` : '';
-  const scoreMeaningNote = isUnknown
-    ? 'Sentiment unavailable or unreliable.'
-    : hasConfidenceMeaning
-      ? `Confidence estimate: ${scorePct}%.`
-      : `Model estimate: ${sentiment.score.toFixed(2)}.`;
-
-  return (
-    <div className="inline-flex flex-col items-start gap-0.5">
-      <span
-        title={`AI-estimated sentiment (unverified)${ctxHint}. ${scoreMeaningNote}${indicatorsHint}${explHint} Independent of priority and routing.`}
-        className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] border text-[12px] font-medium whitespace-nowrap ${meta.cls}`}
-      >
-        <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-        <span>{trLabel}</span>
-      </span>
-      {!isUnknown && hasConfidenceMeaning ? (
-        <span className="text-[10px] text-muted tabular-nums">
-          {scorePct}% confidence
-        </span>
-      ) : null}
-      <span className="inline-flex items-center gap-1 text-[10px] text-muted">
-        <ShieldAlert className="w-2.5 h-2.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-        <span>{trAiNote}</span>
-      </span>
-    </div>
   );
 };
 

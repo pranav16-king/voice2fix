@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
+import threading
+import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -13,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from app.core.mongo_orm import Session, func
 
 from app.api.operations import _serialize_workorder_item
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rbac import SENSITIVE_ROLES, require_department_or_staff
 from app.db.models import (
@@ -43,6 +48,44 @@ _WORKORDER_PENDING_STATUSES = frozenset({"CREATED", "OPEN", "PENDING", "ASSIGNED
 _WORKORDER_ONGOING_STATUSES = frozenset({"ACCEPTED", "IN_PROGRESS", "DISPUTED", "REOPENED"})
 _WORKORDER_COMPLETED_STATUSES = frozenset({"RESOLVED", "RESOLVED_PENDING_CITIZEN", "COMPLETED", "CLOSED", "CLOSED_AUTO"})
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CONTEXT_CACHE_TTL_SECONDS = 15.0
+_context_cache_lock = threading.Lock()
+_context_cache: dict[tuple[int, str, str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def _can_parallel_dept_read(db: Session) -> bool:
+    raw_db = getattr(db, "_db", None)
+    if raw_db is None or "mongomock" in type(raw_db).__module__:
+        return False
+    if getattr(db, "_new", None) or getattr(db, "_deleted_pks", None):
+        return False
+    has_dirty = getattr(db, "_has_dirty", None)
+    return not (callable(has_dirty) and has_dirty())
+
+
+def _should_bypass_context_cache(db: Session) -> bool:
+    if get_settings().app_env.strip().lower() == "test":
+        return True
+    raw_db = getattr(db, "_db", None)
+    if raw_db is None or "mongomock" in type(raw_db).__module__:
+        return True
+    return not _can_parallel_dept_read(db)
+
+
+def _context_cache_key(db: Session, dept_id: str, role: str) -> tuple[int, str, str, str]:
+    raw_db = getattr(db, "_db", None)
+    client_obj = getattr(raw_db, "client", raw_db)
+    return (id(client_obj), str(getattr(raw_db, "name", "")), dept_id, role)
+
+
+def invalidate_department_context_cache(dept_id: str | None = None) -> None:
+    """Invalidate cached /api/department/context payload(s)."""
+    with _context_cache_lock:
+        if dept_id is None:
+            _context_cache.clear()
+            return
+        for k in [k for k in _context_cache if k[2] == dept_id]:
+            _context_cache.pop(k, None)
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -185,16 +228,67 @@ def get_department_context(
 ) -> dict[str, Any]:
     """Return authoritative department profile, categories, officers, permissions, and SLA policy."""
     dept_id = _resolve_department_id(user, department_id)
-    dept = db.get(Department, dept_id)
+    bypass = _should_bypass_context_cache(db)
+    if not bypass:
+        ck = _context_cache_key(db, dept_id, user.role)
+        now = time.monotonic()
+        with _context_cache_lock:
+            entry = _context_cache.get(ck)
+            if entry is not None:
+                exp, cached = entry
+                if now < exp:
+                    return copy.deepcopy(cached)
+                _context_cache.pop(ck, None)
+
+    if _can_parallel_dept_read(db):
+        raw_db = db._db
+
+        def _fetch_dept() -> Department | None:
+            return Session(raw_db).get(Department, dept_id)
+
+        def _fetch_cats() -> list[CategoryMaster]:
+            return (
+                Session(raw_db)
+                .query(CategoryMaster)
+                .filter(CategoryMaster.responsible_department_id == dept_id)
+                .order_by(CategoryMaster.category.asc(), CategoryMaster.subcategory.asc())
+                .all()
+            )
+
+        def _fetch_officers() -> list[User]:
+            return (
+                Session(raw_db)
+                .query(User)
+                .filter(User.department_id == dept_id, User.is_active.is_(True))
+                .order_by(User.full_name.asc())
+                .all()
+            )
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_dept = ex.submit(_fetch_dept)
+            f_cats = ex.submit(_fetch_cats)
+            f_off = ex.submit(_fetch_officers)
+            dept = f_dept.result()
+            cat_rows = f_cats.result()
+            officer_rows = f_off.result()
+    else:
+        dept = db.get(Department, dept_id)
+        cat_rows = (
+            db.query(CategoryMaster)
+            .filter(CategoryMaster.responsible_department_id == dept_id)
+            .order_by(CategoryMaster.category.asc(), CategoryMaster.subcategory.asc())
+            .all()
+        )
+        officer_rows = (
+            db.query(User)
+            .filter(User.department_id == dept_id, User.is_active.is_(True))
+            .order_by(User.full_name.asc())
+            .all()
+        )
+
     if dept is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Department '{dept_id}' not found.")
 
-    cat_rows = (
-        db.query(CategoryMaster)
-        .filter(CategoryMaster.responsible_department_id == dept_id)
-        .order_by(CategoryMaster.category.asc(), CategoryMaster.subcategory.asc())
-        .all()
-    )
     categories = [
         {
             "category_id": c.category_id,
@@ -210,13 +304,6 @@ def get_department_context(
         }
         for c in cat_rows
     ]
-
-    officer_rows = (
-        db.query(User)
-        .filter(User.department_id == dept_id, User.is_active.is_(True))
-        .order_by(User.full_name.asc())
-        .all()
-    )
     officers = [
         {
             "user_id": o.user_id,
@@ -245,7 +332,7 @@ def get_department_context(
         "cross_department_access": user.role != "department",
     }
 
-    return {
+    payload = {
         "department": {
             "department_id": dept.department_id,
             "department_name": dept.department_name,
@@ -264,6 +351,11 @@ def get_department_context(
         "permissions": permissions,
         "sla_policy": sla_policy,
     }
+    if not bypass:
+        ck = _context_cache_key(db, dept_id, user.role)
+        with _context_cache_lock:
+            _context_cache[ck] = (time.monotonic() + _CONTEXT_CACHE_TTL_SECONDS, copy.deepcopy(payload))
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -284,25 +376,47 @@ def get_department_dashboard(
     cutoff = now - timedelta(days=days)
     prev_cutoff = cutoff - timedelta(days=days)
 
-    tickets = _load_dept_tickets(db, dept_id, cutoff)
-    all_time_tickets_count = int(
-        db.query(func.count(Ticket.ticket_id)).filter(Ticket.department_id == dept_id).scalar() or 0
-    )
-    prev_tickets = (
-        db.query(Ticket)
-        .filter(Ticket.department_id == dept_id, Ticket.created_at >= prev_cutoff, Ticket.created_at < cutoff)
-        .all()
-    )
+    # Wave 1: fetch all department tickets once (avoiding 3 redundant scans across mixed BSON date types),
+    # plus work orders, incidents, latest bottleneck report, and department record in parallel.
+    if _can_parallel_dept_read(db):
+        raw_db = db._db
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            f_tickets = ex.submit(lambda: Session(raw_db).query(Ticket).filter(Ticket.department_id == dept_id).order_by(Ticket.created_at.desc()).all())
+            f_wos = ex.submit(lambda: Session(raw_db).query(WorkOrder).filter(WorkOrder.department_id == dept_id).all())
+            f_incs = ex.submit(lambda: Session(raw_db).query(Incident).filter(Incident.department_id == dept_id).all())
+            f_bn = ex.submit(lambda: Session(raw_db).query(BottleneckReport).order_by(BottleneckReport.created_at.desc()).first())
+            f_dept = ex.submit(lambda: Session(raw_db).get(Department, dept_id))
+            all_dept_tickets = f_tickets.result()
+            wo_rows = f_wos.result()
+            inc_rows = f_incs.result()
+            latest_bottleneck = f_bn.result()
+            dept_obj = f_dept.result()
+    else:
+        all_dept_tickets = _load_dept_tickets(db, dept_id, None)
+        wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
+        inc_rows = db.query(Incident).filter(Incident.department_id == dept_id).all()
+        latest_bottleneck = db.query(BottleneckReport).order_by(BottleneckReport.created_at.desc()).first()
+        dept_obj = db.get(Department, dept_id)
+
+    all_time_tickets_count = len(all_dept_tickets)
+    tickets: list[Ticket] = []
+    prev_tickets: list[Ticket] = []
+    for t in all_dept_tickets:
+        c_dt = _as_utc(t.created_at)
+        if c_dt is None:
+            continue
+        if c_dt >= cutoff:
+            tickets.append(t)
+        elif prev_cutoff <= c_dt < cutoff:
+            prev_tickets.append(t)
     ticket_ids = [t.ticket_id for t in tickets]
 
     # Work orders scoped to dept
-    wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
     wo_ongoing = sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_ONGOING_STATUSES)
     wo_pending = sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_PENDING_STATUSES)
     wo_completed = sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_COMPLETED_STATUSES)
 
     # Incidents scoped to dept
-    inc_rows = db.query(Incident).filter(Incident.department_id == dept_id).all()
     grouped_incidents = [inc for inc in inc_rows if (inc.member_count or 0) > 1]
     grouped_reports_count = sum(int(inc.member_count or 0) for inc in grouped_incidents)
     chronic_incidents_count = sum(1 for inc in inc_rows if inc.is_chronic)
@@ -419,37 +533,48 @@ def get_department_dashboard(
     )
     sensitive_identity_hidden = sum(1 for t in tickets if t.identity_hiding)
 
-    # 6-Agent AI summary (live DB records only)
+    # 6-Agent AI summary (live DB records only) — Wave 2 in parallel using count_documents via .count().
     latest_policies: dict[str, PolicyDecision] = {}
     latest_risks: dict[str, RiskAssessment] = {}
     alerts_open_count = 0
     tool_calls_count = 0
     approvals_pending_count = 0
     if ticket_ids:
-        latest_policies = db.latest_by(
-            PolicyDecision, "ticket_id", ticket_ids, key_field="decision_id"
-        )
-        latest_risks = db.latest_by(
-            RiskAssessment, "ticket_id", ticket_ids, key_field="assessment_id"
-        )
-        alerts_open_count = (
-            db.query(func.count(Alert.alert_id))
-            .filter(Alert.ticket_id.in_(ticket_ids), Alert.state == "OPEN")
-            .scalar()
-            or 0
-        )
-        tool_calls_count = (
-            db.query(func.count(ToolCall.call_id))
-            .filter(ToolCall.ticket_id.in_(ticket_ids))
-            .scalar()
-            or 0
-        )
-        approvals_pending_count = (
-            db.query(func.count(ApprovalRequest.approval_id))
-            .filter(ApprovalRequest.ticket_id.in_(ticket_ids), ApprovalRequest.status == "PENDING")
-            .scalar()
-            or 0
-        )
+        if _can_parallel_dept_read(db):
+            raw_db = db._db
+            with ThreadPoolExecutor(max_workers=5) as ex:
+                f_pol = ex.submit(lambda: Session(raw_db).latest_by(PolicyDecision, "ticket_id", ticket_ids, key_field="decision_id"))
+                f_rsk = ex.submit(lambda: Session(raw_db).latest_by(RiskAssessment, "ticket_id", ticket_ids, key_field="assessment_id"))
+                f_alr = ex.submit(lambda: Session(raw_db).query(Alert).filter(Alert.ticket_id.in_(ticket_ids), Alert.state == "OPEN").count())
+                f_tc = ex.submit(lambda: Session(raw_db).query(ToolCall).filter(ToolCall.ticket_id.in_(ticket_ids)).count())
+                f_apr = ex.submit(lambda: Session(raw_db).query(ApprovalRequest).filter(ApprovalRequest.ticket_id.in_(ticket_ids), ApprovalRequest.status == "PENDING").count())
+                latest_policies = f_pol.result()
+                latest_risks = f_rsk.result()
+                alerts_open_count = f_alr.result()
+                tool_calls_count = f_tc.result()
+                approvals_pending_count = f_apr.result()
+        else:
+            latest_policies = db.latest_by(
+                PolicyDecision, "ticket_id", ticket_ids, key_field="decision_id"
+            )
+            latest_risks = db.latest_by(
+                RiskAssessment, "ticket_id", ticket_ids, key_field="assessment_id"
+            )
+            alerts_open_count = (
+                db.query(Alert)
+                .filter(Alert.ticket_id.in_(ticket_ids), Alert.state == "OPEN")
+                .count()
+            )
+            tool_calls_count = (
+                db.query(ToolCall)
+                .filter(ToolCall.ticket_id.in_(ticket_ids))
+                .count()
+            )
+            approvals_pending_count = (
+                db.query(ApprovalRequest)
+                .filter(ApprovalRequest.ticket_id.in_(ticket_ids), ApprovalRequest.status == "PENDING")
+                .count()
+            )
 
     decision_counts: dict[str, int] = defaultdict(int)
     rag_precedents_linked = 0
@@ -465,14 +590,8 @@ def get_department_dashboard(
     for ra in latest_risks.values():
         risk_band_counts[(ra.band or "UNKNOWN").upper()] += 1
 
-    latest_bottleneck = (
-        db.query(BottleneckReport)
-        .order_by(BottleneckReport.created_at.desc())
-        .first()
-    )
     bottleneck_insights: list[dict[str, Any]] = []
     if latest_bottleneck and isinstance(latest_bottleneck.insights_json, list):
-        dept_obj = db.get(Department, dept_id)
         dept_name_low = (dept_obj.department_name if dept_obj else "").lower()
         for item in latest_bottleneck.insights_json:
             if not isinstance(item, dict):
@@ -569,13 +688,85 @@ def get_department_grievance_detail(
     hide_details = restricted and user.role not in SENSITIVE_ROLES
     hide_loc = restricted and (user.role == "officer" or (user.role == "department" and bool(ticket.identity_hiding)))
 
-    wo = (
-        db.query(WorkOrder)
-        .filter(WorkOrder.ticket_id == ticket.ticket_id)
-        .order_by(WorkOrder.created_at.desc())
-        .first()
+    if _can_parallel_dept_read(db):
+        raw_db = db._db
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            f_wo = ex.submit(lambda: Session(raw_db).query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).order_by(WorkOrder.created_at.desc()).first())
+            f_tl = ex.submit(lambda: Session(raw_db).query(TicketTimeline).filter(TicketTimeline.ticket_id == ticket.ticket_id).order_by(TicketTimeline.created_at.asc()).all())
+            f_inc = ex.submit(lambda: Session(raw_db).get(Incident, ticket.incident_id)) if ticket.incident_id else None
+            f_mem = ex.submit(lambda: Session(raw_db).query(IncidentMember).filter(IncidentMember.incident_id == ticket.incident_id, IncidentMember.is_active.is_(True)).order_by(IncidentMember.linked_at.asc()).all()) if ticket.incident_id else None
+            f_pd = ex.submit(lambda: Session(raw_db).query(PolicyDecision).filter(PolicyDecision.ticket_id == ticket.ticket_id).order_by(PolicyDecision.created_at.desc()).first())
+            f_ra = ex.submit(lambda: Session(raw_db).query(RiskAssessment).filter(RiskAssessment.ticket_id == ticket.ticket_id).order_by(RiskAssessment.created_at.desc()).first())
+            f_att = ex.submit(lambda: Session(raw_db).query(Attachment).filter(Attachment.ticket_id == ticket.ticket_id).order_by(Attachment.created_at.asc()).limit(12).all()) if not hide_details else None
+            wo = f_wo.result()
+            tl_rows = f_tl.result()
+            inc = f_inc.result() if f_inc is not None else None
+            members = f_mem.result() if f_mem is not None else []
+            pd = f_pd.result()
+            ra = f_ra.result()
+            att_rows = f_att.result() if f_att is not None else []
+    else:
+        wo = (
+            db.query(WorkOrder)
+            .filter(WorkOrder.ticket_id == ticket.ticket_id)
+            .order_by(WorkOrder.created_at.desc())
+            .first()
+        )
+        tl_rows = (
+            db.query(TicketTimeline)
+            .filter(TicketTimeline.ticket_id == ticket.ticket_id)
+            .order_by(TicketTimeline.created_at.asc())
+            .all()
+        )
+        inc = db.get(Incident, ticket.incident_id) if ticket.incident_id else None
+        members = (
+            db.query(IncidentMember)
+            .filter(IncidentMember.incident_id == ticket.incident_id, IncidentMember.is_active.is_(True))
+            .order_by(IncidentMember.linked_at.asc())
+            .all()
+            if inc is not None
+            else []
+        )
+        pd = (
+            db.query(PolicyDecision)
+            .filter(PolicyDecision.ticket_id == ticket.ticket_id)
+            .order_by(PolicyDecision.created_at.desc())
+            .first()
+        )
+        ra = (
+            db.query(RiskAssessment)
+            .filter(RiskAssessment.ticket_id == ticket.ticket_id)
+            .order_by(RiskAssessment.created_at.desc())
+            .first()
+        )
+        att_rows = (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id == ticket.ticket_id)
+            .order_by(Attachment.created_at.asc())
+            .limit(12)
+            .all()
+            if not hide_details
+            else []
+        )
+
+    # Reuse already-loaded ticket, dispute event, and attachments instead of re-querying inside serializer.
+    dispute_tl = next(
+        (ev for ev in reversed(tl_rows) if ev.event_type == "CITIZEN_DISPUTED"),
+        None,
     )
-    workorder_out = _serialize_workorder_item(db, wo, user.role) if wo is not None else None
+    workorder_out = (
+        _serialize_workorder_item(
+            db,
+            wo,
+            user.role,
+            preloaded_ticket=ticket,
+            preloaded_dispute_tl=dispute_tl,
+            preloaded_attachments=att_rows[:8],
+            use_preloaded=True,
+        )
+        if wo is not None
+        else None
+    )
 
     loc_info = _mask_ticket_location(ticket, user.role)
     ticket_out = {
@@ -616,12 +807,6 @@ def get_department_grievance_detail(
         "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
     }
 
-    tl_rows = (
-        db.query(TicketTimeline)
-        .filter(TicketTimeline.ticket_id == ticket.ticket_id)
-        .order_by(TicketTimeline.created_at.asc())
-        .all()
-    )
     timeline_out = [
         {
             "event_id": ev.event_id,
@@ -639,47 +824,33 @@ def get_department_grievance_detail(
     ]
 
     incident_cluster = None
-    if ticket.incident_id:
-        inc = db.get(Incident, ticket.incident_id)
-        if inc is not None:
-            members = (
-                db.query(IncidentMember)
-                .filter(IncidentMember.incident_id == inc.incident_id, IncidentMember.is_active.is_(True))
-                .order_by(IncidentMember.linked_at.asc())
-                .all()
-            )
-            inc_hidden = bool((inc.restricted or restricted) and user.role not in SENSITIVE_ROLES)
-            incident_cluster = {
-                "incident_id": inc.incident_id,
-                "root_ticket_id": inc.root_ticket_id,
-                "status": inc.status,
-                "member_count": int(inc.member_count or len(members)),
-                "unique_reporters": int(inc.unique_reporters or 0),
-                "priority_score": inc.priority_score,
-                "priority_band": inc.priority_band,
-                "is_chronic": bool(inc.is_chronic),
-                "restricted": bool(inc.restricted or restricted),
-                "location_label": "Protected Area" if inc_hidden else inc.location_label,
-                "summary_en": "[Confidential Incident Cluster]" if inc_hidden else inc.summary_en,
-                "first_reported_at": inc.first_reported_at.isoformat() if inc.first_reported_at else None,
-                "last_reported_at": inc.last_reported_at.isoformat() if inc.last_reported_at else None,
-                "members": [
-                    {
-                        "ticket_id": m.ticket_id,
-                        "link_type": m.link_type,
-                        "dup_score": round(float(m.dup_score or 0.0), 2),
-                        "linked_at": m.linked_at.isoformat() if m.linked_at else None,
-                    }
-                    for m in members[:20]
-                ],
-            }
+    if inc is not None:
+        inc_hidden = bool((inc.restricted or restricted) and user.role not in SENSITIVE_ROLES)
+        incident_cluster = {
+            "incident_id": inc.incident_id,
+            "root_ticket_id": inc.root_ticket_id,
+            "status": inc.status,
+            "member_count": int(inc.member_count or len(members)),
+            "unique_reporters": int(inc.unique_reporters or 0),
+            "priority_score": inc.priority_score,
+            "priority_band": inc.priority_band,
+            "is_chronic": bool(inc.is_chronic),
+            "restricted": bool(inc.restricted or restricted),
+            "location_label": "Protected Area" if inc_hidden else inc.location_label,
+            "summary_en": "[Confidential Incident Cluster]" if inc_hidden else inc.summary_en,
+            "first_reported_at": inc.first_reported_at.isoformat() if inc.first_reported_at else None,
+            "last_reported_at": inc.last_reported_at.isoformat() if inc.last_reported_at else None,
+            "members": [
+                {
+                    "ticket_id": m.ticket_id,
+                    "link_type": m.link_type,
+                    "dup_score": round(float(m.dup_score or 0.0), 2),
+                    "linked_at": m.linked_at.isoformat() if m.linked_at else None,
+                }
+                for m in members[:20]
+            ],
+        }
 
-    pd = (
-        db.query(PolicyDecision)
-        .filter(PolicyDecision.ticket_id == ticket.ticket_id)
-        .order_by(PolicyDecision.created_at.desc())
-        .first()
-    )
     policy_out = None
     rag_precedents: list[dict[str, Any]] = []
     if pd is not None:
@@ -699,12 +870,6 @@ def get_department_grievance_detail(
                 c for c in pd.retrieved_cases_json[:6] if isinstance(c, dict)
             ]
 
-    ra = (
-        db.query(RiskAssessment)
-        .filter(RiskAssessment.ticket_id == ticket.ticket_id)
-        .order_by(RiskAssessment.created_at.desc())
-        .first()
-    )
     risk_out = (
         {
             "assessment_id": ra.assessment_id,
@@ -726,13 +891,6 @@ def get_department_grievance_detail(
 
     attachments_out: list[dict[str, Any]] = []
     if not hide_details and not hide_loc:
-        att_rows = (
-            db.query(Attachment)
-            .filter(Attachment.ticket_id == ticket.ticket_id)
-            .order_by(Attachment.created_at.asc())
-            .limit(12)
-            .all()
-        )
         attachments_out = [
             {
                 "att_id": a.att_id,
@@ -772,7 +930,32 @@ def get_department_geo(
     dept_id = _resolve_department_id(user, department_id)
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
-    tickets = _load_dept_tickets(db, dept_id, cutoff)
+    if _can_parallel_dept_read(db):
+        raw_db = db._db
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_t = ex.submit(lambda: _load_dept_tickets(Session(raw_db), dept_id, cutoff))
+            f_inc = ex.submit(
+                lambda: Session(raw_db)
+                .query(Incident)
+                .filter(Incident.department_id == dept_id)
+                .order_by(Incident.member_count.desc(), Incident.last_reported_at.desc())
+                .limit(50)
+                .all()
+            )
+            f_wo = ex.submit(lambda: Session(raw_db).query(WorkOrder).filter(WorkOrder.department_id == dept_id).all())
+            tickets = f_t.result()
+            incidents = f_inc.result()
+            wo_rows = f_wo.result()
+    else:
+        tickets = _load_dept_tickets(db, dept_id, cutoff)
+        incidents = (
+            db.query(Incident)
+            .filter(Incident.department_id == dept_id)
+            .order_by(Incident.member_count.desc(), Incident.last_reported_at.desc())
+            .limit(50)
+            .all()
+        )
+        wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
 
     markers: list[dict[str, Any]] = []
     missing_gps_count = 0
@@ -876,13 +1059,6 @@ def get_department_geo(
         else:
             missing_gps_count += 1
 
-    incidents = (
-        db.query(Incident)
-        .filter(Incident.department_id == dept_id)
-        .order_by(Incident.member_count.desc(), Incident.last_reported_at.desc())
-        .limit(50)
-        .all()
-    )
     grouped_incidents = []
     for inc in incidents:
         inc_hidden = bool(
@@ -909,7 +1085,6 @@ def get_department_geo(
             }
         )
 
-    wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
     work_orders_summary = {
         "total": len(wo_rows),
         "pending_accept": sum(1 for w in wo_rows if (w.status or "").upper() in _WORKORDER_PENDING_STATUSES),
@@ -946,7 +1121,32 @@ def export_department_csv(
     dept_id = _resolve_department_id(user, department_id)
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
-    tickets = _load_dept_tickets(db, dept_id, cutoff)
+    if _can_parallel_dept_read(db):
+        raw_db = db._db
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_t = ex.submit(lambda: _load_dept_tickets(Session(raw_db), dept_id, cutoff))
+            f_inc = ex.submit(
+                lambda: Session(raw_db)
+                .query(Incident)
+                .filter(Incident.department_id == dept_id)
+                .order_by(Incident.member_count.desc(), Incident.last_reported_at.desc())
+                .limit(50)
+                .all()
+            )
+            f_wo = ex.submit(lambda: Session(raw_db).query(WorkOrder).filter(WorkOrder.department_id == dept_id).all())
+            tickets = f_t.result()
+            incidents = f_inc.result()
+            wo_rows = f_wo.result()
+    else:
+        tickets = _load_dept_tickets(db, dept_id, cutoff)
+        incidents = (
+            db.query(Incident)
+            .filter(Incident.department_id == dept_id)
+            .order_by(Incident.member_count.desc(), Incident.last_reported_at.desc())
+            .limit(50)
+            .all()
+        )
+        wo_rows = db.query(WorkOrder).filter(WorkOrder.department_id == dept_id).all()
 
     buf = io.StringIO()
     writer = csv.writer(buf)
