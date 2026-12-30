@@ -58,6 +58,9 @@ void main() {
           },
           onStatus: statuses.add,
           onEvidence: () {},
+          onTransfer: () {},
+          onAcceptTransfer: () {},
+          onRejectTransfer: () {},
         ),
       ),
     ));
