@@ -94,6 +94,9 @@ def walk(call: Call, say: Callable[[str], None] = print) -> None:
     assert view(PIPE)["overall_status"] != "RESOLVED"
     say("  Electricity verified; grievance still open while the road is pending")
     finish("road", road)
+    say("  All parts verified; the grievance waits for the Parent Department's consolidated approval")
+    ok("POST", f"/api/parent-cases/{PIPE}/approve-closure", "senior",
+       {"note": "Pipe, streetlight and road restored"})
     show(PIPE)
 
     say("Scenario 2: hand-off loop (A = Public Works, B = Road Maintenance)")
