@@ -363,12 +363,10 @@ def get_grievance(
     is_privileged = user.role in SENSITIVE_ROLES or ticket.user_id == user.user_id
 
     if not is_restricted or is_privileged:
-        atts = (
-            db.query(Attachment)
-            .filter(Attachment.ticket_id == ticket.ticket_id)
-            .order_by(Attachment.created_at.asc())
-            .all()
-        )
+        from app.core.media import collect_ticket_attachments, resolve_attachment_sources
+
+        atts = collect_ticket_attachments(db, ticket)
+        att_sources = resolve_attachment_sources(db, ticket, atts)
         wo = (
             db.query(WorkOrder)
             .filter(WorkOrder.ticket_id == ticket.ticket_id)
@@ -388,6 +386,8 @@ def get_grievance(
                 "file_uri": a.file_uri,
                 "thumbnail_uri": a.thumbnail_uri,
                 "filename": a.filename,
+                "content_type": a.content_type,
+                "source": att_sources.get(a.att_id, "Citizen upload"),
                 "kind": "after" if a.work_order_id and (not wo or a.work_order_id == wo.work_order_id) else "before",
                 "vision_note_json": a.vision_note_json,
                 "created_at": a.created_at.isoformat() if a.created_at else None,

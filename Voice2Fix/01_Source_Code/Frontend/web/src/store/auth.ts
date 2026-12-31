@@ -118,7 +118,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       );
       const token = data.access_token ?? data.token;
       if (!token) {
-        throw new Error('Authentication server did not return an access token');
+        throw new Error('We could not complete sign-in right now. Please try again.');
       }
       window.localStorage.setItem(TOKEN_KEY, token);
 
@@ -181,7 +181,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       );
       const token = data.access_token ?? data.token;
       if (!token) {
-        throw new Error('Server did not return an access token');
+        throw new Error('We could not finish account setup right now. Please try again.');
       }
       window.localStorage.setItem(TOKEN_KEY, token);
       const user = data.user

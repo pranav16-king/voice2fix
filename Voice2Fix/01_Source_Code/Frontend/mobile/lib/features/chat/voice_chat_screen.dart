@@ -671,6 +671,8 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
 
   Future<void> _fillDraftLocation(GrievanceDraft draft, {bool gps = true}) async {
     if (_choosingLocation) return;
+    final chatState = ref.read(chatProvider);
+    if (chatState.isModifying || chatState.isConfirming) return;
     _choosingLocation = true;
     try {
       final selected = await chooseDraftLocation(context, ref.read(stringsProvider),
@@ -737,13 +739,26 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
     GrievanceDraft draft,
     ImageSource source,
   ) async {
+    if (draft.attachments.length >= 3) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Maximum 3 photos per draft.'),
+      ));
+      return;
+    }
     final hardware = ref.read(voiceHardwareServiceProvider);
     try {
       final picked = await hardware.pickAndCompressImage(source: source);
       if (picked != null && mounted) {
-        await ref
+        final ok = await ref
             .read(chatProvider.notifier)
             .attachEvidenceImage(draft.draftId, picked);
+        if (!ok && mounted) {
+          final err = ref.read(chatProvider).errorBanner ??
+              'Unable to upload evidence photo.';
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(err)));
+        }
       }
     } on EvidencePermissionException {
       if (!mounted) return;
@@ -754,6 +769,11 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
           label: 'Settings',
           onPressed: () => unawaited(hardware.openAppSettings()),
         ),
+      ));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Unable to read the selected image. Please try another.'),
       ));
     }
   }
@@ -1093,10 +1113,21 @@ class _VoiceChatScreenState extends ConsumerState<VoiceChatScreen> {
                                               onEnterLocation: () => _fillDraftLocation(draft, gps: false),
                                               onUseCurrentLocation: () =>
                                                   _fillDraftLocation(draft),
-                                              onRemovePhoto: (attId) => ref
-                                                  .read(chatProvider.notifier)
-                                                  .removeAttachment(
-                                                      draft.draftId, attId),
+                                              onRemovePhoto: (attId) async {
+                                                final ok = await ref
+                                                    .read(chatProvider.notifier)
+                                                    .removeAttachment(
+                                                        draft.draftId, attId);
+                                                if (!ok && context.mounted) {
+                                                  final err = ref
+                                                          .read(chatProvider)
+                                                          .errorBanner ??
+                                                      'Unable to remove photo.';
+                                                  ScaffoldMessenger.of(context)
+                                                      .showSnackBar(SnackBar(
+                                                          content: Text(err)));
+                                                }
+                                              },
                                               onTapMissingDetail: (detail) {
                                                 _composerController.text =
                                                     '$detail: ';

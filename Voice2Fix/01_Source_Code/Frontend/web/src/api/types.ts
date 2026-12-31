@@ -94,6 +94,11 @@ export interface AiPhotoCheck {
   model?: string;
   verified: false;
   checked_at?: string;
+  mode?: string;
+  before_matches_complaint?: 'yes' | 'no' | 'unclear' | string;
+  same_location?: 'yes' | 'no' | 'unclear' | string;
+  improvement?: 'yes' | 'no' | 'unclear' | string;
+  limitations?: string;
 }
 
 export interface CivicVisionIssue {
@@ -486,6 +491,10 @@ export interface CaseAttachment {
   file_uri: string;
   thumbnail_uri?: string | null;
   content_type?: string;
+  work_order_id?: string | null;
+  uploaded_by?: string | null;
+  source?: string;
+  created_at?: string | null;
   vision_note?: CivicVisionReport | AiPhotoCheck | null;
 }
 

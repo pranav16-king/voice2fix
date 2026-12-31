@@ -66,7 +66,7 @@ class MultipartFileEntry {
       );
     }
     throw const ApiException(
-      message: 'File bytes are required for upload on this platform.',
+      message: 'This photo could not be read. Please select it again and retry.',
     );
   }
 }
@@ -271,6 +271,26 @@ class ApiClient {
     }
   }
 
+  static final RegExp _technicalErrorPattern = RegExp(
+    r'api\s+(?:is\s+)?(?:not\s+)?unreachable|api\s+error|backend|server\s+(?:is\s+)?unreachable|server\s+error|internal\s+server|dioexception|axioserror|network\s+error|failed\s+to\s+fetch|econnrefused|econnreset|etimedout|enotfound|err_network|socketexception|handshakeexception|formatexception|mongodb|pymongo|mongomock|redis|qdrant|groq|gemini|openrouter|\bllm\b|\bbrevo\b|sqlalchemy|psycopg|celery|uvicorn|fastapi|starlette|pydantic|stack\s*trace|traceback|\bexception\b|\bjson\b|http\s*5\d\d|status\s+code\s+\d+|\bendpoint\b|railway\.app|\brailway\b|localhost|127\.0\.0\.1|10\.0\.2\.2|https?://|wss?://|<!doctype|<html',
+    caseSensitive: false,
+  );
+
+  static String? _sanitizeServerMessage(String? raw) {
+    if (raw == null) return null;
+    var cleaned = raw.trim();
+    if (cleaned.isEmpty) return null;
+    if (cleaned.startsWith('Value error, ')) {
+      cleaned = cleaned.substring('Value error, '.length).trim();
+    }
+    if (cleaned.isEmpty) return null;
+    if (cleaned.contains('Traceback (') || cleaned.contains('\n#0 ')) {
+      return null;
+    }
+    if (_technicalErrorPattern.hasMatch(cleaned)) return null;
+    return cleaned;
+  }
+
   static ApiException parseDioException(DioException error) {
     switch (error.type) {
       case DioExceptionType.connectionTimeout:
@@ -278,7 +298,8 @@ class ApiClient {
       case DioExceptionType.receiveTimeout:
       case DioExceptionType.transformTimeout:
         return const ApiException(
-          message: 'Request timed out. Please try again.',
+          message:
+              'This is taking longer than expected. Please try again in a moment.',
           isTimeout: true,
         );
       case DioExceptionType.connectionError:
@@ -286,7 +307,7 @@ class ApiClient {
         if (error.response == null) {
           return const ApiException(
             message:
-                'Unable to reach the server. Check your connection and try again.',
+                'Unable to connect right now. Please check your internet connection and try again.',
             isNetworkError: true,
           );
         }
@@ -313,22 +334,22 @@ class ApiClient {
     if (data is Map<String, dynamic>) {
       code = data['code']?.toString();
       final detail = data['detail'];
-      if (detail is String && detail.trim().isNotEmpty) {
-        message = detail.trim();
+      if (detail is String) {
+        message = _sanitizeServerMessage(detail);
       } else if (detail is List && detail.isNotEmpty) {
         final messages = <String>[];
         for (final item in detail) {
           if (item is Map<String, dynamic>) {
-            final msg = item['msg']?.toString() ?? '';
+            final msg = _sanitizeServerMessage(item['msg']?.toString());
             final loc = item['loc'];
             String? field;
             if (loc is List && loc.isNotEmpty) {
               field = loc.last.toString();
             }
-            if (field != null && msg.isNotEmpty) {
+            if (field != null && msg != null) {
               fieldErrors[field] = msg;
             }
-            if (msg.isNotEmpty) {
+            if (msg != null) {
               messages.add(msg);
             }
           }
@@ -338,10 +359,10 @@ class ApiClient {
         }
       }
 
-      message ??= data['message']?.toString();
-      message ??= data['error']?.toString();
-    } else if (data is String && data.trim().isNotEmpty && data.length < 240) {
-      message = data.trim();
+      message ??= _sanitizeServerMessage(data['message']?.toString());
+      message ??= _sanitizeServerMessage(data['error']?.toString());
+    } else if (data is String && data.length < 240) {
+      message = _sanitizeServerMessage(data);
     }
 
     message ??= _fallbackMessageForStatus(status);
@@ -355,17 +376,30 @@ class ApiClient {
 
   static String _fallbackMessageForStatus(int? status) {
     if (status == null) {
-      return 'Unable to complete request. Please try again.';
+      return 'Something went wrong. Please try again in a moment.';
     }
-    if (status == 400) return 'Please check the submitted information.';
-    if (status == 401) return 'Session expired or invalid credentials.';
-    if (status == 403) return 'You do not have permission for this action.';
-    if (status == 404) return 'Requested resource was not found.';
+    if (status == 400) {
+      return 'Please check the details you entered and try again.';
+    }
+    if (status == 401) {
+      return 'Your session has expired or your sign-in details are incorrect.';
+    }
+    if (status == 403) return 'You do not have permission to do this.';
+    if (status == 404) return 'We could not find what you were looking for.';
     if (status == 409) return 'An account with these details already exists.';
-    if (status == 422) return 'Please check the highlighted fields.';
-    if (status == 429) return 'Too many requests. Please wait a moment.';
-    if (status >= 500) return 'Server error. Please try again shortly.';
-    return 'Request failed ($status).';
+    if (status == 413) {
+      return 'This file is too large. Please choose a smaller file and try again.';
+    }
+    if (status == 422) {
+      return 'Please check the highlighted fields and try again.';
+    }
+    if (status == 429) {
+      return 'Too many attempts right now. Please wait a moment and try again.';
+    }
+    if (status >= 500) {
+      return 'Something went wrong on our side. Please try again in a moment.';
+    }
+    return 'Something went wrong. Please try again in a moment.';
   }
 }
 

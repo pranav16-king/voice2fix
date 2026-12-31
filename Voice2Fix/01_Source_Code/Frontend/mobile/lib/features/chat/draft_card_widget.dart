@@ -678,7 +678,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                   ),
                   backgroundColor: colors.surfaceAlt,
                   side: BorderSide(color: colors.border),
-                  onPressed: widget.onTapMissingDetail != null
+                  onPressed: (!widget.isConfirming &&
+                          widget.onTapMissingDetail != null)
                       ? () => widget.onTapMissingDetail!(item)
                       : null,
                 );
@@ -722,7 +723,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                             ),
                           ),
                           if (widget.onRemovePhoto != null &&
-                              !draft.isConfirmed)
+                              !draft.isConfirmed &&
+                              !widget.isConfirming)
                             Positioned(
                               top: 2,
                               right: 2,
@@ -750,10 +752,11 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                   }),
                   if (widget.onAddPhoto != null &&
                       !draft.isConfirmed &&
-                      !draft.isCancelled)
+                      !draft.isCancelled &&
+                      draft.attachments.length < 3)
                     InkWell(
                       borderRadius: BorderRadius.circular(AppRadius.md),
-                      onTap: widget.onAddPhoto,
+                      onTap: widget.isConfirming ? null : widget.onAddPhoto,
                       child: Container(
                         width: 76,
                         height: 72,
@@ -821,13 +824,15 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                         leadingIcon: LucideIcons.camera,
                         label: strings.addPhotoLabel,
                         variant: HealthOsChipVariant.softAccent,
-                        onTap: widget.onAddPhoto,
+                        onTap: widget.isConfirming ? null : widget.onAddPhoto,
                       ),
                       if (widget.onContinueWithoutPhoto != null)
                         HealthOsChip(
                           label: strings.continueWithoutPhotoLabel,
                           variant: HealthOsChipVariant.outline,
-                          onTap: widget.onContinueWithoutPhoto,
+                          onTap: widget.isConfirming
+                              ? null
+                              : widget.onContinueWithoutPhoto,
                         ),
                     ],
                   ),
@@ -932,7 +937,8 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                     child: SizedBox(
                       height: 40,
                       child: OutlinedButton.icon(
-                        onPressed: widget.onModify,
+                        onPressed:
+                            widget.isConfirming ? null : widget.onModify,
                         style: OutlinedButton.styleFrom(
                           foregroundColor: colors.textPrimary,
                           side: BorderSide(color: colors.border),
@@ -997,7 +1003,7 @@ class _DraftCardWidgetState extends ConsumerState<DraftCardWidget> {
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: strings.cancelDraft,
-                    onPressed: widget.onCancel,
+                    onPressed: widget.isConfirming ? null : widget.onCancel,
                     icon: Icon(
                       LucideIcons.x,
                       size: 16,

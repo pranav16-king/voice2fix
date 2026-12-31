@@ -2118,6 +2118,7 @@ def assign_work_order(
     if cur not in {STATUS_READY, STATUS_ASSIGNED, STATUS_REOPENED}:
         raise OrchestrationError(f"Work order in status '{cur}' cannot be assigned.", 409)
 
+    dept_changed = False
     if department_id and department_id != wo.department_id and work_order_bridge.is_linked(ticket.ticket_id, wo.work_order_id):
         raise OrchestrationError("Move this work with a task transfer, so the other department can accept it.", 409)
     if department_id:
@@ -2126,11 +2127,14 @@ def assign_work_order(
         dept = _resolve_department(db, department_id)
         if dept is None:
             raise OrchestrationError(f"Unknown or inactive department '{department_id}'.", 422)
+        dept_changed = dept.department_id != wo.department_id
         wo.department_id = dept.department_id
         wo.department = dept.department_name
 
-    if assignee_id:
-        assignee = db.get(User, assignee_id)
+    if assignee_id is not None and not assignee_id.strip():
+        wo.assignee_id = None
+    elif assignee_id:
+        assignee = db.get(User, assignee_id.strip())
         if assignee is None:
             raise OrchestrationError(f"Assignee user '{assignee_id}' not found.", 404)
         if not assignee.is_active:
@@ -2141,6 +2145,9 @@ def assign_work_order(
                 422,
             )
         wo.assignee_id = assignee.user_id
+    elif dept_changed:
+        # Clear stale officer/label from previous department when reassigning to a new queue.
+        wo.assignee_id = None
 
     wo.status = STATUS_ASSIGNED
     wo.notes = _append_note(wo.notes, note or f"Assigned to {wo.assignee_id or wo.department}.")
@@ -3713,6 +3720,7 @@ def get_orchestration_bundle(
             "waived_reason": _RESTRICTED_PLACEHOLDER if masked else (None if role == "citizen" else w.waived_reason),
             "before_photo_url": _RESTRICTED_PLACEHOLDER if masked else w.before_photo_url,
             "after_photo_url": _RESTRICTED_PLACEHOLDER if masked else w.after_photo_url,
+            "ai_verification": None if masked else (w.ai_verification_json if isinstance(w.ai_verification_json, dict) else None),
             "policy_version": w.policy_version,
             "sla": compute_wo_sla(w, ticket, policy, pred_map=pred_map),
             "waiting_for": pred_map.get(w.work_order_id, []),
@@ -3738,6 +3746,38 @@ def get_orchestration_bundle(
         }
         for d in deps
     ]
+
+    from app.core.media import collect_ticket_attachments, resolve_attachment_sources
+
+    ticket_atts = collect_ticket_attachments(db, ticket)
+    att_sources = resolve_attachment_sources(db, ticket, ticket_atts)
+    wo_after_uris = {str(w.after_photo_url).strip() for w in wos if w.after_photo_url}
+    serialized_atts: list[dict[str, Any]] = []
+    for att in ticket_atts:
+        att_wo = wo_by_id.get(att.work_order_id or "")
+        if att_wo is not None:
+            att_masked = _mask_wo(att_wo)
+        elif role == "department":
+            att_masked = bool(is_ticket_restricted and not own_dept_issue_ids)
+        else:
+            att_masked = False
+        is_after = bool(
+            str(att.file_uri or "").strip() in wo_after_uris
+            or (att.work_order_id and att.uploaded_by != ticket.user_id)
+        )
+        serialized_atts.append({
+            "att_id": att.att_id,
+            "work_order_id": att.work_order_id,
+            "filename": _RESTRICTED_PLACEHOLDER if att_masked else att.filename,
+            "content_type": att.content_type,
+            "file_uri": _RESTRICTED_PLACEHOLDER if att_masked else att.file_uri,
+            "thumbnail_uri": _RESTRICTED_PLACEHOLDER if att_masked else att.thumbnail_uri,
+            "source": att_sources.get(att.att_id, "Citizen upload"),
+            "role_kind": "after" if is_after else "before",
+            "uploaded_by": None if (att_masked or role == "citizen") else att.uploaded_by,
+            "vision_note": None if att_masked else (att.vision_note_json if isinstance(att.vision_note_json, dict) else None),
+            "created_at": _iso(att.created_at),
+        })
 
     if wos:
         required_wos = [w for w in wos if _is_mandatory(w) and _norm_status(w) != STATUS_CANCELLED]
@@ -3774,6 +3814,8 @@ def get_orchestration_bundle(
         "work_orders": serialized_wos,
         "dependencies": serialized_deps,
         "evidence": serialized_evs,
+        "attachments": serialized_atts,
+        "total_evidence_count": len(serialized_evs) + len(serialized_atts),
         "timeline": [
             {
                 "event_id": r.event_id,

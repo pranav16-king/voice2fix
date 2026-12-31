@@ -52,24 +52,107 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
   final List<({bool isUser, String text})> _patchLog =
       <({bool isUser, String text})>[];
 
+  String? _selectedCategoryId;
   late String _selectedCategory;
+  String _selectedSubcategory = '';
   late DraftUrgency _selectedUrgency;
   int _selectedPhotoIdx = 0;
   bool _syncedControllers = false;
+  bool _isPickingImage = false;
+  bool _isSubmittingLocal = false;
+  bool _allowPop = false;
   String? _localFeedback;
   String? _locationError;
+  String? _affectedError;
   String? _descriptionError;
-  PickedEvidenceImage? _stagedPhoto;
+  final List<PickedEvidenceImage> _stagedPhotos = <PickedEvidenceImage>[];
+
+  String _initialSnapshot = '';
+
+  static const int _maxLocationLen = 255;
+  static const int _maxDescriptionLen = 1500;
+  static const int _maxAffectedLen = 120;
+  static const int _maxWardLen = 120;
+  static const int _maxPhotos = 3;
+
+  static final RegExp _devanagariDigitRe = RegExp(r'[०-९]');
+  static final RegExp _negativeNumberRe = RegExp(r'(?:^|\s)-\s*\d');
+  static final RegExp _bareNumberRe = RegExp(r'^[+-]?\d+(?:\.\d+)?$');
+  static final RegExp _zeroWithUnitRe = RegExp(
+    r'^0+(?:\.0+)?\s*(?:people|person|households?|families?|family|villagers?|students?|व्यक्ती|घरे|कुटुंबे|लोग|परिवार)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _nonNumericBadTokenRe =
+      RegExp(r'\b(?:nan|inf|infinity)\b', caseSensitive: false);
+
+  static String _normalizeDigits(String raw) => raw.replaceAllMapped(
+        _devanagariDigitRe,
+        (m) => String.fromCharCode(m[0]!.codeUnitAt(0) - 0x0966 + 0x30),
+      );
+
+  /// Validates manual "People Affected" input while preserving EN/HI/MR descriptive text.
+  static String? validateAffectedInput(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.length > _maxAffectedLen) {
+      return 'Must be $_maxAffectedLen characters or fewer.';
+    }
+    final normalized = _normalizeDigits(trimmed);
+    if (_nonNumericBadTokenRe.hasMatch(normalized)) {
+      return 'Enter a valid positive number or description.';
+    }
+    if (_negativeNumberRe.hasMatch(normalized)) {
+      return 'Affected count cannot be negative.';
+    }
+    if (_zeroWithUnitRe.hasMatch(normalized)) {
+      return 'Enter a count greater than 0 or leave blank.';
+    }
+    if (_bareNumberRe.hasMatch(normalized)) {
+      if (normalized.contains('.')) {
+        return 'Enter a whole number (e.g., 20).';
+      }
+      final parsed = int.tryParse(normalized);
+      if (parsed == null || parsed <= 0) {
+        return 'Enter a whole number greater than 0.';
+      }
+    }
+    return null;
+  }
 
   bool get _isNewManual =>
       widget.draftId == null || widget.draftId!.trim().isEmpty;
+
+  String _currentSnapshot() => [
+        _selectedCategoryId ?? '',
+        _selectedCategory.trim(),
+        _selectedSubcategory.trim(),
+        _selectedUrgency.apiValue,
+        _locationController.text.trim(),
+        _wardController.text.trim(),
+        _affectedController.text.trim(),
+        _descriptionController.text.trim(),
+        _stagedPhotos.length.toString(),
+      ].join('\u0000');
+
+  bool get _hasUnsavedChanges =>
+      !_allowPop && _currentSnapshot() != _initialSnapshot;
+
+  GrievanceDraft? _matchingDraft(ChatState chatState) {
+    if (_isNewManual) return null;
+    if (chatState.activeDraft?.draftId == widget.draftId) {
+      return chatState.activeDraft;
+    }
+    return widget.initialDraft;
+  }
 
   @override
   void initState() {
     super.initState();
     _mode = _isNewManual ? ModifyDraftMode.manual : widget.initialMode;
-    final draft = widget.initialDraft ??
-        (_isNewManual ? null : ref.read(chatProvider).activeDraft);
+    final active = ref.read(chatProvider).activeDraft;
+    final draft = _isNewManual
+        ? null
+        : (active?.draftId == widget.draftId ? active : widget.initialDraft);
     _initFromDraft(draft);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -80,18 +163,54 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
 
   void _initFromDraft(GrievanceDraft? draft) {
     if (draft == null) {
+      _selectedCategoryId = null;
       _selectedCategory = '';
+      _selectedSubcategory = '';
       _selectedUrgency = DraftUrgency.medium;
+      _initialSnapshot = _currentSnapshot();
       return;
     }
+    final rawCatId = (draft.categoryId ?? '').trim();
+    _selectedCategoryId =
+        (rawCatId.isNotEmpty && rawCatId != 'UNMAPPED') ? rawCatId : null;
     _selectedCategory = draft.category;
+    _selectedSubcategory = draft.subcategory;
     _selectedUrgency = draft.urgency;
     _locationController.text = draft.location;
     _wardController.text = draft.ward;
-    _affectedController.text = draft.affectedHouseholds;
+    _affectedController.text = draft.affectedHouseholds.isNotEmpty
+        ? draft.affectedHouseholds
+        : draft.affectedPeopleDisplay;
     _descriptionController.text = draft.description;
     _missingController.text = draft.missingDetails.join(', ');
     _syncedControllers = true;
+    _initialSnapshot = _currentSnapshot();
+  }
+
+  Future<bool> _confirmDiscardIfDirty() async {
+    if (!_hasUnsavedChanges || _isSubmittingLocal || ref.read(chatProvider).isModifying) {
+      return !(_isSubmittingLocal || ref.read(chatProvider).isModifying);
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard unsaved edits?'),
+        content: const Text(
+          'Your manual changes have not been saved yet. Go back and discard them?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Keep editing'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    return discard == true;
   }
 
   @override
@@ -106,7 +225,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
   }
 
   Future<void> _submitPatchInstruction([String? preset]) async {
-    if (_isNewManual) return;
+    if (_isNewManual || ref.read(chatProvider).isModifying) return;
     final draftId = widget.draftId!;
     final text = (preset ?? _patchController.text).trim();
     if (text.isEmpty) return;
@@ -123,12 +242,24 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
 
     if (res.ok) {
       final updated = ref.read(chatProvider).activeDraft;
-      if (updated != null) {
+      if (updated != null && updated.draftId == draftId) {
+        if (updated.location != _locationController.text.trim()) {
+          _selectedLocation = null;
+        }
         _locationController.text = updated.location;
-        _affectedController.text = updated.affectedHouseholds;
+        _wardController.text = updated.ward;
+        _affectedController.text = updated.affectedHouseholds.isNotEmpty
+            ? updated.affectedHouseholds
+            : updated.affectedPeopleDisplay;
         _descriptionController.text = updated.description;
+        _missingController.text = updated.missingDetails.join(', ');
         _selectedUrgency = updated.urgency;
         _selectedCategory = updated.category;
+        _selectedSubcategory = updated.subcategory;
+        final rawCatId = (updated.categoryId ?? '').trim();
+        _selectedCategoryId =
+            (rawCatId.isNotEmpty && rawCatId != 'UNMAPPED') ? rawCatId : null;
+        _initialSnapshot = _currentSnapshot();
       }
       setState(() {
         _patchLog.add((
@@ -173,7 +304,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
     );
   }
 
-  Future<void> _showPolishCompareSheet({
+  Future<bool> _showPolishCompareSheet({
     required String yours,
     required PolishSuggestionResult polish,
     required AppStrings strings,
@@ -244,103 +375,215 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
     if (chosen == true && mounted) {
       setState(() {
         _descriptionController.text = polish.improved;
+        _descriptionError = null;
       });
+      return true;
     }
+    return false;
+  }
+
+  String? _resolveCategoryIdForSubmit(
+    List<CategoryOption> cats,
+    GrievanceDraft? draft,
+  ) {
+    final cat = _selectedCategory.trim();
+    final sub = _selectedSubcategory.trim();
+    if (cat.isEmpty) return null;
+    if (sub.isNotEmpty) {
+      for (final c in cats) {
+        if (c.category == cat && c.subcategory == sub) {
+          return c.categoryId.isNotEmpty ? c.categoryId : null;
+        }
+      }
+      if (draft != null &&
+          draft.category == cat &&
+          draft.subcategory == sub &&
+          (draft.categoryId ?? '').isNotEmpty &&
+          draft.categoryId != 'UNMAPPED') {
+        return draft.categoryId;
+      }
+      return null;
+    }
+    if (_selectedCategoryId != null && _selectedCategoryId!.isNotEmpty) {
+      for (final c in cats) {
+        if (c.categoryId == _selectedCategoryId && c.category == cat) {
+          return c.categoryId;
+        }
+      }
+    }
+    return null;
   }
 
   Future<void> _saveManualChanges({bool popAfter = true}) async {
+    if (_isSubmittingLocal || ref.read(chatProvider).isModifying) return;
     final strings = ref.read(stringsProvider);
+    final lang = ref.read(localeProvider).code;
     final loc = _locationController.text.trim();
     final desc = _descriptionController.text.trim();
-    if (desc.isEmpty || loc.isEmpty) {
+    final ward = _wardController.text.trim();
+    final affected = _affectedController.text.trim();
+
+    final locErr = loc.isEmpty
+        ? strings.locationField
+        : (loc.length > _maxLocationLen
+            ? 'Location must be $_maxLocationLen characters or fewer.'
+            : null);
+    final descErr = desc.isEmpty
+        ? strings.descriptionField
+        : (desc.length > _maxDescriptionLen
+            ? 'Description must be $_maxDescriptionLen characters or fewer.'
+            : null);
+    final affErr = validateAffectedInput(affected);
+    final wardErr = ward.length > _maxWardLen
+        ? 'Ward / landmark must be $_maxWardLen characters or fewer.'
+        : null;
+
+    if (locErr != null || descErr != null || affErr != null || wardErr != null) {
       setState(() {
-        _descriptionError = desc.isEmpty ? strings.descriptionField : null;
-        _locationError = loc.isEmpty ? strings.locationField : null;
+        _locationError = locErr;
+        _descriptionError = descErr;
+        _affectedError = affErr;
+        _localFeedback = wardErr;
       });
       return;
     }
     setState(() {
       _descriptionError = null;
       _locationError = null;
+      _affectedError = null;
+      _localFeedback = null;
+      _isSubmittingLocal = true;
     });
 
-    if (_isNewManual) {
-      final cats = ref.read(chatProvider).categories;
-      CategoryOption? chosenCat;
-      for (final c in cats) {
-        if (c.category == _selectedCategory) {
-          chosenCat = c;
-          break;
+    try {
+      final chatState = ref.read(chatProvider);
+      final cats = chatState.categories;
+      final existingDraft = _matchingDraft(chatState);
+      final chosenCategoryId = _resolveCategoryIdForSubmit(cats, existingDraft);
+
+      if (_isNewManual) {
+        final res = await ref.read(chatProvider.notifier).createDraftManually(
+              categoryId: chosenCategoryId,
+              category: _selectedCategory.trim(),
+              subcategory: _selectedSubcategory.trim().isNotEmpty
+                  ? _selectedSubcategory.trim()
+                  : null,
+              location: loc,
+              selectedLocation: _selectedLocation,
+              ward: ward,
+              affectedScope: affected,
+              urgency: _selectedUrgency,
+              description: desc,
+              pendingPhotos: List<PickedEvidenceImage>.unmodifiable(
+                _stagedPhotos,
+              ),
+            );
+        if (!mounted) return;
+        if (!res.ok) {
+          setState(() => _localFeedback = res.error ?? strings.errUnexpected);
+          return;
         }
+        final createdId = res.draft?.draftId ?? '';
+        if (res.polish != null && createdId.isNotEmpty) {
+          final usedImproved = await _showPolishCompareSheet(
+            yours: desc,
+            polish: res.polish!,
+            strings: strings,
+          );
+          if (usedImproved && mounted) {
+            final applied =
+                await ref.read(chatProvider.notifier).polishDraftText(
+                      createdId,
+                      text: res.polish!.improved,
+                      language: lang,
+                      apply: true,
+                    );
+            if (!mounted) return;
+            if (applied.result == null && applied.error != null) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(applied.error!)));
+            }
+          }
+        }
+        if (res.error != null && mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(res.error!)));
+        }
+        if (mounted && popAfter) {
+          _allowPop = true;
+          Navigator.of(context).pop();
+        }
+        return;
       }
-      final res = await ref.read(chatProvider.notifier).createDraftManually(
-            categoryId: chosenCat?.categoryId,
-            category: _selectedCategory,
-            subcategory: chosenCat?.subcategory,
+
+      final res = await ref.read(chatProvider.notifier).updateDraftManually(
+            widget.draftId!,
+            categoryId: chosenCategoryId,
+            category: _selectedCategory.trim(),
+            subcategory: _selectedSubcategory.trim().isNotEmpty
+                ? _selectedSubcategory.trim()
+                : null,
             location: loc,
-          selectedLocation: _selectedLocation,
-            ward: _wardController.text.trim(),
-            affectedScope: _affectedController.text.trim(),
+            selectedLocation: _selectedLocation,
+            ward: ward,
+            affectedScope: affected,
             urgency: _selectedUrgency,
             description: desc,
-            pendingPhoto: _stagedPhoto,
           );
       if (!mounted) return;
+
       if (!res.ok) {
         setState(() => _localFeedback = res.error ?? strings.errUnexpected);
         return;
       }
+
       if (res.polish != null) {
-        await _showPolishCompareSheet(
+        final usedImproved = await _showPolishCompareSheet(
           yours: desc,
           polish: res.polish!,
           strings: strings,
         );
+        if (usedImproved && mounted) {
+          final applied = await ref.read(chatProvider.notifier).polishDraftText(
+                widget.draftId!,
+                text: res.polish!.improved,
+                language: lang,
+                apply: true,
+              );
+          if (!mounted) return;
+          if (applied.result == null && applied.error != null) {
+            setState(() => _localFeedback = applied.error);
+            return;
+          }
+        }
       }
+
       if (mounted && popAfter) {
+        _allowPop = true;
         Navigator.of(context).pop();
       }
-      return;
-    }
-
-    final missing = _missingController.text
-        .split(',')
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
-
-    final res = await ref.read(chatProvider.notifier).updateDraftManually(
-          widget.draftId!,
-          category: _selectedCategory,
-          location: loc,
-          selectedLocation: _selectedLocation,
-          ward: _wardController.text.trim(),
-          affectedScope: _affectedController.text.trim(),
-          urgency: _selectedUrgency,
-          description: desc,
-          missingDetails: missing,
-        );
-    if (!mounted) return;
-
-    if (!res.ok) {
-      setState(() => _localFeedback = res.error ?? strings.errUnexpected);
-      return;
-    }
-
-    if (res.polish != null) {
-      await _showPolishCompareSheet(
-        yours: desc,
-        polish: res.polish!,
-        strings: strings,
-      );
-    }
-
-    if (mounted && popAfter) {
-      Navigator.of(context).pop();
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmittingLocal = false);
+      }
     }
   }
 
   Future<void> _pickAndUploadImage(ImageSource source) async {
+    if (_isPickingImage ||
+        ref.read(chatProvider).isUploadingPhoto ||
+        ref.read(chatProvider).isModifying) {
+      return;
+    }
+    final draft = _matchingDraft(ref.read(chatProvider));
+    final currentCount =
+        _isNewManual ? _stagedPhotos.length : (draft?.attachments.length ?? 0);
+    if (currentCount >= _maxPhotos) {
+      setState(() => _localFeedback = 'Maximum $_maxPhotos photos per draft.');
+      return;
+    }
+
+    _isPickingImage = true;
     final hardware = ref.read(voiceHardwareServiceProvider);
     PickedEvidenceImage? picked;
     try {
@@ -356,21 +599,65 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
         ),
       ));
       return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _localFeedback =
+            'Unable to read the selected image. Please try another photo.';
+      });
+      return;
+    } finally {
+      _isPickingImage = false;
     }
     if (picked == null || !mounted) return;
     if (_isNewManual) {
-      setState(() => _stagedPhoto = picked);
+      setState(() {
+        if (_stagedPhotos.length < _maxPhotos) {
+          _stagedPhotos.add(picked!);
+          _selectedPhotoIdx = _stagedPhotos.length - 1;
+          _localFeedback = null;
+        }
+      });
       return;
     }
-    await ref
+    final ok = await ref
         .read(chatProvider.notifier)
         .attachEvidenceImage(widget.draftId!, picked);
+    if (!mounted) return;
+    if (!ok) {
+      setState(() {
+        _localFeedback = ref.read(chatProvider).errorBanner ??
+            'Unable to upload evidence photo.';
+      });
+    } else {
+      setState(() => _localFeedback = null);
+    }
   }
 
   DraftLocation? _selectedLocation;
   Future<void> _fillGpsLocation() async {
-    final selected = await chooseDraftLocation(context, ref.read(stringsProvider),
-        ref.read(voiceHardwareServiceProvider), locality: _locationController.text.trim());
+    if (ref.read(chatProvider).isModifying || _isSubmittingLocal) return;
+    final draft = _matchingDraft(ref.read(chatProvider));
+    final currentText = _locationController.text.trim();
+    final initialTaluka = _selectedLocation?.label == currentText
+        ? _selectedLocation!.taluka
+        : (draft != null && draft.location == currentText
+            ? draft.broadLocationTaluka
+            : '');
+    final initialLocality = _selectedLocation?.label == currentText
+        ? _selectedLocation!.locality
+        : (draft != null &&
+                draft.location == currentText &&
+                draft.broadLocationLocality.isNotEmpty
+            ? draft.broadLocationLocality
+            : currentText);
+    final selected = await chooseDraftLocation(
+      context,
+      ref.read(stringsProvider),
+      ref.read(voiceHardwareServiceProvider),
+      taluka: initialTaluka,
+      locality: initialLocality,
+    );
     if (mounted && selected != null) {
       setState(() {
         _selectedLocation = selected;
@@ -385,8 +672,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
     final colors = context.appColors;
     final strings = ref.watch(stringsProvider);
     final chatState = ref.watch(chatProvider);
-    final draft =
-        _isNewManual ? null : (chatState.activeDraft ?? widget.initialDraft);
+    final draft = _matchingDraft(chatState);
 
     if (!_syncedControllers && draft != null) {
       _initFromDraft(draft);
@@ -398,140 +684,174 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
       if (_selectedCategory.isNotEmpty) _selectedCategory,
     }.toList(growable: false);
 
-    return HealthOsScreenBackground(
-      accent: AppScreenAccent.lavender,
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
+    final subcategoriesList = <String>{
+      for (final c in chatState.categories)
+        if (c.category == _selectedCategory && c.subcategory.isNotEmpty)
+          c.subcategory,
+      if (_selectedSubcategory.isNotEmpty) _selectedSubcategory,
+    }.toList(growable: false);
+
+    final isBusy = chatState.isModifying || _isSubmittingLocal;
+
+    return PopScope(
+      canPop: _allowPop || (!_hasUnsavedChanges && !isBusy),
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final shouldDiscard = await _confirmDiscardIfDirty();
+        if (shouldDiscard && mounted && context.mounted) {
+          setState(() => _allowPop = true);
+          Navigator.of(context).pop();
+        }
+      },
+      child: HealthOsScreenBackground(
+        accent: AppScreenAccent.lavender,
+        child: Scaffold(
           backgroundColor: Colors.transparent,
-          leading: Padding(
-            padding: const EdgeInsets.only(left: AppSpacing.s12),
-            child: Center(
-              child: HealthOsCircleIconButton(
-                icon: LucideIcons.arrowLeft,
-                tooltip: strings.backLabel,
-                onPressed: () => Navigator.of(context).pop(),
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            leading: Padding(
+              padding: const EdgeInsets.only(left: AppSpacing.s12),
+              child: Center(
+                child: HealthOsCircleIconButton(
+                  icon: LucideIcons.arrowLeft,
+                  tooltip: strings.backLabel,
+                  onPressed: isBusy
+                      ? null
+                      : () => unawaited(Navigator.of(context).maybePop()),
+                ),
               ),
             ),
-          ),
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _isNewManual
-                    ? strings.manualStartTitle
-                    : strings.modifyDraftTitle,
-                style: context.appText.titleLarge?.copyWith(
-                  color: HealthOsTokens.plum900,
-                ),
-              ),
-              if (draft != null)
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  '${draft.draftId} · v${draft.version}',
-                  style: context.appText.bodySmall?.copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                  _isNewManual
+                      ? strings.manualStartTitle
+                      : strings.modifyDraftTitle,
+                  style: context.appText.titleLarge?.copyWith(
+                    color: HealthOsTokens.plum900,
                   ),
                 ),
+                if (draft != null)
+                  Text(
+                    '${draft.draftId} · v${draft.version}',
+                    style: context.appText.bodySmall?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+              ],
+            ),
+            actions: const [
+              Padding(
+                padding: EdgeInsets.only(right: AppSpacing.s12),
+                child: Center(child: HeaderLanguagePill()),
+              ),
             ],
           ),
-          actions: const [
-            Padding(
-              padding: EdgeInsets.only(right: AppSpacing.s12),
-              child: Center(child: HeaderLanguagePill()),
-            ),
-          ],
-        ),
-        body: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.s20, AppSpacing.s20, AppSpacing.s20, 88),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: AppSpacing.maxMobileWidth,
+          body: SafeArea(
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.s20, AppSpacing.s20, AppSpacing.s20, 88),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: AppSpacing.maxMobileWidth,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_isNewManual) ...[
+                        FeedbackBanner(
+                          message: strings.manualAiHint,
+                          type: FeedbackBannerType.info,
+                        ),
+                        const SizedBox(height: AppSpacing.s12),
+                      ] else ...[
+                        // Segmented mode switch: Chat (Voice/Text) vs Edit Manually
+                        IgnorePointer(
+                          ignoring: isBusy,
+                          child: _ModeToggleBar(
+                            selected: _mode,
+                            chatLabel: strings.modifyViaChat,
+                            manualLabel: strings.editManually,
+                            onChanged: (next) => setState(() => _mode = next),
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.s16),
+                      ],
+
+                      if (_localFeedback != null) ...[
+                        FeedbackBanner(
+                          message: _localFeedback!,
+                          type: FeedbackBannerType.error,
+                        ),
+                        const SizedBox(height: AppSpacing.s12),
+                      ],
+
+                      if (_mode == ModifyDraftMode.chat && !_isNewManual)
+                        _buildChatModifySection(
+                            colors, strings, chatState, draft)
+                      else
+                        _buildManualEditSection(
+                          colors,
+                          strings,
+                          chatState,
+                          categoriesList,
+                          subcategoriesList,
+                        ),
+
+                      const SizedBox(height: AppSpacing.s20),
+
+                      // Add Evidence & Manage Photos section (works both for new manual creation & existing drafts)
+                      _buildEvidenceSection(colors, strings, chatState, draft),
+
+                      const SizedBox(height: AppSpacing.s16),
+
+                      // Modified Fields Diff & Version History
+                      if (draft != null)
+                        _buildDiffAndHistory(colors, strings, draft),
+
+                      const SizedBox(height: AppSpacing.s20),
+
+                      if (draft != null)
+                        AiDraftDisclaimerPill(
+                          label: strings.aiDraftBadge,
+                          confidence:
+                              draft.confidence > 0 ? draft.confidence : null,
+                          confidenceLabel: strings.aiConfidenceLabel,
+                        ),
+                      const SizedBox(height: AppSpacing.s16),
+
+                      PrimaryButton(
+                        label: _isNewManual
+                            ? strings.manualSubmitAnalyze
+                            : strings.confirmUpdateButton,
+                        leadingIcon: _isNewManual
+                            ? LucideIcons.sparkles
+                            : LucideIcons.circleCheck,
+                        isLoading: isBusy,
+                        onPressed:
+                            _mode == ModifyDraftMode.manual || _isNewManual
+                                ? () => _saveManualChanges(popAfter: true)
+                                : () => unawaited(
+                                    Navigator.of(context).maybePop()),
+                      ),
+                      const SizedBox(height: AppSpacing.s8),
+                      SecondaryButton(
+                        label: strings.continueEditingButton,
+                        onPressed: isBusy
+                            ? null
+                            : () =>
+                                unawaited(Navigator.of(context).maybePop()),
+                      ),
+                    ],
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                  if (_isNewManual) ...[
-                    FeedbackBanner(
-                      message: strings.manualAiHint,
-                      type: FeedbackBannerType.info,
-                    ),
-                    const SizedBox(height: AppSpacing.s12),
-                  ] else ...[
-                    // Segmented mode switch: Chat (Voice/Text) vs Edit Manually
-                    _ModeToggleBar(
-                      selected: _mode,
-                      chatLabel: strings.modifyViaChat,
-                      manualLabel: strings.editManually,
-                      onChanged: (next) => setState(() => _mode = next),
-                    ),
-                    const SizedBox(height: AppSpacing.s16),
-                  ],
-
-                  if (_localFeedback != null) ...[
-                    FeedbackBanner(
-                      message: _localFeedback!,
-                      type: FeedbackBannerType.error,
-                    ),
-                    const SizedBox(height: AppSpacing.s12),
-                  ],
-
-                  if (_mode == ModifyDraftMode.chat && !_isNewManual)
-                    _buildChatModifySection(colors, strings, chatState, draft)
-                  else
-                    _buildManualEditSection(
-                      colors,
-                      strings,
-                      chatState,
-                      categoriesList,
-                    ),
-
-                  const SizedBox(height: AppSpacing.s20),
-
-                  // Add Evidence & Manage Photos section (works both for new manual creation & existing drafts)
-                  _buildEvidenceSection(colors, strings, chatState, draft),
-
-                  const SizedBox(height: AppSpacing.s16),
-
-                  // Modified Fields Diff & Version History
-                  if (draft != null)
-                    _buildDiffAndHistory(colors, strings, draft),
-
-                  const SizedBox(height: AppSpacing.s20),
-
-                  if (draft != null)
-                    AiDraftDisclaimerPill(
-                      label: strings.aiDraftBadge,
-                      confidence:
-                          draft.confidence > 0 ? draft.confidence : null,
-                      confidenceLabel: strings.aiConfidenceLabel,
-                    ),
-                  const SizedBox(height: AppSpacing.s16),
-
-                  PrimaryButton(
-                    label: _isNewManual
-                        ? strings.manualSubmitAnalyze
-                        : strings.confirmUpdateButton,
-                    leadingIcon: _isNewManual
-                        ? LucideIcons.sparkles
-                        : LucideIcons.circleCheck,
-                    isLoading: chatState.isModifying,
-                    onPressed: _mode == ModifyDraftMode.manual || _isNewManual
-                        ? () => _saveManualChanges(popAfter: true)
-                        : () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(height: AppSpacing.s8),
-                  SecondaryButton(
-                    label: strings.continueEditingButton,
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
               ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -577,16 +897,20 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
                       'Gate 2 -> Gate 4',
                       style: context.appText.bodySmall,
                     ),
-                    onPressed: () =>
-                        _submitPatchInstruction('Change location to Gate 4'),
+                    onPressed: chatState.isModifying
+                        ? null
+                        : () => _submitPatchInstruction(
+                            'Change location to Gate 4'),
                   ),
                   ActionChip(
                     label: Text(
                       strings.urgencyHigh,
                       style: context.appText.bodySmall,
                     ),
-                    onPressed: () =>
-                        _submitPatchInstruction('Set urgency to High'),
+                    onPressed: chatState.isModifying
+                        ? null
+                        : () =>
+                            _submitPatchInstruction('Set urgency to High'),
                   ),
                 ],
               ),
@@ -675,9 +999,17 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
             strings: strings,
             showActions: false,
             onAddPhoto: () => _pickAndUploadImage(ImageSource.gallery),
-            onRemovePhoto: (id) => ref
-                .read(chatProvider.notifier)
-                .removeAttachment(draft.draftId, id),
+            onRemovePhoto: (id) async {
+              final ok = await ref
+                  .read(chatProvider.notifier)
+                  .removeAttachment(draft.draftId, id);
+              if (!ok && mounted) {
+                setState(() {
+                  _localFeedback = ref.read(chatProvider).errorBanner ??
+                      'Unable to remove photo.';
+                });
+              }
+            },
           ),
         ],
       ],
@@ -689,7 +1021,31 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
     AppStrings strings,
     ChatState chatState,
     List<String> categoriesList,
+    List<String> subcategoriesList,
   ) {
+    final safeCategory = categoriesList.contains(_selectedCategory)
+        ? _selectedCategory
+        : null;
+    final safeSubcategory = subcategoriesList.contains(_selectedSubcategory)
+        ? _selectedSubcategory
+        : null;
+    final dropdownDecoration = InputDecoration(
+      filled: true,
+      fillColor: colors.surface,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.s16,
+        vertical: AppSpacing.s12,
+      ),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: colors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: colors.border),
+      ),
+    );
+
     return Container(
       padding: const EdgeInsets.all(AppSpacing.s16),
       decoration: BoxDecoration(
@@ -708,41 +1064,46 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
               fontSize: 13,
             ),
           ),
-          if (categoriesList.isEmpty) ...[
+          if (chatState.isLoadingCategories && categoriesList.isEmpty) ...[
+            const SizedBox(height: AppSpacing.s8),
+            const LinearProgressIndicator(),
+          ] else if (categoriesList.isEmpty) ...[
             Text(
-              'No categories are available from the server. You can retry or continue with an unclassified draft.',
+              chatState.categoriesError ??
+                  'No categories are available right now. You can retry or continue with an unclassified draft.',
               style: context.appText.bodySmall
                   ?.copyWith(color: colors.textSecondary),
             ),
             TextButton.icon(
-              onPressed: () => ref.read(chatProvider.notifier).loadCategories(),
+              onPressed: chatState.isLoadingCategories
+                  ? null
+                  : () => ref.read(chatProvider.notifier).loadCategories(),
               icon: const Icon(LucideIcons.refreshCw, size: 16),
               label: const Text('Retry category load'),
+            ),
+          ] else if (chatState.categoriesError != null) ...[
+            Text(
+              chatState.categoriesError!,
+              style: context.appText.bodySmall?.copyWith(color: colors.warning),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: chatState.isLoadingCategories
+                    ? null
+                    : () => ref.read(chatProvider.notifier).loadCategories(),
+                icon: const Icon(LucideIcons.refreshCw, size: 14),
+                label: const Text('Retry category load'),
+              ),
             ),
           ],
           const SizedBox(height: AppSpacing.s8),
           DropdownButtonFormField<String>(
+            key: ValueKey('cat_${safeCategory ?? ''}_${categoriesList.length}'),
             isExpanded: true,
-            initialValue: categoriesList.contains(_selectedCategory)
-                ? _selectedCategory
-                : null,
+            initialValue: safeCategory,
             hint: const Text('Select an available category'),
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: colors.surface,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s16,
-                vertical: AppSpacing.s12,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                borderSide: BorderSide(color: colors.border),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                borderSide: BorderSide(color: colors.border),
-              ),
-            ),
+            decoration: dropdownDecoration,
             items: categoriesList
                 .map(
                   (c) => DropdownMenuItem<String>(
@@ -754,15 +1115,76 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
             onChanged: categoriesList.isEmpty
                 ? null
                 : (val) {
-                    if (val != null) setState(() => _selectedCategory = val);
+                    if (val == null || val == _selectedCategory) return;
+                    setState(() {
+                      _selectedCategory = val;
+                      _selectedSubcategory = '';
+                      _selectedCategoryId = null;
+                    });
                   },
           ),
+          if (_selectedCategory.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.s16),
+            Text(
+              strings.subcategoryField,
+              style: context.appText.bodyMedium?.copyWith(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.s8),
+            DropdownButtonFormField<String>(
+              key: ValueKey(
+                'sub_${_selectedCategory}_${safeSubcategory ?? ''}_${subcategoriesList.length}',
+              ),
+              isExpanded: true,
+              initialValue: safeSubcategory,
+              hint: const Text('Select a subcategory (optional)'),
+              decoration: dropdownDecoration,
+              items: subcategoriesList
+                  .map(
+                    (s) => DropdownMenuItem<String>(
+                      value: s,
+                      child: Text(s, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(growable: false),
+              onChanged: subcategoriesList.isEmpty
+                  ? null
+                  : (val) {
+                      if (val == null) return;
+                      String? matchedId;
+                      for (final c in chatState.categories) {
+                        if (c.category == _selectedCategory &&
+                            c.subcategory == val &&
+                            c.categoryId.isNotEmpty) {
+                          matchedId = c.categoryId;
+                          break;
+                        }
+                      }
+                      setState(() {
+                        _selectedSubcategory = val;
+                        _selectedCategoryId = matchedId;
+                      });
+                    },
+            ),
+          ],
           const SizedBox(height: AppSpacing.s16),
           AppTextField(
             controller: _locationController,
             label: strings.locationField,
             errorText: _locationError,
             prefixIcon: LucideIcons.mapPin,
+            onChanged: (value) {
+              if (_selectedLocation != null &&
+                  _selectedLocation!.label != value.trim()) {
+                _selectedLocation = null;
+              }
+              if (_locationError != null) {
+                setState(() => _locationError = null);
+              }
+            },
             suffix: IconButton(
               tooltip: strings.useGpsTooltip,
               onPressed: _fillGpsLocation,
@@ -783,9 +1205,16 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
             controller: _affectedController,
             keyboardType: TextInputType.text,
             textInputAction: TextInputAction.next,
-            decoration: const InputDecoration(
-              hintText: 'e.g. 20 households, 3 persons, Complete colony, Complete school',
-              prefixIcon: Icon(LucideIcons.users, size: 18),
+            onChanged: (_) {
+              if (_affectedError != null) {
+                setState(() => _affectedError = null);
+              }
+            },
+            decoration: InputDecoration(
+              hintText:
+                  'e.g. 20 households, 3 persons, Complete colony, Complete school',
+              errorText: _affectedError,
+              prefixIcon: const Icon(LucideIcons.users, size: 18),
             ),
           ),
           const SizedBox(height: AppSpacing.s16),
@@ -803,8 +1232,11 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
               DraftUrgency.low,
               DraftUrgency.medium,
               DraftUrgency.high,
+              DraftUrgency.critical,
             ].map((u) {
               final active = _selectedUrgency == u;
+              final isSevere =
+                  u == DraftUrgency.high || u == DraftUrgency.critical;
               final label = switch (u) {
                 DraftUrgency.low => strings.urgencyLow,
                 DraftUrgency.medium => strings.urgencyMedium,
@@ -814,39 +1246,39 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
               return Expanded(
                 child: Padding(
                   padding: EdgeInsets.only(
-                    right: u == DraftUrgency.high ? 0 : AppSpacing.s8,
+                    right: u == DraftUrgency.critical ? 0 : AppSpacing.s4,
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(AppRadius.md),
                     onTap: () => setState(() => _selectedUrgency = u),
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: active
-                            ? (u == DraftUrgency.high
-                                ? colors.dangerBg
-                                : colors.primaryLight)
+                            ? (isSevere ? colors.dangerBg : colors.primaryLight)
                             : colors.surfaceAlt,
                         borderRadius: BorderRadius.circular(AppRadius.md),
                         border: Border.all(
                           color: active
-                              ? (u == DraftUrgency.high
-                                  ? colors.danger
-                                  : colors.primary)
+                              ? (isSevere ? colors.danger : colors.primary)
                               : colors.border,
                         ),
                       ),
-                      child: Text(
-                        label,
-                        style: context.appText.bodyMedium?.copyWith(
-                          fontWeight:
-                              active ? FontWeight.w600 : FontWeight.w500,
-                          color: active
-                              ? (u == DraftUrgency.high
-                                  ? colors.danger
-                                  : colors.primary)
-                              : colors.textSecondary,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          style: context.appText.bodyMedium?.copyWith(
+                            fontSize: 12.5,
+                            fontWeight:
+                                active ? FontWeight.w600 : FontWeight.w500,
+                            color: active
+                                ? (isSevere ? colors.danger : colors.primary)
+                                : colors.textSecondary,
+                          ),
                         ),
                       ),
                     ),
@@ -885,9 +1317,16 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
           const SizedBox(height: AppSpacing.s4),
           AppTextField(
             controller: _descriptionController,
+            hintText: 'Describe the issue in Marathi, Hindi, or English',
             errorText: _descriptionError,
+            textInputAction: TextInputAction.newline,
             minLines: 3,
             maxLines: 5,
+            onChanged: (_) {
+              if (_descriptionError != null) {
+                setState(() => _descriptionError = null);
+              }
+            },
           ),
           const SizedBox(height: AppSpacing.s16),
           AppTextField(
@@ -907,20 +1346,24 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
   ) {
     final baseUrl = ref.watch(apiBaseUrlProvider);
     final photos = draft?.attachments ??
-        (_stagedPhoto != null
-            ? <DraftAttachment>[
-                DraftAttachment(
-                  attId: 'STAGED',
-                  filename: _stagedPhoto!.filename,
-                  localBytes: _stagedPhoto!.bytes,
-                  assetPath: _stagedPhoto!.assetPath,
-                  sizeBytes: _stagedPhoto!.bytes.length,
-                ),
-              ]
-            : const <DraftAttachment>[]);
+        _stagedPhotos
+            .asMap()
+            .entries
+            .map(
+              (entry) => DraftAttachment(
+                attId: 'STAGED-${entry.key}',
+                filename: entry.value.filename,
+                localBytes: entry.value.bytes,
+                assetPath: entry.value.assetPath,
+                sizeBytes: entry.value.bytes.length,
+              ),
+            )
+            .toList(growable: false);
     final activeIdx =
         photos.isEmpty ? 0 : _selectedPhotoIdx.clamp(0, photos.length - 1);
     final activePhoto = photos.isEmpty ? null : photos[activeIdx];
+    final canAddMore =
+        photos.length < _maxPhotos && !chatState.isUploadingPhoto && !chatState.isModifying;
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.s16),
@@ -938,7 +1381,7 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
               const SizedBox(width: AppSpacing.s8),
               Expanded(
                 child: Text(
-                  strings.addEvidenceSection,
+                  '${strings.addEvidenceSection} (${photos.length}/$_maxPhotos)',
                   style: context.appText.titleMedium,
                 ),
               ),
@@ -956,19 +1399,23 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
               _CaptureSourceTile(
                 icon: LucideIcons.camera,
                 label: strings.cameraSource,
-                onTap: () => _pickAndUploadImage(ImageSource.camera),
+                onTap: canAddMore
+                    ? () => _pickAndUploadImage(ImageSource.camera)
+                    : null,
               ),
               const SizedBox(width: AppSpacing.s8),
               _CaptureSourceTile(
                 icon: LucideIcons.image,
                 label: strings.gallerySource,
-                onTap: () => _pickAndUploadImage(ImageSource.gallery),
+                onTap: canAddMore
+                    ? () => _pickAndUploadImage(ImageSource.gallery)
+                    : null,
               ),
               const SizedBox(width: AppSpacing.s8),
               _CaptureSourceTile(
                 icon: LucideIcons.mapPin,
                 label: strings.gpsSource,
-                onTap: _fillGpsLocation,
+                onTap: chatState.isModifying ? null : _fillGpsLocation,
               ),
             ],
           ),
@@ -1087,12 +1534,22 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
                     icon: LucideIcons.trash2,
                     label: strings.imageRemove,
                     danger: true,
-                    onTap: () {
-                      ref.read(chatProvider.notifier).removeAttachment(
+                    onTap: () async {
+                      final ok = await ref
+                          .read(chatProvider.notifier)
+                          .removeAttachment(
                             draft.draftId,
                             activePhoto.attId,
                           );
-                      setState(() => _selectedPhotoIdx = 0);
+                      if (!mounted) return;
+                      if (!ok) {
+                        setState(() {
+                          _localFeedback = ref.read(chatProvider).errorBanner ??
+                              'Unable to remove photo.';
+                        });
+                      } else {
+                        setState(() => _selectedPhotoIdx = 0);
+                      }
                     },
                   ),
                 ],
@@ -1106,12 +1563,22 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
                   confidenceLabel: strings.aiConfidenceLabel,
                 ),
               ],
-            ] else if (activePhoto != null && _stagedPhoto != null) ...[
+            ] else if (activePhoto != null && _stagedPhotos.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.s8),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () => setState(() => _stagedPhoto = null),
+                  onPressed: () {
+                    setState(() {
+                      final idx =
+                          activeIdx.clamp(0, _stagedPhotos.length - 1);
+                      _stagedPhotos.removeAt(idx);
+                      _selectedPhotoIdx = _stagedPhotos.isEmpty
+                          ? 0
+                          : (_selectedPhotoIdx.clamp(
+                              0, _stagedPhotos.length - 1));
+                    });
+                  },
                   icon:
                       Icon(LucideIcons.trash2, size: 14, color: colors.danger),
                   label: Text(
@@ -1158,6 +1625,11 @@ class _ModifyDraftScreenState extends ConsumerState<ModifyDraftScreen> {
                 'location' => draft.location,
                 'urgency' => draft.urgency.apiValue,
                 'category' => draft.category,
+                'subcategory' => draft.subcategory,
+                'ward' => draft.ward,
+                'affected_scope' => draft.affectedScope.isNotEmpty
+                    ? draft.affectedScope
+                    : draft.affectedPeopleDisplay,
                 'description' => draft.description,
                 'photos' => '${draft.attachments.length} photos',
                 _ => 'Updated',
@@ -1407,43 +1879,47 @@ class _CaptureSourceTile extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final enabled = onTap != null;
     return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 72),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.s4,
-            vertical: AppSpacing.s8,
-          ),
-          decoration: BoxDecoration(
-            color: colors.surfaceAlt,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: colors.border),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: colors.primary),
-              const SizedBox(height: AppSpacing.s4),
-              Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: context.appText.labelSmall?.copyWith(
-                  color: colors.textPrimary,
-                  fontSize: 10.5,
-                  height: 1.15,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.45,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 72),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s4,
+              vertical: AppSpacing.s8,
+            ),
+            decoration: BoxDecoration(
+              color: colors.surfaceAlt,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(color: colors.border),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 18, color: colors.primary),
+                const SizedBox(height: AppSpacing.s4),
+                Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: context.appText.labelSmall?.copyWith(
+                    color: colors.textPrimary,
+                    fontSize: 10.5,
+                    height: 1.15,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

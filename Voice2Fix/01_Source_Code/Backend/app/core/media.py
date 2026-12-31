@@ -291,3 +291,71 @@ def resolve_local_media_path(filename: str) -> Path:
     if target.parent != uploads_root or not target.is_file():
         raise FileNotFoundError(f"Media file '{filename}' not found.")
     return target
+
+
+def collect_ticket_attachments(db: Session, ticket: Any) -> list[Attachment]:
+    """Return deduplicated Attachment rows linked to a ticket or its originating draft."""
+    rows: list[Attachment] = []
+    seen: set[str] = set()
+    ticket_id = getattr(ticket, "ticket_id", None)
+    draft_id = getattr(ticket, "draft_id", None)
+    if ticket_id:
+        for att in (
+            db.query(Attachment)
+            .filter(Attachment.ticket_id == ticket_id)
+            .order_by(Attachment.created_at.asc())
+            .all()
+        ):
+            if att.att_id not in seen:
+                seen.add(att.att_id)
+                rows.append(att)
+    if draft_id:
+        for att in (
+            db.query(Attachment)
+            .filter(Attachment.draft_id == draft_id)
+            .order_by(Attachment.created_at.asc())
+            .all()
+        ):
+            if att.att_id not in seen:
+                seen.add(att.att_id)
+                rows.append(att)
+    rows.sort(key=lambda a: a.created_at.isoformat() if a.created_at else "")
+    return rows
+
+
+def resolve_attachment_sources(
+    db: Session,
+    ticket: Any,
+    atts: list[Attachment],
+) -> dict[str, str]:
+    """Resolve honest attachment channel provenance from real AuditLog and ownership records."""
+    if not atts:
+        return {}
+    from app.db.models import AuditLog
+
+    refs = [f"attachments/{a.att_id}" for a in atts if a.att_id]
+    wa_refs: set[str] = set()
+    if refs:
+        for row in (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "IMAGE_ATTACHED", AuditLog.output_ref.in_(refs))
+            .all()
+        ):
+            if "whatsapp" in str(row.reasoning or "").lower():
+                wa_refs.add(str(row.output_ref))
+
+    citizen_id = getattr(ticket, "user_id", None)
+    sources: dict[str, str] = {}
+    for att in atts:
+        ref = f"attachments/{att.att_id}"
+        if ref in wa_refs:
+            sources[att.att_id] = "WhatsApp"
+        elif att.work_order_id and att.uploaded_by != citizen_id:
+            sources[att.att_id] = "Field officer"
+        elif att.uploaded_by and citizen_id and att.uploaded_by != citizen_id:
+            sources[att.att_id] = "Staff upload"
+        elif att.draft_id and citizen_id and att.uploaded_by == citizen_id:
+            sources[att.att_id] = "Mobile app"
+        else:
+            sources[att.att_id] = "Citizen upload"
+    return sources

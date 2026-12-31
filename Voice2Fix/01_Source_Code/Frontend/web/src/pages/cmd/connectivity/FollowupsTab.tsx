@@ -56,8 +56,14 @@ export const FollowupsTab: React.FC = () => {
 
   const remindMutation = useMutation({
     mutationFn: (id: string) => sendFollowupReminder(id),
-    onSuccess: () => {
-      toast.success('Follow-up reminder queued.');
+    onSuccess: (res) => {
+      const result = res as { followup?: { status?: string; last_delivery_error?: string | null } } | null;
+      if (result?.followup?.status === 'DELIVERY_FAILED') {
+        const err = result.followup.last_delivery_error || 'Delivery provider rejected the message.';
+        toast.error(`Reminder delivery failed: ${err}`);
+      } else {
+        toast.success('Follow-up reminder queued.');
+      }
       invalidateAll();
     },
     onError: (err) => {

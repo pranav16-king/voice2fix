@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import socket
 import sys
 import threading
@@ -19,9 +20,19 @@ _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from fastapi import FastAPI
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from pymongo.errors import (
+    AutoReconnect,
+    ConnectionFailure,
+    NetworkTimeout,
+    PyMongoError,
+    ServerSelectionTimeoutError,
+)
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agents.predictive.agent import run_predictive_scan
 from app.agents.action.agent import ToolGatewayError
@@ -355,9 +366,163 @@ def create_app() -> FastAPI:
     application.include_router(evidence.router)
     application.include_router(civic_intelligence.router)
 
+    _INTERNAL_ERROR_MSG = "Something went wrong on our side. Please try again in a moment."
+    _UNAVAILABLE_ERROR_MSG = "We are temporarily unable to complete your request. Please try again in a moment."
+    _TIMEOUT_ERROR_MSG = "This is taking longer than expected. Please try again in a moment."
+    _FORBIDDEN_ERROR_MSG = "You do not have permission to perform this action."
+    _BAD_REQUEST_ERROR_MSG = "Please check the details you entered and try again."
+    _TECH_LEAK_RE = re.compile(
+        r"api\s+(?:is\s+)?(?:not\s+)?unreachable|backend|server\s+(?:is\s+)?unreachable|"
+        r"server\s+error|internal\s+server|dioexception|axioserror|network\s+error|"
+        r"failed\s+to\s+fetch|econnrefused|econnreset|etimedout|enotfound|"
+        r"mongodb|pymongo|mongomock|redis|qdrant|groq|gemini|openrouter|\bllm\b|\bbrevo\b|"
+        r"sqlalchemy|psycopg|celery|uvicorn|fastapi|starlette|pydantic|\brbac\b|server-side|"
+        r"stack\s*trace|traceback|\bjson\b|http\s*5\d\d|status\s+code\s+\d+|\bendpoint\b|"
+        r"railway\.app|\brailway\b|localhost|127\.0\.0\.1|10\.0\.2\.2|https?://|wss?://|"
+        r"\b(?:KeyError|ValueError|TypeError|RuntimeError|AttributeError|ConnectionError|"
+        r"TimeoutError|OSError|OperationalError|PyMongoError)\b",
+        re.IGNORECASE,
+    )
+
+    def _safe_error_message(raw: Any, fallback: str) -> str:
+        if not isinstance(raw, str):
+            return fallback
+        cleaned = raw.strip()
+        if not cleaned:
+            return fallback
+        if cleaned.startswith("Value error, "):
+            cleaned = cleaned[len("Value error, "):].strip()
+        if not cleaned or "Traceback (" in cleaned or _TECH_LEAK_RE.search(cleaned):
+            return fallback
+        return cleaned
+
+    def _status_fallback(status_code: int) -> str:
+        if status_code == 400:
+            return _BAD_REQUEST_ERROR_MSG
+        if status_code == 401:
+            return "Your session has expired or your sign-in details are incorrect."
+        if status_code == 403:
+            return _FORBIDDEN_ERROR_MSG
+        if status_code == 404:
+            return "We could not find what you were looking for."
+        if status_code in (408, 504):
+            return _TIMEOUT_ERROR_MSG
+        if status_code == 422:
+            return "Please check the highlighted fields and try again."
+        if status_code == 429:
+            return "Too many requests right now. Please wait a moment and try again."
+        if status_code == 503:
+            return _UNAVAILABLE_ERROR_MSG
+        if status_code >= 500:
+            return _INTERNAL_ERROR_MSG
+        return _BAD_REQUEST_ERROR_MSG
+
     @application.exception_handler(ToolGatewayError)
-    async def _gateway_refusal(_request, exc: ToolGatewayError):
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code})
+    async def _gateway_refusal(_request: Request, exc: ToolGatewayError):
+        fallback = _status_fallback(exc.status_code)
+        detail = fallback if exc.status_code >= 500 else _safe_error_message(exc.message, fallback)
+        if detail != exc.message:
+            logger.warning("Sanitized ToolGatewayError (%s %s): %s", exc.status_code, exc.code, exc.message)
+        return JSONResponse(status_code=exc.status_code, content={"detail": detail, "code": exc.code})
+
+    @application.exception_handler(RequestValidationError)
+    async def _validation_error_handler(_request: Request, exc: RequestValidationError):
+        sanitized_errors: list[dict[str, Any]] = []
+        for item in exc.errors():
+            raw_msg = str(item.get("msg", "")).strip()
+            msg = _safe_error_message(raw_msg, "Please enter a valid value.")
+            sanitized_errors.append(
+                {
+                    "loc": list(item.get("loc", ())),
+                    "msg": msg,
+                    "type": str(item.get("type", "validation_error")),
+                }
+            )
+        return JSONResponse(status_code=422, content={"detail": sanitized_errors})
+
+    @application.exception_handler(StarletteHTTPException)
+    async def _http_exception_handler(request: Request, exc: StarletteHTTPException):
+        headers = getattr(exc, "headers", None)
+        if exc.status_code >= 500:
+            logger.warning(
+                "Sanitized HTTP %s on %s %s: %s",
+                exc.status_code,
+                request.method,
+                request.url.path,
+                exc.detail,
+            )
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": _status_fallback(exc.status_code)},
+                headers=headers,
+            )
+        if isinstance(exc.detail, str):
+            detail = _safe_error_message(exc.detail, _status_fallback(exc.status_code))
+            if detail != exc.detail:
+                logger.warning(
+                    "Sanitized HTTP %s detail on %s %s: %s",
+                    exc.status_code,
+                    request.method,
+                    request.url.path,
+                    exc.detail,
+                )
+            return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=headers)
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=headers)
+
+    @application.exception_handler(PyMongoError)
+    async def _mongo_exception_handler(request: Request, exc: PyMongoError):
+        is_conn_issue = isinstance(
+            exc,
+            (AutoReconnect, ConnectionFailure, NetworkTimeout, ServerSelectionTimeoutError),
+        )
+        logger.exception("Database failure on %s %s", request.method, request.url.path)
+        if is_conn_issue:
+            return JSONResponse(
+                status_code=503,
+                content={"detail": _UNAVAILABLE_ERROR_MSG, "code": "SERVICE_UNAVAILABLE"},
+            )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": _INTERNAL_ERROR_MSG, "code": "INTERNAL_ERROR"},
+        )
+
+    @application.exception_handler(httpx.HTTPError)
+    async def _upstream_http_error_handler(request: Request, exc: httpx.HTTPError):
+        logger.warning("Upstream request failure on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+        if isinstance(exc, httpx.TimeoutException):
+            return JSONResponse(
+                status_code=504,
+                content={"detail": _TIMEOUT_ERROR_MSG, "code": "TIMEOUT"},
+            )
+        status_code = 503 if isinstance(exc, httpx.ConnectError) else 502
+        return JSONResponse(
+            status_code=status_code,
+            content={"detail": _UNAVAILABLE_ERROR_MSG, "code": "SERVICE_UNAVAILABLE"},
+        )
+
+    @application.exception_handler(TimeoutError)
+    async def _timeout_error_handler(request: Request, _exc: TimeoutError):
+        logger.warning("Timeout on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=504,
+            content={"detail": _TIMEOUT_ERROR_MSG, "code": "TIMEOUT"},
+        )
+
+    @application.exception_handler(ConnectionError)
+    async def _connection_error_handler(request: Request, _exc: ConnectionError):
+        logger.warning("Connection failure on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": _UNAVAILABLE_ERROR_MSG, "code": "SERVICE_UNAVAILABLE"},
+        )
+
+    @application.exception_handler(Exception)
+    async def _unhandled_exception_handler(request: Request, _exc: Exception):
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": _INTERNAL_ERROR_MSG, "code": "INTERNAL_ERROR"},
+        )
 
     _health_lock = threading.Lock()
     _health_cache: dict[str, Any] = {"ts": 0.0, "payload": None}

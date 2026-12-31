@@ -264,11 +264,11 @@ class AppStrings {
   String get errCodeInvalid => _t('Enter the complete verification code from your email');
 
   // Common & Errors
-  String get errNetwork => _t('Unable to connect to the server. Check your connection and try again.');
+  String get errNetwork => _t('Unable to connect right now. Please check your internet connection and try again.');
 
-  String get errTimeout => _t('Request timed out. Please try again.');
+  String get errTimeout => _t('This is taking longer than expected. Please try again in a moment.');
 
-  String get errUnexpected => _t('Something went wrong. Please try again.');
+  String get errUnexpected => _t('Something went wrong. Please try again in a moment.');
 
   String get closeLabel => _t('Close');
   String get backLabel => _t('Back');
@@ -510,7 +510,7 @@ class AppStrings {
   String get resetPasswordSubtitle => _t('Send a 6-digit verification token to your email');
   String get currentPasswordLabel => _t('Current password');
   String get newEmailLabel => _t('New email address');
-  String get emailUpdatedSuccess => _t('Email updated and notification sent via Brevo');
+  String get emailUpdatedSuccess => _t('Email updated and confirmation sent to your inbox');
   String get searchHistoryHint => _t('Search complaints by ID or location');
   String get notificationChannelsTitle => _t('Notification channels');
   String get pushAlerts =>
@@ -891,9 +891,9 @@ class AppStrings {
     'Accept the Terms & Conditions and Privacy Policy to continue',
     'Verification code is required',
     'Enter the complete verification code from your email',
-    'Unable to connect to the server. Check your connection and try again.',
-    'Request timed out. Please try again.',
-    'Something went wrong. Please try again.',
+    'Unable to connect right now. Please check your internet connection and try again.',
+    'This is taking longer than expected. Please try again in a moment.',
+    'Something went wrong. Please try again in a moment.',
     'Close',
     'Back',
     'Language',
@@ -1036,7 +1036,7 @@ class AppStrings {
     'Send a 6-digit verification token to your email',
     'Current password',
     'New email address',
-    'Email updated and notification sent via Brevo',
+    'Email updated and confirmation sent to your inbox',
     'Search complaints by ID or location',
     'Notification channels',
     'In-app & Push',

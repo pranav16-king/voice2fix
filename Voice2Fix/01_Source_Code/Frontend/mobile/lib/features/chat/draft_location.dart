@@ -11,11 +11,19 @@ class DraftLocation {
   final String locality;
   final double? latitude;
   final double? longitude;
-  String get label => {locality, taluka}.where((s) => s.isNotEmpty).join(', ');
+  String get label {
+    final l = locality.trim();
+    final t = taluka.trim();
+    return <String>{if (l.isNotEmpty) l, if (t.isNotEmpty) t}.join(', ');
+  }
+
   Map<String, dynamic> get fields => {
-        'broad_location_taluka': taluka,
-        'broad_location_locality': locality,
-        if (latitude != null && longitude != null) ...{
+        'broad_location_taluka': taluka.trim(),
+        'broad_location_locality': locality.trim(),
+        if (latitude != null &&
+            longitude != null &&
+            latitude!.isFinite &&
+            longitude!.isFinite) ...{
           'latitude': latitude,
           'longitude': longitude,
         }
@@ -48,6 +56,7 @@ class _LocationSheetState extends State<_LocationSheet> {
   late final taluka = TextEditingController(text: widget.taluka);
   late final locality = TextEditingController(text: widget.locality);
   bool busy = false;
+  bool geocodeEmpty = false;
   double? lat, lon;
   LocationCaptureIssue? issue;
   String tr(String en, String hi, String mr) =>
@@ -71,13 +80,19 @@ class _LocationSheetState extends State<_LocationSheet> {
   }
 
   Future<void> detect() async {
+    if (busy) return;
     setState(() {
       busy = true;
       issue = null;
+      geocodeEmpty = false;
     });
     try {
       final position = await widget.hardware.getCurrentPosition();
       if (!mounted) return;
+      if (!position.latitude.isFinite || !position.longitude.isFinite) {
+        issue = LocationCaptureIssue.unavailable;
+        return;
+      }
       lat = position.latitude;
       lon = position.longitude;
       Map<String, String?>? labels;
@@ -91,8 +106,16 @@ class _LocationSheetState extends State<_LocationSheet> {
         // Keep the GPS fix. Android's geocoder may be absent or offline.
       }
       if (!mounted) return;
-      taluka.text = labels?['taluka'] ?? '';
-      locality.text = labels?['locality'] ?? '';
+      final resolvedTaluka = (labels?['taluka'] ?? '').trim();
+      final resolvedLocality = (labels?['locality'] ?? '').trim();
+      if (resolvedTaluka.isNotEmpty) {
+        taluka.text = resolvedTaluka;
+      }
+      if (resolvedLocality.isNotEmpty) {
+        locality.text = resolvedLocality;
+      } else {
+        geocodeEmpty = true;
+      }
     } on LocationCaptureException catch (e) {
       issue = e.issue;
     } finally {
@@ -120,10 +143,15 @@ class _LocationSheetState extends State<_LocationSheet> {
           'GPS unavailable. Retry or enter the place below.',
           'GPS उपलब्ध नहीं है। पता लिखें।',
           'GPS उपलब्ध नाही. पत्ता लिहा.'),
-      null => tr(
-          'Check the taluka and locality before saving.',
-          'सहेजने से पहले तहसील और इलाका जाँचें।',
-          'जतन करण्यापूर्वी तालुका आणि परिसर तपासा.'),
+      null => (geocodeEmpty && locality.text.trim().isEmpty)
+          ? tr(
+              'GPS captured. Address lookup unavailable — enter the locality below.',
+              'GPS मिल गया। पता उपलब्ध नहीं है — नीचे इलाका लिखें।',
+              'GPS मिळाला. पत्ता उपलब्ध नाही — खाली परिसर लिहा.')
+          : tr(
+              'Check the taluka and locality before saving.',
+              'सहेजने से पहले तहसील और इलाका जाँचें।',
+              'जतन करण्यापूर्वी तालुका आणि परिसर तपासा.'),
     };
     return SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -143,10 +171,14 @@ class _LocationSheetState extends State<_LocationSheet> {
                 issue == LocationCaptureIssue.deniedForever)
               TextButton(
                   onPressed: () async {
-                    if (issue == LocationCaptureIssue.serviceDisabled) {
-                      await widget.hardware.openLocationSettings();
-                    } else {
-                      await widget.hardware.openAppSettings();
+                    try {
+                      if (issue == LocationCaptureIssue.serviceDisabled) {
+                        await widget.hardware.openLocationSettings();
+                      } else {
+                        await widget.hardware.openAppSettings();
+                      }
+                    } catch (_) {
+                      // Platform settings intent may be unavailable on desktop/web.
                     }
                   },
                   child: Text(

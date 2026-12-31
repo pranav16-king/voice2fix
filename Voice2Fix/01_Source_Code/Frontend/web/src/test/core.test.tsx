@@ -134,4 +134,84 @@ describe('Voice2Fix Web Core Phase 1', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
     expect(pwInput.type).toBe('text');
   });
+
+  it('auto-fills Department Officer Login email cleanly on department selection', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url.includes('/auth/setup-status')) {
+        return {
+          data: { users_count: 2, staff_initialized: true, departments_count: 3, categories_count: 1 },
+        };
+      }
+      if (url.includes('/directory/departments')) {
+        return {
+          data: {
+            departments: [
+              {
+                department_id: 'D001',
+                department_name: 'Public Works Department',
+                contact_email: 'pwd.desk@nanded.gov.in',
+              },
+              {
+                department_id: 'D002',
+                department_name: 'Water Supply Department',
+                contact_email: 'water.desk@nanded.gov.in',
+              },
+              {
+                department_id: 'D003',
+                department_name: 'Sanitation Department',
+                contact_email: '',
+              },
+            ],
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <TranslatorProvider>
+            <App />
+          </TranslatorProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Department Officer Login' }));
+    const select = (await screen.findByLabelText(/Select department/)) as HTMLSelectElement;
+    const emailInput = screen.getByLabelText('Email address') as HTMLInputElement;
+
+    expect(getSpy).toHaveBeenCalledWith('/directory/departments', { params: { for_login: true } });
+
+    // 1. Selecting a department auto-fills its email
+    fireEvent.change(select, { target: { value: 'D001' } });
+    expect(emailInput.value).toBe('pwd.desk@nanded.gov.in');
+
+    // 2. Switching departments updates the email cleanly
+    fireEvent.change(select, { target: { value: 'D002' } });
+    expect(emailInput.value).toBe('water.desk@nanded.gov.in');
+
+    // 3. Switching to a department with no email clears auto-filled email without inventing one
+    fireEvent.change(select, { target: { value: 'D003' } });
+    expect(emailInput.value).toBe('');
+
+    // 4. Clearing selection clears previously auto-filled email
+    fireEvent.change(select, { target: { value: 'D001' } });
+    expect(emailInput.value).toBe('pwd.desk@nanded.gov.in');
+    fireEvent.change(select, { target: { value: '' } });
+    expect(emailInput.value).toBe('');
+
+    // 5. Clearing selection does not wipe a manually typed email
+    fireEvent.change(select, { target: { value: 'D001' } });
+    expect(emailInput.value).toBe('pwd.desk@nanded.gov.in');
+    fireEvent.change(emailInput, { target: { value: 'manual.officer@nanded.gov.in' } });
+    fireEvent.change(select, { target: { value: '' } });
+    expect(emailInput.value).toBe('manual.officer@nanded.gov.in');
+
+    // 6. Selecting a department with no email preserves a manually typed email
+    fireEvent.change(select, { target: { value: 'D003' } });
+    expect(emailInput.value).toBe('manual.officer@nanded.gov.in');
+  });
 });

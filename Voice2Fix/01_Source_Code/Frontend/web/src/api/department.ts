@@ -217,6 +217,22 @@ export async function fetchDepartments(): Promise<Department[]> {
   return list.map(normalizeDepartment);
 }
 
+export async function fetchLoginDepartments(): Promise<Department[]> {
+  const { data } = await apiClient.get<
+    RawDepartmentRecord[] | { departments?: RawDepartmentRecord[]; items?: RawDepartmentRecord[] }
+  >('/directory/departments', { params: { for_login: true } });
+
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.departments)
+      ? data.departments
+      : Array.isArray(data?.items)
+        ? data.items
+        : [];
+
+  return list.map(normalizeDepartment);
+}
+
 export async function updateDepartmentEmail(
   departmentId: string,
   email: string,

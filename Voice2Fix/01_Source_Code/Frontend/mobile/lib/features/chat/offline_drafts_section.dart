@@ -32,7 +32,9 @@ class OfflineDraftsSection extends ConsumerWidget {
         drafts.isEmpty &&
         pending.isEmpty &&
         (reliability.deleteMessage == null ||
-            reliability.deleteMessage!.trim().isEmpty)) {
+            reliability.deleteMessage!.trim().isEmpty) &&
+        (reliability.statusMessage == null ||
+            reliability.statusMessage!.trim().isEmpty)) {
       return const SizedBox.shrink();
     }
 
@@ -47,6 +49,16 @@ class OfflineDraftsSection extends ConsumerWidget {
           FeedbackBanner(
             message: reliability.deleteMessage!,
             type: FeedbackBannerType.info,
+          ),
+          const SizedBox(height: AppSpacing.s12),
+        ],
+        if (pending.isEmpty &&
+            reliability.connectionStatus == ConnectionStatus.online &&
+            reliability.statusMessage != null &&
+            reliability.statusMessage!.trim().isNotEmpty) ...[
+          FeedbackBanner(
+            message: reliability.statusMessage!,
+            type: FeedbackBannerType.success,
           ),
           const SizedBox(height: AppSpacing.s12),
         ],

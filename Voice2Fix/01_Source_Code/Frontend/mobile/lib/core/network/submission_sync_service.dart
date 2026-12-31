@@ -157,9 +157,16 @@ class SubmissionSyncService {
     PendingSubmissionRecord initial,
   ) async {
     final latest = await _store.getPendingByIdempotencyKey(
-          initial.idempotencyKey,
-        ) ??
-        initial;
+      initial.idempotencyKey,
+    );
+    if (latest == null) {
+      final draft = await _store.getDraft(initial.draftId);
+      return SubmissionSyncResult(
+        confirmed: false,
+        status: draft?.submissionStatus ?? GrievanceReliabilityStatus.draftSaved,
+        message: 'Pending submission was already cleared or not found.',
+      );
+    }
 
     // Never submit another user's queued draft under the current account's JWT.
     final activeUserId = _activeUserIdProvider?.call();

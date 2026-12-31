@@ -488,6 +488,41 @@ class GrievanceDraft {
       return fallback;
     }
 
+    bool hasAnyKey(List<String> keys) =>
+        keys.any((k) => json.containsKey(k) || payload.containsKey(k));
+
+    String pickClearableStr(List<String> keys, String fallback) {
+      for (final k in keys) {
+        if (json.containsKey(k)) {
+          return json[k]?.toString().trim() ?? '';
+        }
+        if (payload.containsKey(k)) {
+          return payload[k]?.toString().trim() ?? '';
+        }
+      }
+      return fallback;
+    }
+
+    double? parseFiniteDouble(dynamic raw) {
+      if (raw is num) {
+        final v = raw.toDouble();
+        return v.isFinite ? v : null;
+      }
+      final s = raw?.toString().trim() ?? '';
+      if (s.isEmpty) return null;
+      final v = double.tryParse(s);
+      return (v != null && v.isFinite) ? v : null;
+    }
+
+    final incomingDraftId = pickStr(<String>['draft_id', 'id'], '');
+    // Only inherit fallback fields/history/attachments from the same draft ID.
+    final effPrev = (previous != null &&
+            (incomingDraftId.isEmpty ||
+                previous.draftId.isEmpty ||
+                previous.draftId == incomingDraftId))
+        ? previous
+        : null;
+
     String extractLocation() {
       final rawLoc = json['location'] ??
           payload['location'] ??
@@ -501,7 +536,7 @@ class GrievanceDraft {
         ].where((s) => s.trim().isNotEmpty).toList();
         if (parts.isNotEmpty) return parts.join(', ');
       }
-      return previous?.location ?? '';
+      return effPrev?.location ?? '';
     }
 
     final rawMissing = json['missing_details'] ??
@@ -522,6 +557,8 @@ class GrievanceDraft {
             .toList()
         : const <String>[];
 
+    final hasAttachmentsField =
+        json.containsKey('attachments') && json['attachments'] is List;
     final rawAtts = json['attachments'];
     final atts = <DraftAttachment>[];
     if (rawAtts is List) {
@@ -544,16 +581,15 @@ class GrievanceDraft {
 
     final newVersion = (json['version'] is num)
         ? (json['version'] as num).toInt()
-        : (previous?.version ?? 1);
+        : (effPrev?.version ?? 1);
     final newLocation = extractLocation();
     final newCategoryId = (json['category_id'] ?? payload['category_id'])?.toString();
     final validLeaf = newCategoryId != null &&
         newCategoryId.isNotEmpty &&
         newCategoryId != 'UNMAPPED';
     final sameLeaf = validLeaf &&
-        previous != null &&
-        previous.categoryId == newCategoryId &&
-        previous.draftId == json['draft_id'];
+        effPrev != null &&
+        effPrev.categoryId == newCategoryId;
     // Older servers put the resolved department only on the enclosing turn.
     final turnDepartment = validLeaf && analysis != null && analysis['category_id'] == newCategoryId
         ? (analysis['department']?.toString().trim() ?? '')
@@ -567,13 +603,13 @@ class GrievanceDraft {
         : turnDepartment.isNotEmpty
             ? turnDepartment
             : pickStr(['responsible_department', 'department'],
-                matchingDepartment ?? (sameLeaf ? previous.department : ''));
+                matchingDepartment ?? (sameLeaf ? effPrev.department : ''));
     final newCategory = pickStr(
       <String>['category', 'suggested_category'],
-      sameLeaf ? previous.category : '',
+      sameLeaf ? effPrev.category : '',
     );
     final newUrgency = DraftUrgencyX.fromRaw(
-      pickStr(<String>['urgency'], previous?.urgency.apiValue ?? 'MEDIUM'),
+      pickStr(<String>['urgency'], effPrev?.urgency.apiValue ?? 'MEDIUM'),
     );
     final rawPriority = pickStr(
       <String>['priority', 'priority_band'],
@@ -595,46 +631,44 @@ class GrievanceDraft {
         ? DraftUrgencyX.fromRaw(resolvedPriorityStr)
         : null;
     final rawPriScore = json['priority_score'] ?? snap['priority_score'];
-    final newPriorityScore = rawPriScore is num
-        ? rawPriScore.toDouble()
-        : double.tryParse(rawPriScore?.toString() ?? '') ??
-            previous?.priorityScore;
+    final newPriorityScore = parseFiniteDouble(rawPriScore) ??
+        effPrev?.priorityScore;
     final rawReasons = json['priority_reasons'] ?? snap['priority_reasons'];
     final newReasons = rawReasons is List
         ? rawReasons.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
-        : (previous?.priorityReasons ?? const <String>[]);
+        : (effPrev?.priorityReasons ?? const <String>[]);
     final rawUnknowns = json['unknown_factors'] ?? snap['unknown_factors'];
     final newUnknowns = rawUnknowns is List
         ? rawUnknowns.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
-        : (previous?.unknownFactors ?? const <String>[]);
+        : (effPrev?.unknownFactors ?? const <String>[]);
     final newDesc = pickStr(
       <String>['description', 'verbatim_text', 'original_text'],
-      previous?.description ?? '',
+      effPrev?.description ?? '',
     );
 
-    final prevDiffs = <String, String>{...?(previous?.previousValues)};
+    final prevDiffs = <String, String>{...?(effPrev?.previousValues)};
     final computedChanged = <String>[...changed];
-    if (previous != null) {
-      if (newLocation != previous.location && newLocation.isNotEmpty) {
-        prevDiffs['location'] = previous.location;
+    if (effPrev != null) {
+      if (newLocation != effPrev.location && newLocation.isNotEmpty) {
+        prevDiffs['location'] = effPrev.location;
         if (!computedChanged.contains('location')) {
           computedChanged.add('location');
         }
       }
-      if (newUrgency != previous.urgency) {
-        prevDiffs['urgency'] = previous.urgency.apiValue;
+      if (newUrgency != effPrev.urgency) {
+        prevDiffs['urgency'] = effPrev.urgency.apiValue;
         if (!computedChanged.contains('urgency')) {
           computedChanged.add('urgency');
         }
       }
-      if (newCategory != previous.category) {
-        prevDiffs['category'] = previous.category;
+      if (newCategory != effPrev.category) {
+        prevDiffs['category'] = effPrev.category;
         if (!computedChanged.contains('category')) {
           computedChanged.add('category');
         }
       }
-      if (newDesc != previous.description && newDesc.isNotEmpty) {
-        prevDiffs['description'] = previous.description;
+      if (newDesc != effPrev.description && newDesc.isNotEmpty) {
+        prevDiffs['description'] = effPrev.description;
         if (!computedChanged.contains('description')) {
           computedChanged.add('description');
         }
@@ -643,60 +677,66 @@ class GrievanceDraft {
 
     final finalVersions = versions.isNotEmpty
         ? versions
-        : (previous?.versions ?? const <DraftVersionEntry>[]);
+        : (effPrev?.versions ?? const <DraftVersionEntry>[]);
     final resolvedLanguage = pickStr(
       <String>['language', 'detected_language'],
-      previous?.language ?? 'en',
+      effPrev?.language ?? 'en',
     );
     final resolvedConfirmedLanguage = pickStr(
       <String>['confirmed_speech_language', 'draft_language', 'language'],
-      previous?.confirmedLanguage.isNotEmpty == true
-          ? previous!.confirmedLanguage
+      effPrev?.confirmedLanguage.isNotEmpty == true
+          ? effPrev!.confirmedLanguage
           : resolvedLanguage,
     );
+    final rawConfidence = json['confidence'] ?? payload['confidence'];
+    final resolvedConfidence =
+        parseFiniteDouble(rawConfidence) ?? (effPrev?.confidence ?? 0.0);
 
     return GrievanceDraft(
-      draftId: pickStr(<String>['draft_id', 'id'], previous?.draftId ?? ''),
-      sessionId: pickStr(<String>['session_id'], previous?.sessionId ?? ''),
+      draftId: incomingDraftId.isNotEmpty
+          ? incomingDraftId
+          : (effPrev?.draftId ?? ''),
+      sessionId: pickStr(<String>['session_id'], effPrev?.sessionId ?? ''),
       version: newVersion,
-      status: pickStr(<String>['status'], previous?.status ?? 'DRAFT'),
+      status: pickStr(<String>['status'], effPrev?.status ?? 'DRAFT'),
       language: resolvedLanguage,
       categoryId: newCategoryId,
       department: department,
       category: newCategory,
       subcategory: pickStr(<String>['subcategory', 'suggested_subcategory'],
-          sameLeaf ? previous.subcategory : ''),
+          sameLeaf ? effPrev.subcategory : ''),
       description: newDesc,
       descriptionEn: pickStr(
           <String>['description_en', 'normalized_english_translation'],
           newDesc),
       location: newLocation,
-      latitude: double.tryParse(pickStr(['latitude'])),
-      longitude: double.tryParse(pickStr(['longitude'])),
-      broadLocationTaluka: pickStr(
+      latitude: parseFiniteDouble(json['latitude'] ?? payload['latitude']),
+      longitude: parseFiniteDouble(json['longitude'] ?? payload['longitude']),
+      broadLocationTaluka: pickClearableStr(
         <String>['broad_location_taluka', 'taluka'],
-        previous?.broadLocationTaluka ?? '',
+        effPrev?.broadLocationTaluka ?? '',
       ),
-      broadLocationLocality: pickStr(
+      broadLocationLocality: pickClearableStr(
         <String>['broad_location_locality', 'locality'],
-        previous?.broadLocationLocality ?? '',
+        effPrev?.broadLocationLocality ?? '',
       ),
-      ward: pickStr(<String>['ward', 'ward_estimated'], previous?.ward ?? ''),
+      ward: pickClearableStr(
+        <String>['ward', 'ward_estimated'],
+        effPrev?.ward ?? '',
+      ),
       urgency: newUrgency,
       missingDetails: missing,
       photoDeclined: json['photo_declined'] == true ||
           payload['photo_declined'] == true ||
-          (previous?.photoDeclined == true && atts.isEmpty),
+          (effPrev?.photoDeclined == true && atts.isEmpty),
       isPossiblySensitive: json['is_possibly_sensitive'] == true ||
           payload['is_possibly_sensitive'] == true,
-      confidence: (json['confidence'] is num)
-          ? (json['confidence'] as num).toDouble()
-          : (payload['confidence'] is num)
-              ? (payload['confidence'] as num).toDouble()
-              : (previous?.confidence ?? 0.0),
-      attachments: atts.isNotEmpty
+      confidence: resolvedConfidence,
+      attachments: hasAttachmentsField
           ? atts
-          : (previous?.attachments ?? const <DraftAttachment>[]),
+          : (atts.isNotEmpty
+              ? atts
+              : (effPrev?.attachments ?? const <DraftAttachment>[])),
       changedFields: computedChanged,
       previousValues: prevDiffs,
       versions: finalVersions,
@@ -708,7 +748,10 @@ class GrievanceDraft {
             (durObj['display'] ?? '').toString().trim().isNotEmpty) {
           return durObj['display'].toString().trim();
         }
-        return pickStr(<String>['duration_text'], previous?.durationText ?? '');
+        return pickClearableStr(
+          <String>['duration_text'],
+          effPrev?.durationText ?? '',
+        );
       }(),
       issueDurationOriginal: () {
         final durObj = json['issue_duration'] ??
@@ -717,7 +760,7 @@ class GrievanceDraft {
         if (durObj is Map<String, dynamic>) {
           return (durObj['original_text'] ?? '').toString().trim();
         }
-        return previous?.issueDurationOriginal ?? '';
+        return effPrev?.issueDurationOriginal ?? '';
       }(),
       issueDurationIsApprox: () {
         final durObj = json['issue_duration'] ??
@@ -726,7 +769,7 @@ class GrievanceDraft {
         if (durObj is Map<String, dynamic>) {
           return durObj['is_approximate'] == true;
         }
-        return previous?.issueDurationIsApprox ?? false;
+        return effPrev?.issueDurationIsApprox ?? false;
       }(),
       affectedPeopleDisplay: () {
         final pObj = json['affected_people'] ??
@@ -750,46 +793,52 @@ class GrievanceDraft {
             return '${approx ? 'Approximately ' : ''}$n ${n == 1 ? 'person' : 'people'}';
           }
         }
-        return previous?.affectedPeopleDisplay ?? '';
+        if (hasAnyKey(const <String>['affected_people'])) {
+          return '';
+        }
+        return effPrev?.affectedPeopleDisplay ?? '';
       }(),
       affectedHouseholdsCount: () {
         final rawHh = json['affected_households'] ??
             payload['affected_households'] ??
             snap['affected_households'];
-        if (rawHh is num && rawHh > 0) return rawHh.toInt();
+        if (rawHh is num && rawHh.isFinite && rawHh > 0) return rawHh.toInt();
         final parsed = int.tryParse(rawHh?.toString().trim() ?? '');
         if (parsed != null && parsed > 0) return parsed;
-        return previous?.affectedHouseholdsCount;
+        if (hasAnyKey(const <String>['affected_households'])) {
+          return null;
+        }
+        return effPrev?.affectedHouseholdsCount;
       }(),
-      affectedHouseholdsUnit: pickStr(
+      affectedHouseholdsUnit: pickClearableStr(
         <String>['affected_households_unit'],
         snap['affected_households_unit']?.toString() ??
-            previous?.affectedHouseholdsUnit ??
+            effPrev?.affectedHouseholdsUnit ??
             '',
       ),
-      affectedScope: pickStr(
+      affectedScope: pickClearableStr(
         <String>['affected_scope'],
-        snap['affected_scope']?.toString() ?? previous?.affectedScope ?? '',
+        snap['affected_scope']?.toString() ?? effPrev?.affectedScope ?? '',
       ),
-      affectedHouseholds: pickStr(
+      affectedHouseholds: pickClearableStr(
         <String>['affected_scope', 'affected_households'],
-        previous?.affectedHouseholds ?? '',
+        effPrev?.affectedHouseholds ?? '',
       ),
       verbatimTranscript: pickStr(
         <String>['verbatim_transcript'],
-        previous?.verbatimTranscript ?? '',
+        effPrev?.verbatimTranscript ?? '',
       ),
       correctedTranscript: pickStr(
         <String>['corrected_transcript'],
-        previous?.correctedTranscript ?? '',
+        effPrev?.correctedTranscript ?? '',
       ),
       confirmedLanguage: resolvedConfirmedLanguage,
-      district: pickStr(<String>['district'], previous?.district ?? ''),
-      landmark: pickStr(<String>['landmark'], previous?.landmark ?? ''),
-      street: pickStr(<String>['street'], previous?.street ?? ''),
+      district: pickStr(<String>['district'], effPrev?.district ?? ''),
+      landmark: pickStr(<String>['landmark'], effPrev?.landmark ?? ''),
+      street: pickStr(<String>['street'], effPrev?.street ?? ''),
       conversationState: pickStr(
         <String>['conversation_state'],
-        previous?.conversationState ?? 'COLLECTING_DETAILS',
+        effPrev?.conversationState ?? 'COLLECTING_DETAILS',
       ),
       canSubmit: json['can_submit'] is bool
           ? json['can_submit'] as bool
@@ -797,8 +846,9 @@ class GrievanceDraft {
       readyForReview: json['ready_for_review'] == true,
       instructionCount: (json['instruction_count'] is num)
           ? (json['instruction_count'] as num).toInt()
-          : (previous?.instructionCount ?? 0),
-      memorySummary: pickStr(<String>['memory_summary'], previous?.memorySummary ?? ''),
+          : (effPrev?.instructionCount ?? 0),
+      memorySummary:
+          pickStr(<String>['memory_summary'], effPrev?.memorySummary ?? ''),
       priority: newPriority,
       priorityScore: newPriorityScore,
       severity: pickStr(<String>['severity'], snap['severity']?.toString() ?? ''),

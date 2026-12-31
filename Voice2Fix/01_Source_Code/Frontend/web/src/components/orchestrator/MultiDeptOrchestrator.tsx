@@ -17,12 +17,17 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { getApiErrorMessage } from '../../api/client';
+import { fetchDepartments } from '../../api/department';
 import {
   addGrievanceIssue,
+  analyzeTicketImages,
   applyOrchestrationPolicy,
+  fetchDepartmentOfficers,
   getPolicyHistory,
   rollbackOrchestrationPolicy,
   approveRouting,
@@ -36,6 +41,7 @@ import {
   uploadWorkOrderEvidence,
   verifyWorkOrder,
   assignWorkOrder,
+  type CollectedAttachment,
   type PolicyApplyResult,
   type PolicyPreviewResult,
   type SimulationResult,
@@ -47,6 +53,8 @@ import { useAuthStore } from '../../store/auth';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
 import { ErrorBanner } from '../cmd/CommandPrimitives';
+import { AuthImage } from '../evidence/shared';
+import { AfterComparisonBlock, BeforeAnalysisBlock } from '../evidence/VisionAnalysisBlocks';
 import { PolicyFieldBuilder } from './PolicyFieldBuilder';
 import { Button, Card, SkeletonCard, StatusChip, type StatusTone } from '../ui/Primitives';
 
@@ -304,6 +312,25 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
     retry: false,
   });
 
+  const isAssignOpen = activeWoAction.mode === 'assign';
+  const departmentsQuery = useQuery({
+    queryKey: ['orchestrator-departments'],
+    queryFn: () => fetchDepartments(),
+    enabled: isAssignOpen,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const officersQuery = useQuery({
+    queryKey: ['orchestrator-officers', assignDeptId],
+    queryFn: ({ signal }) => fetchDepartmentOfficers(assignDeptId, signal),
+    enabled: isAssignOpen && Boolean(assignDeptId),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const [analyzingImages, setAnalyzingImages] = useState(false);
+
   const policyObject = useMemo(() => {
     const raw = policyQuery.data;
     if (!raw) return null;
@@ -332,6 +359,29 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
     }
     return map;
   }, [data?.evidence]);
+
+  const collectedAttachments = useMemo(
+    () => (Array.isArray(data?.attachments) ? data.attachments : []),
+    [data?.attachments],
+  );
+
+  const attachmentsByWo = useMemo(() => {
+    const map = new Map<string, CollectedAttachment[]>();
+    const wos = Array.isArray(data?.work_orders) ? data.work_orders : [];
+    const woIds = new Set(wos.map((w) => w.work_order_id));
+    const fallbackWoId =
+      wos.find((w) => w.department_id === data?.lead_department_id)?.work_order_id ??
+      wos[0]?.work_order_id ??
+      '';
+    for (const att of collectedAttachments) {
+      const targetId = att.work_order_id && woIds.has(att.work_order_id) ? att.work_order_id : fallbackWoId;
+      if (!targetId) continue;
+      const list = map.get(targetId) ?? [];
+      list.push(att);
+      map.set(targetId, list);
+    }
+    return map;
+  }, [collectedAttachments, data?.lead_department_id, data?.work_orders]);
 
   const woById = useMemo(
     () => new Map((data?.work_orders ?? []).map((wo) => [wo.work_order_id, wo])),
@@ -391,6 +441,30 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
     onChanged?.();
   };
 
+  const handleAnalyzeImages = async () => {
+    setAnalyzingImages(true);
+    setActionError('');
+    try {
+      const res = await analyzeTicketImages(ticketId);
+      if (res.vision_offline) {
+        toast.warning('Photo analysis service is temporarily unavailable; saved basic image details.');
+      } else {
+        const parts = [
+          res.before_analyzed ? `${res.before_analyzed_count ?? 1} citizen photo(s)` : '',
+          res.after_analyzed ? 'work comparison' : '',
+        ].filter(Boolean);
+        toast.success(`AI analysis updated (${parts.join(' + ') || 'images checked'}).`);
+      }
+      await refreshAll();
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Could not analyze attached images.');
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setAnalyzingImages(false);
+    }
+  };
+
   const runAction = async (fn: () => Promise<unknown>, successMsg: string, onSuccess?: () => void) => {
     setBusy(true);
     setActionError('');
@@ -437,9 +511,9 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
       }
       setPolicyError('');
       return parsed as Record<string, unknown>;
-    } catch (err) {
+    } catch {
       setPolicyError(
-        err instanceof Error ? `Invalid JSON: ${err.message}` : 'Invalid policy JSON.',
+        'The policy format is invalid. Please check your commas, quotes, and brackets.',
       );
       return null;
     }
@@ -1068,6 +1142,8 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
                 const blockers = Array.isArray(wo.blocked_by) ? wo.blocked_by : [];
                 const isBlocked = blockers.length > 0 || statusUpper === 'BLOCKED';
                 const evList = evidenceByWo.get(wo.work_order_id) ?? [];
+                const linkedAtts = attachmentsByWo.get(wo.work_order_id) ?? [];
+                const totalEvCount = evList.length + linkedAtts.length;
                 const isDeptOwner =
                   role === 'department' &&
                   Boolean(user?.department_id) &&
@@ -1164,7 +1240,7 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
                           className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] border border-line bg-raised/50 text-[12px] font-semibold text-ink hover:bg-raised transition-colors tabular-nums"
                         >
                           <Paperclip className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
-                          <span>{evList.length}</span>
+                          <span>{totalEvCount}</span>
                           <span className="text-muted font-medium">
                             <Tr text="Evidence" />
                           </span>
@@ -1466,75 +1542,213 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
                       </div>
                     )}
 
-                    {actionOpen && activeWoAction.mode === 'assign' && (
-                      <div className="rounded-[8px] border border-line bg-raised/50 p-3 flex flex-col gap-2 text-[12.5px]">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {actionOpen && activeWoAction.mode === 'assign' && (() => {
+                      const deptOptions = departmentsQuery.data ?? [];
+                      const officerOptions = officersQuery.data ?? [];
+                      const matchedOfficer = officerOptions.some((o) => o.user_id === assignUserId);
+                      const hasLegacyAssignee =
+                        Boolean(wo.assignee_id) &&
+                        !officersQuery.isLoading &&
+                        assignDeptId === wo.department_id &&
+                        !officerOptions.some((o) => o.user_id === wo.assignee_id);
+                      return (
+                        <div className="rounded-[8px] border border-line bg-raised/50 p-3 flex flex-col gap-2 text-[12.5px]">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[11px] font-medium text-muted">
+                                <Tr text="Department" />
+                              </span>
+                              <select
+                                aria-label="Department"
+                                value={assignDeptId}
+                                disabled={busy || departmentsQuery.isLoading}
+                                onChange={(e) => {
+                                  setAssignDeptId(e.target.value);
+                                  setAssignUserId('');
+                                }}
+                                className="h-9 px-2.5 rounded-[8px] border border-line bg-surface text-ink"
+                              >
+                                {!assignDeptId && <option value="">Select department</option>}
+                                {assignDeptId && !deptOptions.some((d) => d.department_id === assignDeptId) && (
+                                  <option value={assignDeptId}>
+                                    {wo.department} ({assignDeptId})
+                                  </option>
+                                )}
+                                {deptOptions.map((dept) => (
+                                  <option key={dept.department_id} value={dept.department_id}>
+                                    {dept.department_name} ({dept.department_id})
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[11px] font-medium text-muted">
+                                <Tr text="Officer" />
+                              </span>
+                              <select
+                                aria-label="Assignee officer"
+                                value={matchedOfficer ? assignUserId : ''}
+                                disabled={busy || !assignDeptId || officersQuery.isLoading}
+                                onChange={(e) => setAssignUserId(e.target.value)}
+                                className="h-9 px-2.5 rounded-[8px] border border-line bg-surface text-ink"
+                              >
+                                <option value="">
+                                  {officersQuery.isLoading
+                                    ? 'Loading officers…'
+                                    : 'Department queue (unassigned)'}
+                                </option>
+                                {officerOptions.map((off) => (
+                                  <option key={off.user_id} value={off.user_id}>
+                                    {off.name} · {off.active_task_count}/{off.max_active_tasks} active
+                                    {off.availability !== 'AVAILABLE' ? ` (${humanize(off.availability)})` : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          {departmentsQuery.error && (
+                            <p className="text-[11.5px] text-block" role="alert">
+                              {getApiErrorMessage(departmentsQuery.error, 'Could not load departments.')}
+                            </p>
+                          )}
+                          {officersQuery.error && (
+                            <p className="text-[11.5px] text-block" role="alert">
+                              {getApiErrorMessage(officersQuery.error, 'Could not load officers for this department.')}
+                            </p>
+                          )}
+                          {hasLegacyAssignee && (
+                            <p className="text-[11.5px] text-muted">
+                              Current label &ldquo;{wo.assignee_id}&rdquo; is not linked to an individual officer account. Save to assign to the department queue or select an active officer.
+                            </p>
+                          )}
+                          {!officersQuery.isLoading && !officersQuery.error && assignDeptId && officerOptions.length === 0 && (
+                            <p className="text-[11.5px] text-muted">
+                              No active individual officer accounts are configured for this department yet. You can assign to the department queue.
+                            </p>
+                          )}
                           <input
                             type="text"
-                            aria-label="Assignee ID"
-                            placeholder="Assignee officer ID"
-                            value={assignUserId}
-                            onChange={(e) => setAssignUserId(e.target.value)}
+                            aria-label="Assignment note"
+                            placeholder="Assignment note (optional)"
+                            value={assignNote}
+                            onChange={(e) => setAssignNote(e.target.value)}
                             className="h-9 px-3 rounded-[8px] border border-line bg-surface text-ink placeholder:text-muted"
                           />
-                          <input
-                            type="text"
-                            aria-label="Department ID"
-                            placeholder="Department ID"
-                            value={assignDeptId}
-                            onChange={(e) => setAssignDeptId(e.target.value)}
-                            className="h-9 px-3 rounded-[8px] border border-line bg-surface text-ink placeholder:text-muted"
-                          />
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              size="sm"
+                              disabled={busy || !assignDeptId.trim()}
+                              onClick={() =>
+                                void runAction(
+                                  () =>
+                                    assignWorkOrder(wo.work_order_id, {
+                                      department_id: assignDeptId.trim(),
+                                      assignee_id: matchedOfficer ? assignUserId : '',
+                                      ...(assignNote.trim() ? { note: assignNote.trim() } : {}),
+                                    }),
+                                  'Work order assignment updated.',
+                                  resetWoAction,
+                                )
+                              }
+                            >
+                              <Tr text="Save Assignment" />
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={resetWoAction}>
+                              <Tr text="Cancel" />
+                            </Button>
+                          </div>
                         </div>
-                        <input
-                          type="text"
-                          aria-label="Assignment note"
-                          placeholder="Assignment note (optional)"
-                          value={assignNote}
-                          onChange={(e) => setAssignNote(e.target.value)}
-                          className="h-9 px-3 rounded-[8px] border border-line bg-surface text-ink placeholder:text-muted"
-                        />
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            size="sm"
-                            disabled={busy || (!assignUserId.trim() && !assignDeptId.trim())}
-                            onClick={() =>
-                              void runAction(
-                                () =>
-                                  assignWorkOrder(wo.work_order_id, {
-                                    ...(assignUserId.trim()
-                                      ? { assignee_id: assignUserId.trim() }
-                                      : {}),
-                                    ...(assignDeptId.trim()
-                                      ? { department_id: assignDeptId.trim() }
-                                      : {}),
-                                    ...(assignNote.trim() ? { note: assignNote.trim() } : {}),
-                                  }),
-                                'Work order assignment updated.',
-                                resetWoAction,
-                              )
-                            }
-                          >
-                            <Tr text="Save Assignment" />
-                          </Button>
-                          <Button size="sm" variant="secondary" onClick={resetWoAction}>
-                            <Tr text="Cancel" />
-                          </Button>
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Evidence List */}
                     {showEv && (
-                      <div className="rounded-[8px] border border-line bg-raised/40 p-3 flex flex-col gap-2 text-[12px]">
-                        <h4 className="font-semibold text-ink">
-                          <Tr text="Attached evidence" /> ({evList.length})
-                        </h4>
-                        {evList.length === 0 ? (
+                      <div className="rounded-[8px] border border-line bg-raised/40 p-3 flex flex-col gap-3 text-[12px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="font-semibold text-ink">
+                            <Tr text="Attached evidence" /> ({totalEvCount})
+                          </h4>
+                          {canOperate &&
+                            (linkedAtts.some((a) => !a.file_uri.startsWith('[RESTRICTED')) ||
+                              Boolean(wo.ai_verification)) && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={analyzingImages}
+                                icon={<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
+                                onClick={() => void handleAnalyzeImages()}
+                              >
+                                <Tr text="Analyze images" />
+                              </Button>
+                            )}
+                        </div>
+                        {linkedAtts.length > 0 && (
+                          <div className="flex flex-col gap-2">
+                            <span className="text-[11px] font-semibold text-muted uppercase tracking-wide">
+                              <Tr text="Collected photos (Mobile / WhatsApp / Field)" />
+                            </span>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                              {linkedAtts.map((att) => {
+                                const isRestricted = att.file_uri.startsWith('[RESTRICTED');
+                                const isImage = (att.content_type ?? '').startsWith('image/');
+                                return (
+                                  <div
+                                    key={att.att_id}
+                                    className="rounded-[8px] border border-line bg-surface p-2.5 flex flex-col gap-2"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <span className="font-semibold text-ink truncate max-w-[200px]">
+                                        {att.filename}
+                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <StatusChip label={att.source} tone="neutral" />
+                                        <StatusChip
+                                          label={att.role_kind === 'after' ? 'After photo' : 'Before photo'}
+                                          tone={att.role_kind === 'after' ? 'success' : 'neutral'}
+                                        />
+                                      </div>
+                                    </div>
+                                    {!isRestricted && isImage ? (
+                                      <AuthImage
+                                        uri={att.thumbnail_uri || att.file_uri}
+                                        alt={`${att.source} ${att.role_kind} evidence`}
+                                        imgClassName="max-h-48 w-full rounded-[6px] border border-line object-cover bg-raised"
+                                      />
+                                    ) : isRestricted ? (
+                                      <p className="text-muted text-[11.5px]">Restricted preview</p>
+                                    ) : null}
+                                    {att.vision_note ? (
+                                      <BeforeAnalysisBlock
+                                        note={att.vision_note}
+                                        title={`AI Analysis (${att.source})`}
+                                      />
+                                    ) : (
+                                      <p className="text-[11.5px] text-muted">
+                                        Not yet analyzed by AI. Click &ldquo;Analyze images&rdquo; to inspect against the complaint.
+                                      </p>
+                                    )}
+                                    {att.created_at && (
+                                      <span className="text-[11px] text-muted tabular-nums">
+                                        {formatIstShort(att.created_at)}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                        {wo.ai_verification && (
+                          <AfterComparisonBlock
+                            result={wo.ai_verification}
+                            workOrderId={wo.work_order_id}
+                          />
+                        )}
+                        {evList.length === 0 && linkedAtts.length === 0 && !wo.ai_verification ? (
                           <p className="text-muted">
                             <Tr text="No evidence uploaded for this work order yet." />
                           </p>
-                        ) : (
+                        ) : evList.length > 0 ? (
                           <ul className="flex flex-col gap-2">
                             {evList.map((ev) => {
                               const href = safeHttpUrl(ev.file_url);
@@ -1617,12 +1831,83 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
                               );
                             })}
                           </ul>
-                        )}
+                        ) : null}
                       </div>
                     )}
                   </article>
                 );
               })}
+            </div>
+          )}
+
+          {collectedAttachments.length > 0 && (
+            <div className="rounded-[10px] border border-line bg-surface p-3 flex flex-col gap-2.5 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[13px] font-semibold text-ink">
+                    <Tr text="Collected photos & AI evidence" /> ({collectedAttachments.length})
+                  </h3>
+                  <p className="text-[11.5px] text-muted">
+                    <Tr text="Photos collected via Mobile app, WhatsApp, or field updates and their AI analysis." />
+                  </p>
+                </div>
+                {(isSenior || role === 'officer' || role === 'department') &&
+                  collectedAttachments.some((a) => !a.file_uri.startsWith('[RESTRICTED')) && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={analyzingImages}
+                      icon={<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
+                      onClick={() => void handleAnalyzeImages()}
+                    >
+                      <Tr text="Analyze images" />
+                    </Button>
+                  )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {collectedAttachments.map((att) => {
+                  const isRestricted = att.file_uri.startsWith('[RESTRICTED');
+                  const isImage = (att.content_type ?? '').startsWith('image/');
+                  return (
+                    <div
+                      key={`summary-${att.att_id}`}
+                      className="rounded-[8px] border border-line bg-raised/30 p-2.5 flex flex-col gap-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-semibold text-ink truncate max-w-[200px]">
+                          {att.filename}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StatusChip label={att.source} tone="neutral" />
+                          <StatusChip
+                            label={att.role_kind === 'after' ? 'After photo' : 'Before photo'}
+                            tone={att.role_kind === 'after' ? 'success' : 'neutral'}
+                          />
+                        </div>
+                      </div>
+                      {!isRestricted && isImage ? (
+                        <AuthImage
+                          uri={att.thumbnail_uri || att.file_uri}
+                          alt={`${att.source} ${att.role_kind} evidence`}
+                          imgClassName="max-h-44 w-full rounded-[6px] border border-line object-cover bg-surface"
+                        />
+                      ) : isRestricted ? (
+                        <p className="text-muted text-[11.5px]">Restricted preview</p>
+                      ) : null}
+                      {att.vision_note ? (
+                        <BeforeAnalysisBlock
+                          note={att.vision_note}
+                          title={`AI Analysis (${att.source})`}
+                        />
+                      ) : (
+                        <p className="text-[11.5px] text-muted">
+                          Not yet analyzed by AI. Click &ldquo;Analyze images&rdquo; to inspect against the complaint.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

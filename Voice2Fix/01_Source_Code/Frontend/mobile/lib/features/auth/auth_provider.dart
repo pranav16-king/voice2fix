@@ -255,7 +255,7 @@ class AuthNotifier extends Notifier<AuthState> {
       final token = _extractToken(response.data);
       if (token == null || token.isEmpty) {
         throw const ApiException(
-          message: 'Authentication token missing from server response.',
+          message: 'We could not complete sign-in right now. Please try again.',
         );
       }
 

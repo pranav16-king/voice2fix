@@ -102,7 +102,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
 
       const finalMsg = `${res.message}${deptNotice}`.trim();
       setEmailStatusMsg(finalMsg);
-      toast.success('Email update saved and Brevo verification triggered');
+      toast.success('Email updated. Please check your inbox for the verification message.');
       emailForm.reset();
     } catch (err) {
       const msg = getApiErrorMessage(err, 'Failed to update email');
@@ -119,7 +119,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
     try {
       const res = await forgotPassword(user.email);
       setResetRequestedMsg(
-        res.message || `Password reset verification email sent via Brevo to ${user.email}`,
+        res.message || `Password reset verification email sent to ${user.email}`,
       );
       if (res.dev_reset_token) {
         passwordForm.setValue('token', res.dev_reset_token);
@@ -229,7 +229,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
                   className="mt-0.5 w-4 h-4"
                 />
                 <span className="text-muted">
-                  Sync department directory routing email ({user.department_id}) and send Brevo
+                  Sync department directory routing email ({user.department_id}) and send a
                   verification email
                 </span>
               </label>
@@ -261,7 +261,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             <div className="rounded-[12px] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-raised border border-line">
               <div className="text-[13px]">
                 <div className="font-semibold text-ink">
-                  <Tr text="Brevo email verification" />
+                  <Tr text="Email verification" />
                 </div>
                 <div className="text-muted">
                   <Tr text="Dispatch a one-time reset token to" /> {user?.email}
@@ -290,7 +290,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             >
               <Input
                 label={trResetToken}
-                placeholder="Paste reset code from Brevo email"
+                placeholder="Paste reset code from your email"
                 error={passwordForm.formState.errors.token?.message}
                 {...passwordForm.register('token')}
               />

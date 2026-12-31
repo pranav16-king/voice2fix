@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Camera, FileText, History, Image, ImagePlus, ScanEye, ZoomIn } from 'lucide-react';
+import { Camera, FileText, History, Image, ImagePlus, ScanEye, Sparkles, ZoomIn } from 'lucide-react';
+import { toast } from 'sonner';
 import { apiClient, getApiErrorMessage, resolveApiUrl } from '../../../api/client';
 import { fetchMasterCategories } from '../../../api/commandCentre';
+import { analyzeTicketImages } from '../../../api/orchestrator';
 import type { CivicVisionReport } from '../../../api/types';
-import { Button, Modal } from '../../../components/ui/Primitives';
+import { AfterComparisonBlock, BeforeAnalysisBlock } from '../../../components/evidence/VisionAnalysisBlocks';
+import { Button, Modal, StatusChip } from '../../../components/ui/Primitives';
 import { Tr } from '../../../i18n/TranslatorProvider';
 import { formatPercent } from '../../../utils/formatters';
 import { closed, documents, humanize, photos, restricted, when, type CaseRecord } from './model';
@@ -22,11 +25,13 @@ function Photo({
   title,
   path,
   thumbnail,
+  sourceLabel,
   locked,
 }: {
   title: string;
   path?: string | null;
   thumbnail?: string | null;
+  sourceLabel?: string | null;
   locked: boolean;
 }) {
   const [open, toggle] = useState(false);
@@ -35,7 +40,10 @@ function Photo({
   const source = !locked && mediaPath(path);
   return (
     <div className="case-photo">
-      <h3>{title}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <h3>{title}</h3>
+        {sourceLabel ? <StatusChip label={sourceLabel} tone="neutral" /> : null}
+      </div>
       {source && !failed ? (
         <button onClick={() => toggle(true)} aria-label={'Preview ' + title}>
           <img
@@ -146,6 +154,29 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
       onSaved();
     },
   });
+  const analyzeImages = useMutation({
+    mutationFn: () => analyzeTicketImages(c.ticket_id),
+    retry: false,
+    onSuccess: (res) => {
+      if (res.vision_offline) {
+        toast.warning('Photo analysis service is temporarily unavailable; saved basic image details.');
+      } else {
+        toast.success(
+          `Analyzed ${[
+            res.before_analyzed ? `${res.before_analyzed_count ?? 1} citizen photo(s)` : '',
+            res.after_analyzed ? 'work comparison' : '',
+          ]
+            .filter(Boolean)
+            .join(' + ')}`,
+        );
+      }
+      onSaved();
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Could not analyze the attached images'));
+    },
+  });
+  const hasAnyImage = !!(before || after || extra.length > 0);
   const review = useMutation({
     mutationFn: async () => {
       await apiClient.post(
@@ -192,21 +223,26 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
                 ['Before photo', before],
                 ['After photo', after],
               ] as const
-            ).map(([title, path]) => (
-              <Photo
-                key={title + path}
-                title={title}
-                path={path}
-                thumbnail={c.attachments.find((a) => a.file_uri === path)?.thumbnail_uri}
-                locked={locked}
-              />
-            ))}
+            ).map(([title, path]) => {
+              const matchedAtt = c.attachments.find((a) => a.file_uri === path);
+              return (
+                <Photo
+                  key={title + path}
+                  title={title}
+                  path={path}
+                  thumbnail={matchedAtt?.thumbnail_uri}
+                  sourceLabel={matchedAtt?.source}
+                  locked={locked}
+                />
+              );
+            })}
             {extra.map((a) => (
               <Photo
                 key={a.att_id}
                 title={a.filename}
                 path={a.file_uri}
                 thumbnail={a.thumbnail_uri}
+                sourceLabel={a.source}
                 locked={locked}
               />
             ))}
@@ -256,8 +292,22 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
           )}
         </Panel>
         <Panel icon={ScanEye} title="Image verification" ai>
+          {canReview && !locked && hasAnyImage && (
+            <div className="case-buttons">
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={analyzeImages.isPending}
+                icon={<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
+                onClick={() => analyzeImages.mutate()}
+              >
+                Analyze images
+              </Button>
+            </div>
+          )}
           {check ? (
             <>
+              <AfterComparisonBlock result={check as unknown as Record<string, unknown>} />
               <Facts
                 rows={[
                   ['Appears resolved', humanize(check.appears_resolved)],
@@ -266,7 +316,6 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
                   ['Checked', when(check.checked_at)],
                 ]}
               />
-              <p>{check.observations}</p>
             </>
           ) : (
             <div className="case-empty">
@@ -280,22 +329,24 @@ export default function Evidence({ c, onSaved }: { c: CaseRecord; onSaved: () =>
             const pending = note.human_review_required === true;
             return (
               <div key={a.att_id} className="case-copy">
-                <h3>{a.filename} · {pending ? 'Preliminary; officer review required' : 'Reviewed visual triage'}</h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h3>{a.filename} · {pending ? 'Preliminary; officer review required' : 'Reviewed visual triage'}</h3>
+                  {a.source ? <StatusChip label={a.source} tone="neutral" /> : null}
+                </div>
                 {note.emergency_review_required && <strong role="status">Urgent officer review recommended</strong>}
-                <p>{note.inspection_report || note.observation}</p>
+                <BeforeAnalysisBlock
+                  note={note as unknown as Record<string, unknown>}
+                  title={`AI image analysis${a.source ? ` (${a.source})` : ''}`}
+                />
                 {!!note.detected_issues?.length && note.detected_issues.map((issue, index) => (
-                  <div key={issue.category_id || index}>
-                    <strong>{issue.category || 'Category uncertain'}{issue.subcategory ? ` · ${issue.subcategory}` : ''}</strong>
-                    <small>
-                      {[issue.severity, issue.department, issue.emergency_risk && `Emergency risk: ${issue.emergency_risk}`, issue.confidence != null && formatPercent(issue.confidence)]
-                        .filter(Boolean).join(' · ')}
-                    </small>
-                    {issue.observation && <p>{issue.observation}</p>}
-                    {issue.explanation && <small>{issue.explanation}</small>}
-                    {!!issue.visual_regions?.length && (
-                      <RegionPreview title={a.filename} path={a.file_uri} regions={issue.visual_regions} />
-                    )}
-                  </div>
+                  issue.visual_regions?.length ? (
+                    <RegionPreview
+                      key={issue.category_id || index}
+                      title={a.filename}
+                      path={a.file_uri}
+                      regions={issue.visual_regions}
+                    />
+                  ) : null
                 ))}
                 {note.image_quality && (
                   <small>

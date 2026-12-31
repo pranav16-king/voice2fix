@@ -408,4 +408,130 @@ describe('MultiDeptOrchestrator', () => {
     await waitFor(() => expect(apiClient.get).toHaveBeenCalled());
     expect(container.innerHTML).toBe('');
   });
+
+  it('uses department and officer dropdowns in Assign and clears legacy label cleanly', async () => {
+    const legacyBundle: OrchestrationBundle = {
+      ...multiDeptBundle,
+      work_orders: [
+        {
+          ...multiDeptBundle.work_orders[0],
+          assignee_id: 'District Women Support Cell - Duty Officer (Demo)',
+          department_id: 'D017',
+          department: 'District Women Support Cell',
+        },
+      ],
+    };
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+      if (path === '/directory/departments') {
+        return {
+          data: {
+            departments: [
+              { department_id: 'D017', department_name: 'District Women Support Cell' },
+              { department_id: 'D002', department_name: 'Water Supply Department' },
+            ],
+          },
+        };
+      }
+      if (path.startsWith('/tasks/officers?department_id=D017')) {
+        return {
+          data: {
+            officers: [
+              {
+                user_id: 'USR-OFF-17',
+                name: 'Anita Patil',
+                availability: 'AVAILABLE',
+                active_task_count: 1,
+                max_active_tasks: 8,
+                eligible: true,
+              },
+            ],
+          },
+        };
+      }
+      return { data: legacyBundle };
+    });
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue({ data: legacyBundle });
+
+    mountOrchestrator({ id: 'USR-ADM', name: 'Admin', email: 'admin@test.invalid', role: 'admin' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Assign' }));
+
+    const deptSelect = await screen.findByLabelText('Department');
+    const officerSelect = await screen.findByLabelText('Assignee officer');
+    expect(deptSelect.tagName).toBe('SELECT');
+    expect(officerSelect.tagName).toBe('SELECT');
+    expect(await screen.findByRole('option', { name: /Anita Patil/ })).toBeInTheDocument();
+    expect(screen.getByText(/not linked to an individual officer account/i)).toBeInTheDocument();
+
+    fireEvent.change(officerSelect, { target: { value: 'USR-OFF-17' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Assignment' }));
+
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith('/work-orders/WO-1/assign', {
+        department_id: 'D017',
+        assignee_id: 'USR-OFF-17',
+      }),
+    );
+  });
+
+  it('displays collected Mobile/WhatsApp photos, AI analysis, and Analyze images trigger', async () => {
+    const bundleWithPhotos: OrchestrationBundle = {
+      ...multiDeptBundle,
+      attachments: [
+        {
+          att_id: 'ATT-WA-1',
+          filename: 'wa_pipe.jpg',
+          content_type: 'image/jpeg',
+          file_uri: 'https://res.cloudinary.com/demo/image/upload/wa_pipe.jpg',
+          source: 'WhatsApp',
+          role_kind: 'before',
+          vision_note: {
+            model: 'gemini-3.5-flash-lite',
+            observation: 'Broken water pipe flooding asphalt road.',
+            suggested_category: 'WATER_LEAKAGE',
+          },
+        },
+      ],
+      work_orders: [
+        {
+          ...multiDeptBundle.work_orders[0],
+          ai_verification: {
+            mode: 'before_after_comparison',
+            before_matches_complaint: 'yes',
+            same_location: 'yes',
+            improvement: 'yes',
+            appears_resolved: 'yes',
+            observations: 'Pipeline leak appears sealed and road dry.',
+          },
+        },
+      ],
+    };
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: bundleWithPhotos });
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: {
+        ticket_id: 'GRV-20261230-0001',
+        before_analyzed: true,
+        before_analyzed_count: 1,
+        after_analyzed: true,
+        vision_offline: false,
+      },
+    });
+
+    mountOrchestrator({ id: 'USR-ADM', name: 'Admin', email: 'admin@test.invalid', role: 'admin' });
+    expect(await screen.findByText(/Collected photos & AI evidence/)).toBeInTheDocument();
+    expect(screen.getAllByText('WhatsApp').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Broken water pipe flooding asphalt road.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1\s*Evidence/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /1\s*Evidence/i }));
+    expect(await screen.findByText('Pipeline leak appears sealed and road dry.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Analyze images' })[0]);
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/evidence/gallery/GRV-20261230-0001/analyze',
+        undefined,
+        { timeout: 60_000 },
+      ),
+    );
+  });
 });

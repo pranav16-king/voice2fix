@@ -102,6 +102,8 @@ class ChatState {
     this.confirmedTicketId,
     this.confirmedDepartment,
     this.categories = const <CategoryOption>[],
+    this.isLoadingCategories = false,
+    this.categoriesError,
     this.isSending = false,
     this.isCheckingIntent = false,
     this.isGrievancePipelineActive = false,
@@ -142,6 +144,8 @@ class ChatState {
   final String? confirmedTicketId;
   final String? confirmedDepartment;
   final List<CategoryOption> categories;
+  final bool isLoadingCategories;
+  final String? categoriesError;
   final bool isSending;
   final bool isCheckingIntent;
   final bool isGrievancePipelineActive;
@@ -184,6 +188,9 @@ class ChatState {
     bool clearConfirmedTicket = false,
     String? confirmedDepartment,
     List<CategoryOption>? categories,
+    bool? isLoadingCategories,
+    String? categoriesError,
+    bool clearCategoriesError = false,
     bool? isSending,
     bool? isCheckingIntent,
     bool? isGrievancePipelineActive,
@@ -234,6 +241,10 @@ class ChatState {
           ? null
           : (confirmedDepartment ?? this.confirmedDepartment),
       categories: categories ?? this.categories,
+      isLoadingCategories: isLoadingCategories ?? this.isLoadingCategories,
+      categoriesError: clearCategoriesError
+          ? null
+          : (categoriesError ?? this.categoriesError),
       isSending: isSending ?? this.isSending,
       isCheckingIntent: clearIntentTelemetry
           ? false
@@ -1821,6 +1832,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   }
 
   Future<void> loadCategories() async {
+    if (state.isLoadingCategories) return;
+    state = state.copyWith(
+      isLoadingCategories: true,
+      clearCategoriesError: true,
+    );
     try {
       final response = await _api.get<dynamic>('/api/categories');
       if (!ref.mounted) return;
@@ -1833,14 +1849,29 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           }
         }
       }
-      state = state.copyWith(categories: parsed, clearErrorBanner: true);
+      state = state.copyWith(
+        categories: parsed,
+        isLoadingCategories: false,
+        clearCategoriesError: true,
+      );
+    } on ApiException catch (e) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          isLoadingCategories: false,
+          categoriesError: e.message,
+          errorBanner: e.message,
+        );
+      }
     } catch (_) {
       // Keep the authoritative list empty when the API is unavailable.
       // The screen can retry; never show invented category master records.
+      const msg = 'Could not load categories. Check your connection and retry.';
       if (ref.mounted) {
         state = state.copyWith(
-            errorBanner:
-                'Could not load categories. Check your connection and retry.');
+          isLoadingCategories: false,
+          categoriesError: msg,
+          errorBanner: msg,
+        );
       }
     }
   }
@@ -3953,12 +3984,14 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           rawDraft,
           previous: state.activeDraft,
           analysis: rawAnalysis is Map<String, dynamic> ? rawAnalysis : null,
+          catalog: state.categories,
         );
       } else if (data['draft_id'] != null) {
         parsedDraft = GrievanceDraft.fromJson(
           data,
           previous: state.activeDraft,
           analysis: rawAnalysis is Map<String, dynamic> ? rawAnalysis : null,
+          catalog: state.categories,
         );
       }
     }
@@ -4094,13 +4127,141 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
   }
 
+  String _detectImageMimeType(Uint8List bytes, String filename) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    final lower = filename.trim().toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  Future<void> _saveOfflineManualSnapshot({
+    required String draftId,
+    required String categoryId,
+    required String category,
+    required String subcategory,
+    required String location,
+    DraftLocation? selectedLocation,
+    String? ward,
+    String? affectedScope,
+    required DraftUrgency urgency,
+    required String description,
+    GrievanceDraft? baseDraft,
+  }) async {
+    final userId = ref.read(authProvider).user?.id ?? '';
+    if (userId.isEmpty || draftId.trim().isEmpty) return;
+    final hasMatchingLoc = selectedLocation?.label == location.trim();
+    final taluka = hasMatchingLoc
+        ? selectedLocation!.taluka.trim()
+        : (baseDraft?.broadLocationTaluka ?? '');
+    final locality = hasMatchingLoc
+        ? selectedLocation!.locality.trim()
+        : (baseDraft?.broadLocationLocality ?? '');
+    final lat = hasMatchingLoc ? selectedLocation!.latitude : null;
+    final lng = hasMatchingLoc ? selectedLocation!.longitude : null;
+    final snapshot = <String, dynamic>{
+      'draft_id': draftId,
+      'session_id': baseDraft?.sessionId ?? state.sessionId,
+      'version': baseDraft?.version ?? 1,
+      'status': baseDraft?.status ?? 'DRAFT',
+      'language': baseDraft?.language ?? _langCode,
+      if (categoryId.isNotEmpty) 'category_id': categoryId,
+      'category': category.trim(),
+      'subcategory': subcategory.trim(),
+      'department': baseDraft?.department ?? '',
+      'description': description.trim(),
+      'location': location.trim(),
+      if (taluka.isNotEmpty) 'broad_location_taluka': taluka,
+      if (locality.isNotEmpty) 'broad_location_locality': locality,
+      if (lat != null && lng != null && lat.isFinite && lng.isFinite) ...{
+        'latitude': lat,
+        'longitude': lng,
+      },
+      'ward': (ward ?? '').trim(),
+      'urgency': urgency.apiValue,
+      if (affectedScope != null && affectedScope.trim().isNotEmpty)
+        'affected_scope': affectedScope.trim(),
+      'missing_details': baseDraft?.missingDetails ?? const <String>[],
+      'attachments': (baseDraft?.attachments ?? const <DraftAttachment>[])
+          .map((a) => <String, dynamic>{
+                'att_id': a.attId,
+                'filename': a.filename,
+                'file_uri': a.fileUri,
+                'thumbnail_uri': a.thumbnailUri,
+                'size_bytes': a.sizeBytes,
+                'exif_stripped': a.exifStripped,
+                'contains_faces': a.containsFaces,
+              })
+          .toList(growable: false),
+    };
+    final record = OfflineDraftRecord(
+      draftId: draftId,
+      userId: userId,
+      category: category.trim(),
+      subcategory: subcategory.trim(),
+      description: description.trim(),
+      location: location.trim(),
+      requiredFields: <String, dynamic>{
+        if (categoryId.isNotEmpty) 'category_id': categoryId,
+        'category': category.trim(),
+        'subcategory': subcategory.trim(),
+        'location': location.trim(),
+        'ward': (ward ?? '').trim(),
+        'urgency': urgency.apiValue,
+        'description': description.trim(),
+        if (affectedScope != null && affectedScope.trim().isNotEmpty)
+          'affected_scope': affectedScope.trim(),
+        if (lat != null && lng != null && lat.isFinite && lng.isFinite) ...{
+          'latitude': lat,
+          'longitude': lng,
+        },
+      },
+      attachments: (snapshot['attachments'] as List<dynamic>)
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false),
+      conversationProgress: <String, dynamic>{
+        'session_id': baseDraft?.sessionId ?? state.sessionId,
+        'source': 'manual_form',
+        'version': baseDraft?.version ?? 1,
+      },
+      updatedAt: DateTime.now().toUtc(),
+      submissionStatus: GrievanceReliabilityStatus.offline,
+      missingDetails: baseDraft?.missingDetails ?? const <String>[],
+      draftSnapshot: snapshot,
+    );
+    try {
+      await ref.read(offlineReliabilityProvider.notifier).saveDraft(record);
+    } catch (_) {
+      // Best-effort local persistence; caller still shows the network error.
+    }
+  }
+
   /// Patches an open draft using natural language (`POST /api/drafts/{id}/patch`).
   Future<({bool ok, String? reply, String? error})> patchDraftViaChat(
     String draftId,
     String instruction,
   ) async {
     final trimmed = instruction.trim();
-    if (trimmed.isEmpty) return (ok: false, reply: null, error: null);
+    if (trimmed.isEmpty || state.isModifying || state.isConfirming) {
+      return (ok: false, reply: null, error: null);
+    }
 
     state = state.copyWith(isModifying: true, clearErrorBanner: true);
     try {
@@ -4124,6 +4285,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           updatedDraft = GrievanceDraft.fromJson(
             rawDraft,
             previous: state.activeDraft,
+            catalog: state.categories,
           );
         } else if (data['draft_id'] != null || data['patch'] != null) {
           final merged = <String, dynamic>{
@@ -4134,6 +4296,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           updatedDraft = GrievanceDraft.fromJson(
             merged,
             previous: state.activeDraft,
+            catalog: state.categories,
           );
         }
       }
@@ -4178,7 +4341,16 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     required DraftUrgency urgency,
     required String description,
     PickedEvidenceImage? pendingPhoto,
+    List<PickedEvidenceImage> pendingPhotos = const <PickedEvidenceImage>[],
   }) async {
+    if (state.isModifying || state.isSending || state.isConfirming) {
+      return (ok: false, draft: null, polish: null, error: null);
+    }
+    final photosToUpload = <PickedEvidenceImage>[
+      if (pendingPhoto != null) pendingPhoto,
+      ...pendingPhotos,
+    ].take(3).toList(growable: false);
+    final previousDraftId = state.activeDraft?.draftId;
     final userMsgId = 'MSG-MAN-${DateTime.now().microsecondsSinceEpoch}';
     final userMsg = ChatMessage(
       id: userMsgId,
@@ -4205,8 +4377,8 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           if (categoryId != null && categoryId.isNotEmpty)
             'category_id': categoryId,
           if (category.trim().isNotEmpty) 'category': category.trim(),
-          if (subcategory != null && subcategory.isNotEmpty)
-            'subcategory': subcategory,
+          if (subcategory != null && subcategory.trim().isNotEmpty)
+            'subcategory': subcategory.trim(),
           'location': location.trim(),
           if (selectedLocation?.label == location.trim())
             ...selectedLocation!.fields,
@@ -4223,46 +4395,124 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         return (ok: false, draft: null, polish: null, error: null);
       }
 
-      _applyChatResponse(userMsgId, response.data,
-          speakReply: state.autoSpeakReplies);
-
       final data = response.data;
-      PolishSuggestionResult? polish;
-      if (data is Map<String, dynamic>) {
-        final rawPolish = data['polish'] ?? data['polish_suggestion'];
-        if (rawPolish is Map<String, dynamic> &&
-            rawPolish['improved'] != null) {
-          final rawChanges = rawPolish['changes'];
-          polish = PolishSuggestionResult(
-            improved: rawPolish['improved'].toString(),
-            improvedEn: rawPolish['improved_en']?.toString(),
-            changes: rawChanges is List
-                ? rawChanges.map((e) => e.toString()).toList(growable: false)
-                : const <String>[],
-          );
-        }
+      final hasDraftPayload = data is Map<String, dynamic> &&
+          (data['draft'] is Map<String, dynamic> || data['draft_id'] != null);
+      if (!hasDraftPayload) {
+        const msg = 'Could not create your draft right now. Please try again.';
+        _markMessageFailed(userMsgId, msg);
+        state = state.copyWith(
+          isModifying: false,
+          isSending: false,
+          errorBanner: msg,
+        );
+        return (ok: false, draft: null, polish: null, error: msg);
       }
 
+      _applyChatResponse(userMsgId, data, speakReply: state.autoSpeakReplies);
+
       final created = state.activeDraft;
-      if (pendingPhoto != null && created != null) {
-        await attachEvidenceImage(created.draftId, pendingPhoto);
+      if (created == null ||
+          created.draftId.isEmpty ||
+          (previousDraftId != null &&
+              previousDraftId.isNotEmpty &&
+              created.draftId == previousDraftId)) {
+        const msg = 'Could not confirm your created draft right now. Please try again.';
+        _markMessageFailed(userMsgId, msg);
+        state = state.copyWith(
+          isModifying: false,
+          isSending: false,
+          errorBanner: msg,
+        );
+        return (ok: false, draft: null, polish: null, error: msg);
+      }
+
+      PolishSuggestionResult? polish;
+      final rawPolish = data['polish'] ?? data['polish_suggestion'];
+      if (rawPolish is Map<String, dynamic> && rawPolish['improved'] != null) {
+        final rawChanges = rawPolish['changes'];
+        polish = PolishSuggestionResult(
+          improved: rawPolish['improved'].toString(),
+          improvedEn: rawPolish['improved_en']?.toString(),
+          changes: rawChanges is List
+              ? rawChanges.map((e) => e.toString()).toList(growable: false)
+              : const <String>[],
+        );
+      }
+
+      String? photoWarning;
+      var failedUploads = 0;
+      String? lastUploadError;
+      for (final photo in photosToUpload) {
+        final ok = await attachEvidenceImage(created.draftId, photo);
+        if (!ok) {
+          failedUploads++;
+          lastUploadError = state.errorBanner;
+        }
+      }
+      if (failedUploads > 0) {
+        photoWarning = failedUploads == 1
+            ? (lastUploadError ??
+                'Draft created, but 1 photo failed to upload. You can attach it from the draft card.')
+            : 'Draft created, but $failedUploads photos failed to upload. You can attach them from the draft card.';
       }
 
       if (ref.mounted) {
-        state = state.copyWith(isModifying: false, isSending: false);
+        state = state.copyWith(
+          isModifying: false,
+          isSending: false,
+          errorBanner: photoWarning,
+        );
       }
-      return (ok: true, draft: state.activeDraft, polish: polish, error: null);
+      return (
+        ok: true,
+        draft: state.activeDraft,
+        polish: polish,
+        error: photoWarning,
+      );
     } on ApiException catch (e) {
       if (!ref.mounted) {
         return (ok: false, draft: null, polish: null, error: e.message);
       }
-      _markMessageFailed(userMsgId, e.message,
-          isOffline: e.isNetworkError || e.isTimeout);
+      final isOffline = e.isNetworkError || e.isTimeout;
+      if (isOffline) {
+        await _saveOfflineManualSnapshot(
+          draftId: 'LOCAL-$userMsgId',
+          categoryId: categoryId ?? '',
+          category: category,
+          subcategory: subcategory ?? '',
+          location: location,
+          selectedLocation: selectedLocation,
+          ward: ward,
+          affectedScope: affectedScope,
+          urgency: urgency,
+          description: description,
+        );
+      }
+      if (!ref.mounted) {
+        return (ok: false, draft: null, polish: null, error: e.message);
+      }
+      final banner = isOffline
+          ? '${e.message} Your draft was saved locally on this device.'
+          : e.message;
+      _markMessageFailed(userMsgId, banner, isOffline: isOffline);
       state = state.copyWith(
-          isModifying: false, isSending: false, errorBanner: e.message);
-      return (ok: false, draft: null, polish: null, error: e.message);
+          isModifying: false, isSending: false, errorBanner: banner);
+      return (ok: false, draft: null, polish: null, error: banner);
     } catch (_) {
       const msg = 'Unable to submit manual report right now.';
+      await _saveOfflineManualSnapshot(
+        draftId: 'LOCAL-$userMsgId',
+        categoryId: categoryId ?? '',
+        category: category,
+        subcategory: subcategory ?? '',
+        location: location,
+        selectedLocation: selectedLocation,
+        ward: ward,
+        affectedScope: affectedScope,
+        urgency: urgency,
+        description: description,
+      );
       if (ref.mounted) {
         _markMessageFailed(userMsgId, msg, isOffline: true);
         state = state.copyWith(
@@ -4289,8 +4539,18 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
       final response = await _api.put<dynamic>('/api/drafts/${draft.draftId}',
           data: {'location': location.label, ...location.fields});
       if (!ref.mounted || state.activeDraft?.draftId != draft.draftId) return;
+      final data = response.data;
+      final rawDraft = data is Map<String, dynamic> ? data['draft'] : null;
+      if (rawDraft is! Map<String, dynamic>) {
+        state = state.copyWith(
+            errorBanner: 'Unable to save location. Please retry.');
+        return;
+      }
       final updated = GrievanceDraft.fromJson(
-          response.data['draft'] as Map<String, dynamic>);
+        rawDraft,
+        previous: state.activeDraft,
+        catalog: state.categories,
+      );
       _syncDraftIntoMessages(updated);
     } on ApiException catch (error) {
       if (ref.mounted) state = state.copyWith(errorBanner: error.message);
@@ -4308,6 +4568,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
   Future<({bool ok, PolishSuggestionResult? polish, String? error})>
       updateDraftManually(
     String draftId, {
+    String? categoryId,
     required String category,
     String? subcategory,
     required String location,
@@ -4318,18 +4579,23 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     required String description,
     List<String>? missingDetails,
   }) async {
+    if (state.isModifying || state.isConfirming) {
+      return (ok: false, polish: null, error: null);
+    }
     state = state.copyWith(isModifying: true, clearErrorBanner: true);
     try {
       final response = await _api.put<dynamic>(
         '/api/drafts/$draftId',
         data: <String, dynamic>{
-          'category': category,
-          if (subcategory != null && subcategory.isNotEmpty)
-            'subcategory': subcategory,
+          if (categoryId != null && categoryId.isNotEmpty)
+            'category_id': categoryId,
+          if (category.trim().isNotEmpty) 'category': category.trim(),
+          if (subcategory != null && subcategory.trim().isNotEmpty)
+            'subcategory': subcategory.trim(),
           'location': location.trim(),
           if (selectedLocation?.label == location.trim())
             ...selectedLocation!.fields,
-          if (ward != null && ward.trim().isNotEmpty) 'ward': ward.trim(),
+          if (ward != null) 'ward': ward.trim(),
           if (affectedScope != null)
             'affected_scope': affectedScope.trim(),
           'urgency': urgency.apiValue,
@@ -4350,11 +4616,13 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           updatedDraft = GrievanceDraft.fromJson(
             rawDraft,
             previous: state.activeDraft,
+            catalog: state.categories,
           );
-        } else {
+        } else if (data['draft_id'] != null) {
           updatedDraft = GrievanceDraft.fromJson(
             data,
             previous: state.activeDraft,
+            catalog: state.categories,
           );
         }
         final rawPolish = data['polish'] ?? data['polish_suggestion'];
@@ -4371,15 +4639,40 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         }
       }
 
-      if (updatedDraft != null) {
-        _syncDraftIntoMessages(updatedDraft);
+      if (updatedDraft == null) {
+        const msg = 'Could not confirm your saved changes right now. Please try again.';
+        state = state.copyWith(isModifying: false, errorBanner: msg);
+        return (ok: false, polish: null, error: msg);
       }
+
+      _syncDraftIntoMessages(updatedDraft);
       state = state.copyWith(isModifying: false);
       return (ok: true, polish: polish, error: null);
     } on ApiException catch (e) {
       if (!ref.mounted) return (ok: false, polish: null, error: e.message);
-      state = state.copyWith(isModifying: false, errorBanner: e.message);
-      return (ok: false, polish: null, error: e.message);
+      final isOffline = e.isNetworkError || e.isTimeout;
+      if (isOffline) {
+        await _saveOfflineManualSnapshot(
+          draftId: draftId,
+          categoryId: categoryId ?? '',
+          category: category,
+          subcategory: subcategory ?? '',
+          location: location,
+          selectedLocation: selectedLocation,
+          ward: ward,
+          affectedScope: affectedScope,
+          urgency: urgency,
+          description: description,
+          baseDraft:
+              state.activeDraft?.draftId == draftId ? state.activeDraft : null,
+        );
+      }
+      if (!ref.mounted) return (ok: false, polish: null, error: e.message);
+      final banner = isOffline
+          ? '${e.message} Your edits were saved locally on this device.'
+          : e.message;
+      state = state.copyWith(isModifying: false, errorBanner: banner);
+      return (ok: false, polish: null, error: banner);
     } catch (_) {
       const msg = 'Unable to save draft edits right now.';
       if (ref.mounted) {
@@ -4394,7 +4687,11 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     String draftId, {
     required String text,
     required String language,
+    bool apply = false,
   }) async {
+    if (state.isModifying || state.isConfirming) {
+      return (result: null, error: null);
+    }
     state = state.copyWith(isModifying: true, clearErrorBanner: true);
     try {
       final response = await _api.post<dynamic>(
@@ -4403,12 +4700,24 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
           'text': text.trim(),
           'description': text.trim(),
           'language': language,
+          if (apply) 'apply': true,
         },
       );
       if (!ref.mounted) return (result: null, error: null);
-      state = state.copyWith(isModifying: false);
 
       final data = response.data;
+      if (apply &&
+          data is Map<String, dynamic> &&
+          data['draft'] is Map<String, dynamic>) {
+        final updated = GrievanceDraft.fromJson(
+          data['draft'] as Map<String, dynamic>,
+          previous: state.activeDraft,
+          catalog: state.categories,
+        );
+        _syncDraftIntoMessages(updated);
+      }
+      state = state.copyWith(isModifying: false);
+
       if (data is Map<String, dynamic>) {
         final improved =
             (data['improved'] ?? data['improved_text'] ?? data['polished'])
@@ -4447,6 +4756,19 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     String draftId,
     PickedEvidenceImage picked,
   ) async {
+    if (draftId.trim().isEmpty || state.isUploadingPhoto || state.isConfirming) {
+      return false;
+    }
+    final active = state.activeDraft;
+    if (active != null &&
+        active.draftId == draftId &&
+        active.attachments.length >= 3) {
+      state = state.copyWith(
+        errorBanner: 'Maximum 3 photos per draft.',
+      );
+      return false;
+    }
+    final mime = _detectImageMimeType(picked.bytes, picked.filename);
     state = state.copyWith(isUploadingPhoto: true, clearErrorBanner: true);
     try {
       Response<dynamic>? attachRes;
@@ -4458,7 +4780,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
               fieldName: 'file',
               filename: picked.filename,
               bytes: picked.bytes,
-              contentType: DioMediaType.parse('image/jpeg'),
+              contentType: DioMediaType.parse(mime),
             ),
           ],
         );
@@ -4472,7 +4794,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
                 fieldName: 'file',
                 filename: picked.filename,
                 bytes: picked.bytes,
-                contentType: DioMediaType.parse('image/jpeg'),
+                contentType: DioMediaType.parse(mime),
               ),
             ],
           );
@@ -4500,18 +4822,36 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         state = state.copyWith(
           isUploadingPhoto: false,
           errorBanner:
-              'The server did not return an attachment reference. The photo was not added.',
+              'This photo could not be saved. Please try attaching it again.',
         );
         return false;
       }
 
       if (resData['draft'] is Map<String, dynamic>) {
+        final previousAttsById = <String, DraftAttachment>{
+          for (final a in state.activeDraft?.draftId == draftId
+              ? state.activeDraft!.attachments
+              : const <DraftAttachment>[])
+            a.attId: a,
+        };
         final serverDraft = GrievanceDraft.fromJson(
           resData['draft'] as Map<String, dynamic>,
           previous: state.activeDraft,
+          catalog: state.categories,
         );
         final updatedAtts = serverDraft.attachments.map((a) {
           if (a.attId == newAtt.attId) return newAtt;
+          final prev = previousAttsById[a.attId];
+          if (prev != null) {
+            return a.copyWith(
+              localBytes: prev.localBytes,
+              assetPath: prev.assetPath,
+              rotationDeg: prev.rotationDeg,
+              cropped: prev.cropped,
+              enhanced: prev.enhanced,
+              sizeBytes: a.sizeBytes > 0 ? a.sizeBytes : prev.sizeBytes,
+            );
+          }
           return a;
         }).toList(growable: false);
         _syncDraftIntoMessages(
@@ -4552,17 +4892,37 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> removeAttachment(String draftId, String attId) async {
+  Future<bool> removeAttachment(String draftId, String attId) async {
+    if (state.isConfirming) return false;
     final current = state.activeDraft;
-    if (current != null && current.draftId == draftId) {
+    final previous = (current != null && current.draftId == draftId)
+        ? current
+        : null;
+    if (previous != null) {
       final filtered =
-          current.attachments.where((a) => a.attId != attId).toList();
-      _syncDraftIntoMessages(current.copyWith(attachments: filtered));
+          previous.attachments.where((a) => a.attId != attId).toList();
+      _syncDraftIntoMessages(previous.copyWith(attachments: filtered));
     }
     try {
       await _api.delete<dynamic>('/api/drafts/$draftId/attachments/$attId');
+      return true;
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return true;
+      if (ref.mounted) {
+        if (previous != null && state.activeDraft?.draftId == draftId) {
+          _syncDraftIntoMessages(previous);
+        }
+        state = state.copyWith(errorBanner: e.message);
+      }
+      return false;
     } catch (_) {
-      // Safe non-fatal fallback if already detached.
+      if (ref.mounted) {
+        if (previous != null && state.activeDraft?.draftId == draftId) {
+          _syncDraftIntoMessages(previous);
+        }
+        state = state.copyWith(errorBanner: 'Unable to remove photo.');
+      }
+      return false;
     }
   }
 
@@ -4987,6 +5347,9 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
         clearReliabilityMessage: true,
       );
       await ref.read(offlineGrievanceStoreProvider).deleteDraft(draftId);
+      await ref
+          .read(offlineGrievanceStoreProvider)
+          .removePendingByDraftId(draftId);
       unawaited(ref.read(offlineReliabilityProvider.notifier).refresh());
       return true;
     } on ApiException catch (e) {
@@ -5324,7 +5687,7 @@ class ChatNotifier extends Notifier<ChatState> with WidgetsBindingObserver {
     final restoredMsg = switch (restoredStatus) {
       GrievanceReliabilityStatus.offline => ReliabilityMessages.offlineSaved,
       GrievanceReliabilityStatus.pendingSync =>
-        'Saved safely and awaiting server confirmation.',
+        'Saved safely on this device and waiting to sync.',
       _ => null,
     };
     state = state.copyWith(

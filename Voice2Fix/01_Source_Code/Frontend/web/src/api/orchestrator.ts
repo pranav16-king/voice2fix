@@ -40,9 +40,35 @@ export interface WorkOrder {
   policy_version?: string | null;
   idempotency_key?: string | null;
   blocked_by: WorkOrderBlocker[];
+  before_photo_url?: string | null;
+  after_photo_url?: string | null;
+  ai_verification?: Record<string, unknown> | null;
   completed_at?: string | null;
   verified_at?: string | null;
   waived_reason?: string | null;
+}
+
+export interface CollectedAttachment {
+  att_id: string;
+  work_order_id?: string | null;
+  filename: string;
+  content_type?: string | null;
+  file_uri: string;
+  thumbnail_uri?: string | null;
+  source: string;
+  role_kind: 'before' | 'after' | string;
+  uploaded_by?: string | null;
+  vision_note?: Record<string, unknown> | null;
+  created_at?: string | null;
+}
+
+export interface DepartmentOfficerOption {
+  user_id: string;
+  name: string;
+  availability: string;
+  active_task_count: number;
+  max_active_tasks: number;
+  eligible: boolean;
 }
 
 export interface WorkOrderDependency {
@@ -106,6 +132,8 @@ export interface OrchestrationBundle {
   work_orders: WorkOrder[];
   dependencies: WorkOrderDependency[];
   evidence: WorkOrderEvidence[];
+  attachments?: CollectedAttachment[];
+  total_evidence_count?: number;
   history: OrchestrationHistoryEvent[];
   sla_summary: OrchestrationSlaSummary;
   missing_information: MissingInformation;
@@ -245,6 +273,34 @@ export async function closeGrievance(
   },
 ): Promise<unknown> {
   const { data } = await apiClient.post(`/grievances/${enc(ticketId)}/close`, payload);
+  return data;
+}
+
+export async function fetchDepartmentOfficers(
+  departmentId: string,
+  signal?: AbortSignal,
+): Promise<DepartmentOfficerOption[]> {
+  const { data } = await apiClient.get<{ officers?: DepartmentOfficerOption[] }>(
+    `/tasks/officers?department_id=${enc(departmentId)}`,
+    { signal },
+  );
+  return Array.isArray(data?.officers) ? data.officers : [];
+}
+
+export interface GalleryAnalyzeResult {
+  ticket_id: string;
+  before_analyzed: boolean;
+  before_analyzed_count?: number;
+  after_analyzed: boolean;
+  vision_offline: boolean;
+}
+
+export async function analyzeTicketImages(ticketId: string): Promise<GalleryAnalyzeResult> {
+  const { data } = await apiClient.post<GalleryAnalyzeResult>(
+    `/evidence/gallery/${enc(ticketId)}/analyze`,
+    undefined,
+    { timeout: 60_000 },
+  );
   return data;
 }
 

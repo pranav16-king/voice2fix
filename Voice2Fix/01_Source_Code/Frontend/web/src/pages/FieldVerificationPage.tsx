@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera, ExternalLink, Search, Sparkles } from 'lucide-react';
+import { toast } from 'sonner';
 import { apiClient, getApiErrorMessage } from '../api/client';
 import { useAuthStore } from '../store/auth';
 import { formatIstShort } from '../utils/formatters';
 import { EvidenceDetail } from '../components/evidence/EvidenceDetail';
 import { SubmitEvidenceForm } from '../components/evidence/SubmitEvidenceForm';
-import { StatusChip } from '../components/ui/Primitives';
+import { Button, StatusChip } from '../components/ui/Primitives';
 import {
   AuthImage,
   buttonClass,
@@ -17,6 +18,10 @@ import {
   inputClass,
   label,
 } from '../components/evidence/shared';
+import {
+  AfterComparisonBlock,
+  BeforeAnalysisBlock,
+} from '../components/evidence/VisionAnalysisBlocks';
 
 interface Row {
   evidence_id: string;
@@ -118,22 +123,8 @@ const QUEUE_FILTERS = [
   ['rejected', 'Rejected'],
 ] as const;
 
-function renderAnalyzerSummary(result: Record<string, unknown>): string {
-  const obs =
-    (typeof result.observations === 'string' && result.observations) ||
-    (typeof result.summary === 'string' && result.summary) ||
-    (typeof result.reasoning === 'string' && result.reasoning) ||
-    (typeof result.description === 'string' && result.description) ||
-    '';
-  if (obs) return obs;
-  const resolved = result.appears_resolved;
-  if (resolved !== undefined && resolved !== null) {
-    return `Appears resolved: ${String(resolved)}`;
-  }
-  return 'Analyzer data recorded.';
-}
-
 const FieldVerificationPage: React.FC = () => {
+  const queryClient = useQueryClient();
   const { user } = useAuthStore();
   const isStaff = user?.role !== 'department';
 
@@ -143,6 +134,7 @@ const FieldVerificationPage: React.FC = () => {
   const [open, setOpen] = useState<{ ticketId: string; evidenceId?: string } | null>(null);
   const [adding, setAdding] = useState(false);
   const [lookup, setLookup] = useState('');
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
 
   const galleryQuery = useQuery({
     queryKey: ['evidence-gallery', galleryFilter, gallerySearch.trim()],
@@ -170,7 +162,40 @@ const FieldVerificationPage: React.FC = () => {
     placeholderData: (previous) => previous,
   });
 
-  const hasFormalQueue = (queueQuery.data?.counts?.all ?? 0) > 0;
+  const analyzeMutation = useMutation({
+    mutationFn: async (ticketId: string) =>
+      (
+        await apiClient.post<{
+          ticket_id: string;
+          before_analyzed: boolean;
+          after_analyzed: boolean;
+          vision_offline: boolean;
+        }>(`/evidence/gallery/${encodeURIComponent(ticketId)}/analyze`)
+      ).data,
+    onMutate: (ticketId) => setAnalyzingId(ticketId),
+    onSuccess: (res) => {
+      if (res.vision_offline) {
+        toast.warning(
+          `Vision AI unavailable for ${res.ticket_id}; saved fallback note without guessing image contents.`,
+        );
+      } else {
+        toast.success(
+          `Analyzed ${res.ticket_id} (${[
+            res.before_analyzed ? 'before image' : '',
+            res.after_analyzed ? 'after/comparison' : '',
+          ]
+            .filter(Boolean)
+            .join(' + ') || 'complete'}).`,
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ['evidence-gallery'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, 'Unable to analyze images')),
+    onSettled: () => setAnalyzingId(null),
+  });
+
+  const hasFormalQueue =
+    (queueQuery.data?.counts?.all ?? 0) > 0 || (queueQuery.data?.cases?.length ?? 0) > 0;
 
   return (
     <main className="flex flex-col gap-5 p-4">
@@ -178,8 +203,8 @@ const FieldVerificationPage: React.FC = () => {
         <div>
           <h1 className="text-[22px] font-semibold text-ink">Field Verification</h1>
           <p className="text-sm text-muted">
-            Before &amp; after grievance photos, status, and analyzer findings. Only grievances with
-            at least one photo are shown.
+            Before &amp; after grievance photos, status, detected visual issues, and AI repair
+            verification against the complaint. Only grievances with at least one photo are shown.
           </p>
         </div>
         <button type="button" className={buttonClass} onClick={() => setAdding(!adding)}>
@@ -251,7 +276,7 @@ const FieldVerificationPage: React.FC = () => {
         <p className="text-sm text-muted">Loading grievances with photos…</p>
       )}
 
-      {galleryQuery.data && galleryQuery.data.items.length === 0 && (
+      {galleryQuery.data && Array.isArray(galleryQuery.data.items) && galleryQuery.data.items.length === 0 && (
         <div className={cardClass}>
           <p className="text-sm text-muted">
             No grievances with at least one image match this filter.
@@ -259,7 +284,7 @@ const FieldVerificationPage: React.FC = () => {
         </div>
       )}
 
-      {galleryQuery.data && galleryQuery.data.items.length > 0 && (
+      {galleryQuery.data && Array.isArray(galleryQuery.data.items) && galleryQuery.data.items.length > 0 && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {galleryQuery.data.items.map((item) => {
             const firstBefore = item.before_images[0];
@@ -318,6 +343,15 @@ const FieldVerificationPage: React.FC = () => {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 text-[12px]">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={analyzingId === item.ticket_id}
+                      icon={<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />}
+                      onClick={() => analyzeMutation.mutate(item.ticket_id)}
+                    >
+                      Analyze images
+                    </Button>
                     {isStaff && (
                       <Link
                         to={`/cmd/cases/${encodeURIComponent(item.ticket_id)}`}
@@ -394,12 +428,12 @@ const FieldVerificationPage: React.FC = () => {
                   </figure>
                 </div>
 
-                {/* Status, Work Order & Analyzer Data */}
-                <div className="rounded-[8px] border border-line bg-raised/30 p-3 flex flex-col gap-2 text-[12px]">
+                {/* Work Order Status + Both Before Analysis & After Comparison */}
+                <div className="rounded-[8px] border border-line bg-raised/30 p-3 flex flex-col gap-2.5 text-[12px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
                       <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-                      Analyzer &amp; Work Order Details
+                      Grievance-Matched Image Analysis
                     </span>
                     <span className="text-muted">
                       {item.created_at ? `Filed ${formatIstShort(item.created_at)}` : ''}
@@ -418,50 +452,55 @@ const FieldVerificationPage: React.FC = () => {
                     </div>
                   ) : null}
 
+                  {primaryVision ? (
+                    <BeforeAnalysisBlock note={primaryVision.note} />
+                  ) : item.has_before ? (
+                    <p className="text-muted">
+                      Before photo not analyzed yet — click <strong>Analyze images</strong> to detect
+                      visible issues (e.g. potholes, leaks, garbage) and match department work.
+                    </p>
+                  ) : null}
+
+                  {primaryAi ? (
+                    <AfterComparisonBlock
+                      result={primaryAi.result}
+                      workOrderId={primaryAi.work_order_id}
+                    />
+                  ) : item.has_after ? (
+                    <p className="text-muted">
+                      After photo not verified against the complaint yet — click{' '}
+                      <strong>Analyze images</strong>.
+                    </p>
+                  ) : null}
+
                   {formal ? (
-                    <div className="text-ink flex flex-wrap gap-3">
-                      <span>
-                        Checks: <strong>{label(formal.overall)}</strong>
-                      </span>
-                      <span>Matched: {formal.matched_count}</span>
-                      <span>Suspicious: {formal.suspicious_count}</span>
-                      <span>Uncertain: {formal.uncertain_count}</span>
-                      {formal.location_status ? (
-                        <span>Location: {label(formal.location_status)}</span>
-                      ) : null}
-                      {formal.timestamp_status ? (
-                        <span>Time: {label(formal.timestamp_status)}</span>
-                      ) : null}
-                      {formal.duplicate_warning ? (
-                        <span className="text-block font-semibold">Duplicate warning</span>
+                    <div className="rounded-[8px] border border-line bg-surface p-2.5 flex flex-col gap-1 text-[12px]">
+                      <div className="text-ink flex flex-wrap gap-3">
+                        <span>
+                          Formal checks: <strong>{label(formal.overall)}</strong>
+                        </span>
+                        <span>Matched: {formal.matched_count}</span>
+                        <span>Suspicious: {formal.suspicious_count}</span>
+                        <span>Uncertain: {formal.uncertain_count}</span>
+                        {formal.location_status ? (
+                          <span>Location: {label(formal.location_status)}</span>
+                        ) : null}
+                        {formal.timestamp_status ? (
+                          <span>Time: {label(formal.timestamp_status)}</span>
+                        ) : null}
+                        {formal.duplicate_warning ? (
+                          <span className="text-block font-semibold">Duplicate warning</span>
+                        ) : null}
+                      </div>
+                      {formal.ai?.available && formal.ai.observations ? (
+                        <p className="text-muted">
+                          <strong className="text-ink">Formal AI check:</strong>{' '}
+                          {formal.ai.observations}
+                          {formal.ai.model ? ` (${formal.ai.model})` : ''}
+                        </p>
                       ) : null}
                     </div>
                   ) : null}
-
-                  {formal?.ai?.available && formal.ai.observations ? (
-                    <p className="text-muted">
-                      <strong className="text-ink">AI observation:</strong> {formal.ai.observations}
-                      {formal.ai.model ? ` (${formal.ai.model})` : ''}
-                    </p>
-                  ) : primaryAi ? (
-                    <p className="text-muted">
-                      <strong className="text-ink">AI photo check:</strong>{' '}
-                      {renderAnalyzerSummary(primaryAi.result)}
-                      {typeof primaryAi.result.appears_resolved === 'string'
-                        ? ` · appears_resolved=${primaryAi.result.appears_resolved}`
-                        : ''}
-                      {typeof primaryAi.result.model === 'string'
-                        ? ` (${primaryAi.result.model})`
-                        : ''}
-                    </p>
-                  ) : primaryVision ? (
-                    <p className="text-muted">
-                      <strong className="text-ink">Vision analyzer:</strong>{' '}
-                      {renderAnalyzerSummary(primaryVision.note)}
-                    </p>
-                  ) : (
-                    <p className="text-muted">No photo analyzer result recorded yet.</p>
-                  )}
                 </div>
               </article>
             );

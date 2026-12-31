@@ -79,9 +79,16 @@ def _serialize_department(
     dept: Department,
     *,
     mask_contacts: bool = False,
+    expose_contact_email: bool | None = None,
     active_tickets_count: int | None = None,
     open_workorders_count: int | None = None,
 ) -> dict[str, Any]:
+    if expose_contact_email is None:
+        contact_email_value = mask_email(dept.contact_email) if mask_contacts else dept.contact_email
+    elif expose_contact_email:
+        contact_email_value = dept.contact_email
+    else:
+        contact_email_value = "" if not (dept.contact_email or "").strip() else mask_email(dept.contact_email)
     out: dict[str, Any] = {
         "department_id": dept.department_id,
         "department_name": dept.department_name,
@@ -89,7 +96,7 @@ def _serialize_department(
         "jurisdiction_type": dept.jurisdiction_type,
         "jurisdiction_mapping": dept.jurisdiction_mapping,
         "jurisdictions": dept.jurisdictions_json,
-        "contact_email": mask_email(dept.contact_email) if mask_contacts else dept.contact_email,
+        "contact_email": contact_email_value,
         "contact_channel": dept.contact_channel,
         "mock_webhook_id": "" if mask_contacts else dept.mock_webhook_id,
         "is_real_contact": dept.is_real_contact,
@@ -277,10 +284,12 @@ def get_master_categories(
 _DEPARTMENTS_CACHE_NS = "directory_departments"
 _DEPARTMENTS_CACHE_TTL_S = 30
 _DEPARTMENTS_CACHE_KEYS = (
-    "active=0:mask=0",
-    "active=0:mask=1",
-    "active=1:mask=0",
-    "active=1:mask=1",
+    "active=0:mask=0:email=1",
+    "active=0:mask=1:email=0",
+    "active=0:mask=1:email=1",
+    "active=1:mask=0:email=1",
+    "active=1:mask=1:email=0",
+    "active=1:mask=1:email=1",
 )
 
 
@@ -319,15 +328,17 @@ def _can_parallel_assets_read(db: Session) -> bool:
 @router.get("/directory/departments")
 def list_departments(
     active_only: bool = Query(default=True),
+    for_login: bool = Query(default=False),
     user: User | None = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return department directory entries (contact emails masked for citizen callers)."""
+    """Return department directory entries (masked by default for unauth/citizen; desk emails only when for_login=true and unauth)."""
     from app.core.redis_cache import cache_get_json, cache_set_json
 
     mask_contacts = user is None or user.role == "citizen"
+    expose_desk_email = (not mask_contacts) or (user is None and for_login)
     bypass_cache = _should_bypass_dept_cache(db)
-    cache_key = f"active={1 if active_only else 0}:mask={1 if mask_contacts else 0}"
+    cache_key = f"active={1 if active_only else 0}:mask={1 if mask_contacts else 0}:email={1 if expose_desk_email else 0}"
     if not bypass_cache:
         cached = cache_get_json(_DEPARTMENTS_CACHE_NS, cache_key)
         if isinstance(cached, dict) and "departments" in cached:
@@ -382,11 +393,36 @@ def list_departments(
             .all()
         )
 
+    restricted_emails: set[str] = set()
+    if mask_contacts and expose_desk_email:
+        dept_emails = [
+            (d.contact_email or "").strip().lower()
+            for d in rows
+            if (d.contact_email or "").strip()
+        ]
+        if dept_emails:
+            non_dept_users = (
+                db.query(User.email)
+                .filter(User.email.in_(dept_emails), User.role != "department")
+                .all()
+            )
+            restricted_emails = {
+                str(r[0]).strip().lower() for r in non_dept_users if r and r[0]
+            }
+
     payload = {
         "departments": [
             _serialize_department(
                 d,
                 mask_contacts=mask_contacts,
+                expose_contact_email=(
+                    (
+                        bool((d.contact_email or "").strip())
+                        and (d.contact_email or "").strip().lower() not in restricted_emails
+                    )
+                    if (mask_contacts and expose_desk_email)
+                    else None
+                ),
                 active_tickets_count=int(ticket_counts.get(d.department_id, 0)),
                 open_workorders_count=int(wo_counts.get(d.department_id, 0)),
             )

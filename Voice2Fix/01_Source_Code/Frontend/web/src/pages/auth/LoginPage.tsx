@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
@@ -22,7 +22,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { fetchDepartments } from '../../api/department';
+import { fetchLoginDepartments } from '../../api/department';
 import { apiClient, getApiErrorMessage } from '../../api/client';
 import type { PortalTab } from '../../api/types';
 import { useAuthStore } from '../../store/auth';
@@ -47,7 +47,7 @@ const forgotSchema = z.object({
 const resetSchema = z
   .object({
     email: z.string().trim().email('Enter a valid email address'),
-    token: z.string().trim().min(4, 'Enter the reset token from your Brevo email'),
+    token: z.string().trim().min(4, 'Enter the reset token from your email'),
     new_password: z.string().min(8, 'Password must be at least 8 characters'),
     confirm_password: z.string().min(8, 'Confirm your new password'),
   })
@@ -86,6 +86,7 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [deptSearch, setDeptSearch] = useState('');
   const [selectedDeptId, setSelectedDeptId] = useState<string>('');
+  const lastAutoFilledEmailRef = useRef<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [resetInfoMsg, setResetInfoMsg] = useState<string | null>(null);
 
@@ -138,8 +139,8 @@ export const LoginPage: React.FC = () => {
   }, [isAuthenticated, user, navigate, logout]);
 
   const departmentsQuery = useQuery({
-    queryKey: ['directory', 'departments'],
-    queryFn: fetchDepartments,
+    queryKey: ['directory', 'departments', 'login'],
+    queryFn: fetchLoginDepartments,
     enabled: portalTab === 'department',
     staleTime: 60_000,
     retry: 1,
@@ -204,12 +205,23 @@ export const LoginPage: React.FC = () => {
   const handleSelectDepartment = (deptId: string) => {
     setSelectedDeptId(deptId);
     loginForm.clearErrors('email');
+    const currentEmail = loginForm.getValues('email');
     const dept = (departmentsQuery.data ?? []).find((d) => d.department_id === deptId);
-    if (dept?.contact_email && !isMaskedEmail(dept.contact_email)) {
-      loginForm.setValue('email', dept.contact_email, { shouldValidate: true });
-    } else if (isMaskedEmail(loginForm.getValues('email'))) {
+    const nextEmail = dept?.contact_email?.trim() ?? '';
+
+    if (deptId && nextEmail && !isMaskedEmail(nextEmail)) {
+      loginForm.setValue('email', nextEmail, { shouldValidate: true });
+      lastAutoFilledEmailRef.current = nextEmail;
+      return;
+    }
+
+    const matchesAutoFilled =
+      lastAutoFilledEmailRef.current !== null &&
+      currentEmail.trim() === lastAutoFilledEmailRef.current;
+    if (matchesAutoFilled || (currentEmail && isMaskedEmail(currentEmail))) {
       loginForm.setValue('email', '', { shouldValidate: false });
     }
+    lastAutoFilledEmailRef.current = null;
   };
 
   const onSubmitLogin = async (values: LoginFormValues) => {
@@ -253,7 +265,7 @@ export const LoginPage: React.FC = () => {
         resetForm.setValue('token', res.dev_reset_token);
       }
       setResetInfoMsg(
-        res.message || `Password reset verification sent via Brevo to ${values.email}`,
+        res.message || `Password reset verification sent to ${values.email}`,
       );
       setAuthView('reset');
       toast.success('Password reset email dispatched');
@@ -660,7 +672,7 @@ export const LoginPage: React.FC = () => {
                   <span>{trBackToLogin}</span>
                 </button>
                 <h2 className="text-[22px] font-semibold text-ink">
-                  <Tr text="Reset password via Brevo email" />
+                  <Tr text="Reset password by email" />
                 </h2>
                 <p className="text-[13px] mt-1 text-muted">
                   <Tr text="Enter your Command Centre or Department account email to receive a reset token" />
@@ -800,7 +812,7 @@ export const LoginPage: React.FC = () => {
                   <Tr text="Confirm password reset" />
                 </h2>
                 <p className="text-[13px] mt-1 text-muted">
-                  <Tr text="Enter the reset token from your Brevo email and choose a new password" />
+                  <Tr text="Enter the reset token from your email and choose a new password" />
                 </p>
               </div>
 
@@ -833,7 +845,7 @@ export const LoginPage: React.FC = () => {
                 />
                 <Input
                   label="Reset token / verification code"
-                  placeholder="Paste token from Brevo email"
+                  placeholder="Paste token from email"
                   error={resetForm.formState.errors.token?.message}
                   {...resetForm.register('token')}
                 />

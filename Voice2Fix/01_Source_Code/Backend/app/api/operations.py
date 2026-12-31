@@ -564,8 +564,43 @@ def get_review_case_detail(
         .order_by(PolicyDecision.created_at.desc())
         .first()
     )
-    wo = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket_id).order_by(WorkOrder.created_at.desc()).first()
-    atts = db.query(Attachment).filter(Attachment.ticket_id == ticket_id).all()
+    all_wos = (
+        db.query(WorkOrder)
+        .filter(WorkOrder.ticket_id == ticket_id)
+        .order_by(WorkOrder.created_at.desc())
+        .all()
+    )
+    wo = all_wos[0] if all_wos else None
+    from app.core.media import collect_ticket_attachments, resolve_attachment_sources
+
+    atts = collect_ticket_attachments(db, ticket)
+    att_sources = resolve_attachment_sources(db, ticket, atts)
+    wo_after_uris = {str(w.after_photo_url).strip() for w in all_wos if w.after_photo_url}
+    ai_check = next(
+        (w.ai_verification_json for w in all_wos if isinstance(w.ai_verification_json, dict)),
+        None,
+    )
+    wo_before = next((w.before_photo_url for w in all_wos if w.before_photo_url), None)
+    wo_after = next((w.after_photo_url for w in all_wos if w.after_photo_url), None)
+    first_before = next(
+        (
+            a.file_uri
+            for a in atts
+            if (a.content_type or "").startswith("image/")
+            and str(a.file_uri).strip() not in wo_after_uris
+            and not (a.work_order_id and a.uploaded_by != ticket.user_id)
+        ),
+        None,
+    )
+    first_after = next(
+        (
+            a.file_uri
+            for a in atts
+            if (a.content_type or "").startswith("image/")
+            and (str(a.file_uri).strip() in wo_after_uris or (a.work_order_id and a.uploaded_by != ticket.user_id))
+        ),
+        None,
+    )
     timeline = (
         db.query(TicketTimeline)
         .filter(TicketTimeline.ticket_id == ticket_id)
@@ -654,9 +689,9 @@ def get_review_case_detail(
         if pol
         else None,
         "rag_evidence": rag_ev,
-        "before_photo_url": wo.before_photo_url if wo else (atts[0].file_uri if atts else None),
-        "after_photo_url": wo.after_photo_url if wo else None,
-        "ai_photo_check": wo.ai_verification_json if wo else None,
+        "before_photo_url": wo_before or first_before,
+        "after_photo_url": wo_after or first_after,
+        "ai_photo_check": ai_check,
         "attachments": [
             {
                 "att_id": a.att_id,
@@ -664,6 +699,10 @@ def get_review_case_detail(
                 "file_uri": a.file_uri,
                 "thumbnail_uri": a.thumbnail_uri,
                 "content_type": a.content_type,
+                "work_order_id": a.work_order_id,
+                "uploaded_by": a.uploaded_by,
+                "source": att_sources.get(a.att_id, "Citizen upload"),
+                "created_at": a.created_at.isoformat() if a.created_at else None,
                 "vision_note": a.vision_note_json,
             }
             for a in atts
@@ -1373,18 +1412,66 @@ async def resolve_workorder_endpoint(
                     )
                     after_photo_url = stored["file_uri"]
                     t = db.get(Ticket, wo.ticket_id)
-                    ai_check = get_llm_client().analyze_image(
-                        raw_bytes,
-                        content_type=stored["content_type"],
-                        draft_context=(t.summary_en or wo.notes) if t else wo.notes,
-                        mode="resolution",
-                    )
+                    complaint_ctx = (
+                        f"{t.category} / {t.subcategory}: {t.summary_en or t.description_scrubbed}"
+                        if t else (wo.notes or "")
+                    ).strip()
+                    before_bytes: bytes | None = None
+                    try:
+                        from app.core.media import resolve_local_media_path
+                        from app.services import field_verification as fv
+
+                        if t is not None:
+                            for b_att in fv.complaint_photos(db, t):
+                                if b_att.att_id == stored["att_id"]:
+                                    continue
+                                bp = resolve_local_media_path(b_att.filename)
+                                if bp.is_file():
+                                    before_bytes = bp.read_bytes()
+                                    break
+                    except Exception:
+                        before_bytes = None
+
+                    llm = get_llm_client()
+                    cmp_result: dict[str, Any] | None = None
+                    if before_bytes:
+                        cmp_raw = llm.compare_images(
+                            [
+                                ("Before photo (citizen complaint)", before_bytes),
+                                ("After photo (department repair)", raw_bytes),
+                            ],
+                            context=complaint_ctx,
+                        )
+                        if isinstance(cmp_raw, dict) and "failure" not in cmp_raw:
+                            imp = str(cmp_raw.get("improvement") or "unclear").lower()
+                            same_loc = str(cmp_raw.get("same_location") or "unclear").lower()
+                            appears = (
+                                "yes" if (imp == "yes" and same_loc != "no")
+                                else ("no" if (imp == "no" or same_loc == "no") else "unclear")
+                            )
+                            cmp_result = {
+                                **cmp_raw,
+                                "mode": "before_after_comparison",
+                                "appears_resolved": appears,
+                                "complaint_context": complaint_ctx[:300],
+                                "verified": False,
+                            }
+
+                    if cmp_result is not None:
+                        ai_check = cmp_result
+                    else:
+                        ai_check = llm.analyze_image(
+                            raw_bytes,
+                            content_type=stored["content_type"],
+                            draft_context=complaint_ctx,
+                            mode="resolution",
+                        )
                     raw_conf = ai_check.get("confidence") if isinstance(ai_check, dict) else None
                     log_ai_audit(
                         db,
                         agent="intake",
                         model=str(ai_check.get("model") or "vision-fallback"),
-                        confidence=float(raw_conf if raw_conf is not None else 0.5),
+                        confidence=float(raw_conf) if isinstance(raw_conf, (int, float)) else 0.5,
                         reasoning=f"AI after-photo verification (unverified) for {wo.work_order_id}: {ai_check.get('observations')}",
                         action="AFTER_PHOTO_CHECKED",
                         ticket_id=wo.ticket_id,

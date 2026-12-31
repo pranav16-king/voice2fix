@@ -72,23 +72,77 @@ apiClient.interceptors.response.use(
   },
 );
 
-export function getApiErrorMessage(err: unknown, fallback = 'Request failed'): string {
+const DEFAULT_ERROR_MESSAGE = 'Something went wrong. Please try again in a moment.';
+const UNREACHABLE_ERROR_MESSAGE =
+  'The service is temporarily unreachable. Please check your internet connection and try again.';
+const TIMEOUT_ERROR_MESSAGE =
+  'This is taking longer than expected. Please try again in a moment.';
+
+const TECHNICAL_ERROR_PATTERN =
+  /api\s+(?:is\s+)?(?:not\s+)?unreachable|api\s+error|backend|server\s+(?:is\s+)?unreachable|server\s+error|internal\s+server|dioexception|axioserror|request\s+failed\s+with\s+status|network\s+error|failed\s+to\s+fetch|econnrefused|econnreset|etimedout|enotfound|err_network|socket\s+hang\s+up|syntaxerror|typeerror|referenceerror|mongodb|pymongo|mongomock|redis|qdrant|groq|gemini|openrouter|\bllm\b|\bbrevo\b|sqlalchemy|psycopg|celery|uvicorn|fastapi|starlette|pydantic|stack\s*trace|traceback|\bexception\b|\bjson\b|http\s*5\d\d|status\s+code\s+\d+|\bendpoint\b|railway\.app|\brailway\b|localhost|127\.0\.0\.1|10\.0\.2\.2|https?:\/\/|wss?:\/\/|<!doctype|<html/i;
+
+function sanitizeUserErrorMessage(raw: string | undefined | null): string | null {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('Value error, ')) {
+    cleaned = cleaned.slice('Value error, '.length).trim();
+  }
+  if (!cleaned) return null;
+  if (cleaned.includes('\n  at ') || cleaned.includes('Traceback (')) return null;
+  if (TECHNICAL_ERROR_PATTERN.test(cleaned)) return null;
+  return cleaned;
+}
+
+function fallbackForHttpStatus(status: number | undefined, fallback: string): string {
+  if (status === 400) return 'Please check the details you entered and try again.';
+  if (status === 401) return 'Your session has expired or your sign-in details are incorrect.';
+  if (status === 403) return 'You do not have permission to perform this action.';
+  if (status === 404) return 'We could not find what you were looking for.';
+  if (status === 408 || status === 504) return TIMEOUT_ERROR_MESSAGE;
+  if (status === 409) return 'This item already exists or conflicts with recent changes.';
+  if (status === 413) return 'The uploaded file is too large. Please choose a smaller file.';
+  if (status === 422) return 'Please check the highlighted fields and try again.';
+  if (status === 429) return 'Too many requests right now. Please wait a moment and try again.';
+  if (typeof status === 'number' && status >= 500) {
+    return 'Something went wrong on our side. Please try again in a moment.';
+  }
+  return fallback;
+}
+
+export function getApiErrorMessage(err: unknown, fallback = DEFAULT_ERROR_MESSAGE): string {
   if (axios.isAxiosError(err)) {
+    const status = err.response?.status;
+    if (err.code === 'ERR_CANCELED') {
+      return 'The request was cancelled.';
+    }
+    if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
+      return TIMEOUT_ERROR_MESSAGE;
+    }
     const data = err.response?.data as
       | { detail?: string | Array<{ msg?: string }>; message?: string; error?: string }
       | undefined;
-    if (typeof data?.detail === 'string' && data.detail.trim()) return data.detail;
+    const detailText = sanitizeUserErrorMessage(typeof data?.detail === 'string' ? data.detail : null);
+    if (detailText) return detailText;
     if (Array.isArray(data?.detail) && data.detail.length > 0) {
-      const joined = data.detail.map((d) => d.msg).filter(Boolean).join('; ');
+      const joined = data.detail
+        .map((d) => sanitizeUserErrorMessage(d.msg))
+        .filter((msg): msg is string => Boolean(msg))
+        .join('; ');
       if (joined) return joined;
     }
-    if (typeof data?.message === 'string' && data.message.trim()) return data.message;
-    if (typeof data?.error === 'string' && data.error.trim()) return data.error;
+    const msgText = sanitizeUserErrorMessage(typeof data?.message === 'string' ? data.message : null);
+    if (msgText) return msgText;
+    const errText = sanitizeUserErrorMessage(typeof data?.error === 'string' ? data.error : null);
+    if (errText) return errText;
     if (err.code === 'ERR_NETWORK' || !err.response) {
-      return 'Backend API is unreachable. Check your network connection and server status.';
+      return UNREACHABLE_ERROR_MESSAGE;
     }
-    if (err.message) return err.message;
+    return fallbackForHttpStatus(status, fallback);
   }
-  if (err instanceof Error && err.message) return err.message;
+  if (err instanceof Error) {
+    const sanitized = sanitizeUserErrorMessage(err.message);
+    if (sanitized) return sanitized;
+  }
   return fallback;
 }

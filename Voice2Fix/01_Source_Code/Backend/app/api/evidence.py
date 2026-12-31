@@ -427,6 +427,143 @@ def evidence_gallery(
     }
 
 
+def _load_att_bytes(att: Attachment | None) -> bytes | None:
+    if att is None or not att.filename:
+        return None
+    try:
+        from app.core.media import resolve_local_media_path
+
+        path = resolve_local_media_path(att.filename)
+        if path.is_file():
+            return path.read_bytes()
+    except Exception:
+        return None
+    return None
+
+
+@router.post("/evidence/gallery/{ticket_id}/analyze")
+def analyze_gallery_images(
+    ticket_id: str,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run real vision AI analysis on a grievance's stored before/after images against the complaint."""
+    from app.core.llm import get_llm_client
+    from app.services.civic_vision import analyze_civic_photo
+
+    ticket = _ticket(db, ticket_id, user)
+    wos = list(db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all())
+    atts = list(db.query(Attachment).filter(Attachment.ticket_id == ticket.ticket_id).all())
+    if ticket.draft_id:
+        known = {a.att_id for a in atts}
+        atts += [a for a in db.query(Attachment).filter(Attachment.draft_id == ticket.draft_id).all() if a.att_id not in known]
+
+    wo_after_uris = {str(w.after_photo_url or "").strip() for w in wos if w.after_photo_url}
+    before_atts = [
+        a for a in atts
+        if _is_image_ref(a.content_type, a.file_uri)
+        and str(a.file_uri).strip() not in wo_after_uris
+        and not (a.work_order_id and a.uploaded_by != ticket.user_id)
+    ]
+    after_atts = [
+        a for a in atts
+        if _is_image_ref(a.content_type, a.file_uri)
+        and (str(a.file_uri).strip() in wo_after_uris or (a.work_order_id and a.uploaded_by != ticket.user_id))
+    ]
+    if not before_atts and not after_atts:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No stored images found for this grievance.")
+
+    complaint_ctx = (
+        f"{ticket.category} / {ticket.subcategory}: {ticket.summary_en or ticket.description_scrubbed}"
+    ).strip()
+    loc_ctx = {
+        k: v for k, v in {
+            "taluka": ticket.broad_location_taluka,
+            "locality": ticket.broad_location_locality,
+        }.items() if v
+    }
+
+    before_reports: list[dict[str, Any]] = []
+    before_bytes: bytes | None = None
+    for idx, b_att in enumerate(before_atts[:3]):
+        b_raw = _load_att_bytes(b_att)
+        if b_raw is None:
+            continue
+        if idx == 0 or before_bytes is None:
+            before_bytes = b_raw
+        report = analyze_civic_photo(
+            db,
+            b_att,
+            draft_context=complaint_ctx,
+            location_context=loc_ctx,
+            original_image_bytes=b_raw,
+        )
+        b_att.vision_note_json = report
+        before_reports.append(report)
+        db.flush()
+    before_report: dict[str, Any] | None = before_reports[0] if before_reports else None
+
+    comparison_report: dict[str, Any] | None = None
+    after_bytes: bytes | None = None
+    after_att = after_atts[0] if after_atts else None
+    if after_att is not None:
+        after_bytes = _load_att_bytes(after_att)
+        if after_bytes is not None:
+            llm = get_llm_client("vision")
+            if before_bytes is not None:
+                cmp_raw = llm.compare_images(
+                    [
+                        ("Before photo (citizen complaint)", before_bytes),
+                        ("After photo (department repair)", after_bytes),
+                    ],
+                    context=complaint_ctx,
+                )
+                if isinstance(cmp_raw, dict) and "failure" not in cmp_raw:
+                    imp = str(cmp_raw.get("improvement") or "unclear").lower()
+                    same_loc = str(cmp_raw.get("same_location") or "unclear").lower()
+                    appears = (
+                        "yes" if (imp == "yes" and same_loc != "no")
+                        else ("no" if (imp == "no" or same_loc == "no") else "unclear")
+                    )
+                    comparison_report = {
+                        **cmp_raw,
+                        "mode": "before_after_comparison",
+                        "appears_resolved": appears,
+                        "complaint_context": complaint_ctx[:300],
+                        "verified": False,
+                    }
+            if comparison_report is None:
+                res_raw = llm.analyze_image(
+                    after_bytes,
+                    content_type=after_att.content_type or "image/jpeg",
+                    draft_context=complaint_ctx,
+                    mode="resolution",
+                )
+                comparison_report = {
+                    **res_raw,
+                    "mode": "after_only_check",
+                    "complaint_context": complaint_ctx[:300],
+                }
+            for wo in wos:
+                wo.ai_verification_json = comparison_report
+            db.flush()
+
+    db.commit()
+    return {
+        "ticket_id": ticket.ticket_id,
+        "before_analyzed": before_report is not None,
+        "before_analyzed_count": len(before_reports),
+        "after_analyzed": comparison_report is not None,
+        "before_report": before_report,
+        "before_reports": before_reports,
+        "after_report": comparison_report,
+        "vision_offline": bool(
+            any(r.get("model") == "pillow-inspection-fallback" for r in before_reports)
+            or (comparison_report and comparison_report.get("model") == "pillow-inspection-fallback")
+        ),
+    }
+
+
 @router.get("/evidence/{evidence_id}")
 def evidence_detail(evidence_id: str, user: User = Depends(require_department_or_staff),
                     db: Session = Depends(get_db)) -> dict[str, Any]:

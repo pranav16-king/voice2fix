@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -434,7 +435,22 @@ class OfflineGrievanceStore {
   static const String pendingStorageKey = 'voice2fix_pending_submissions_v1';
 
   SharedPreferences? _prefs;
+  Future<void> _opChain = Future<void>.value();
   static final Random _secureRandom = _createSecureRandom();
+
+  /// Serializes read-modify-write mutations so concurrent calls never lose writes
+  /// or mint duplicate idempotency keys for the same `draftId`.
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _opChain = _opChain.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (err, stack) {
+        completer.completeError(err, stack);
+      }
+    });
+    return completer.future;
+  }
 
   static Random _createSecureRandom() {
     try {
@@ -506,10 +522,12 @@ class OfflineGrievanceStore {
 
   Future<void> saveDraft(OfflineDraftRecord draft) async {
     if (draft.draftId.trim().isEmpty) return;
-    final rows = await _readList(draftsStorageKey);
-    rows.removeWhere((row) => row['draft_id']?.toString() == draft.draftId);
-    rows.insert(0, draft.toJson());
-    await _writeList(draftsStorageKey, rows);
+    await _serialized(() async {
+      final rows = await _readList(draftsStorageKey);
+      rows.removeWhere((row) => row['draft_id']?.toString() == draft.draftId);
+      rows.insert(0, draft.toJson());
+      await _writeList(draftsStorageKey, rows);
+    });
   }
 
   Future<void> updateDraftStatus(
@@ -517,21 +535,33 @@ class OfflineGrievanceStore {
     GrievanceReliabilityStatus status, {
     DateTime? updatedAt,
   }) async {
-    final existing = await getDraft(draftId);
-    if (existing == null) return;
-    await saveDraft(
-      existing.copyWith(
-        submissionStatus: status,
-        updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
-      ),
-    );
+    if (draftId.trim().isEmpty) return;
+    await _serialized(() async {
+      final rows = await _readList(draftsStorageKey);
+      final idx = rows.indexWhere((row) => row['draft_id']?.toString() == draftId);
+      if (idx == -1) return;
+      final existing = OfflineDraftRecord.fromJson(rows[idx]);
+      rows.removeAt(idx);
+      rows.insert(
+        0,
+        existing
+            .copyWith(
+              submissionStatus: status,
+              updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
+            )
+            .toJson(),
+      );
+      await _writeList(draftsStorageKey, rows);
+    });
   }
 
   Future<void> deleteDraft(String draftId) async {
     if (draftId.trim().isEmpty) return;
-    final rows = await _readList(draftsStorageKey);
-    rows.removeWhere((row) => row['draft_id']?.toString() == draftId);
-    await _writeList(draftsStorageKey, rows);
+    await _serialized(() async {
+      final rows = await _readList(draftsStorageKey);
+      rows.removeWhere((row) => row['draft_id']?.toString() == draftId);
+      await _writeList(draftsStorageKey, rows);
+    });
   }
 
   Future<List<PendingSubmissionRecord>> listPendingSubmissions({
@@ -582,50 +612,62 @@ class OfflineGrievanceStore {
     required String userId,
     required Map<String, dynamic> payload,
     GrievanceReliabilityStatus status = GrievanceReliabilityStatus.pendingSync,
-  }) async {
-    final existing = await getPendingByDraftId(draftId);
-    if (existing != null) {
-      return existing;
-    }
-    final record = PendingSubmissionRecord(
-      idempotencyKey: generateIdempotencyKey(),
-      draftId: draftId,
-      userId: userId,
-      payload: Map<String, dynamic>.from(payload),
-      attemptCount: 0,
-      status: status,
-      serverTicketId: null,
-    );
-    await savePending(record);
-    return record;
+  }) {
+    return _serialized(() async {
+      final rows = await _readList(pendingStorageKey);
+      for (final row in rows) {
+        final existing = PendingSubmissionRecord.fromJson(row);
+        if (existing.draftId == draftId && existing.idempotencyKey.isNotEmpty) {
+          return existing;
+        }
+      }
+      final record = PendingSubmissionRecord(
+        idempotencyKey: generateIdempotencyKey(),
+        draftId: draftId,
+        userId: userId,
+        payload: Map<String, dynamic>.from(payload),
+        attemptCount: 0,
+        status: status,
+        serverTicketId: null,
+      );
+      rows.insert(0, record.toJson());
+      await _writeList(pendingStorageKey, rows);
+      return record;
+    });
   }
 
   Future<void> savePending(PendingSubmissionRecord record) async {
     if (record.idempotencyKey.trim().isEmpty) return;
-    final rows = await _readList(pendingStorageKey);
-    rows.removeWhere(
-      (row) => row['idempotency_key']?.toString() == record.idempotencyKey,
-    );
-    rows.insert(0, record.toJson());
-    await _writeList(pendingStorageKey, rows);
+    await _serialized(() async {
+      final rows = await _readList(pendingStorageKey);
+      rows.removeWhere(
+        (row) => row['idempotency_key']?.toString() == record.idempotencyKey,
+      );
+      rows.insert(0, record.toJson());
+      await _writeList(pendingStorageKey, rows);
+    });
   }
 
   /// Removes a pending submission ONLY after confirmed server receipt with `ticket_id`.
   Future<void> removePending(String idempotencyKey) async {
     if (idempotencyKey.trim().isEmpty) return;
-    final rows = await _readList(pendingStorageKey);
-    rows.removeWhere(
-      (row) => row['idempotency_key']?.toString() == idempotencyKey,
-    );
-    await _writeList(pendingStorageKey, rows);
+    await _serialized(() async {
+      final rows = await _readList(pendingStorageKey);
+      rows.removeWhere(
+        (row) => row['idempotency_key']?.toString() == idempotencyKey,
+      );
+      await _writeList(pendingStorageKey, rows);
+    });
   }
 
   /// Removes any pending submission associated with an explicitly deleted draft.
   Future<void> removePendingByDraftId(String draftId) async {
     if (draftId.trim().isEmpty) return;
-    final rows = await _readList(pendingStorageKey);
-    rows.removeWhere((row) => row['draft_id']?.toString() == draftId);
-    await _writeList(pendingStorageKey, rows);
+    await _serialized(() async {
+      final rows = await _readList(pendingStorageKey);
+      rows.removeWhere((row) => row['draft_id']?.toString() == draftId);
+      await _writeList(pendingStorageKey, rows);
+    });
   }
 }
 

@@ -581,7 +581,10 @@ def _handle_existing_submission_record(
             "detail": f"Bound retry to already-created ticket {linked_ticket.ticket_id}.",
         }
         subs.update_one(
-            {"idempotency_key": existing["idempotency_key"]},
+            {
+                "idempotency_key": existing["idempotency_key"],
+                "status": {"$nin": ["SYNCED"]},
+            },
             {
                 "$set": {
                     "status": "ALREADY_SUBMITTED",
@@ -607,15 +610,18 @@ def _handle_existing_submission_record(
         )
         return _build_existing_ticket_response(db, user=user, ticket=linked_ticket, rec=updated, draft=draft)
 
-    # Transition existing non-terminal record to RETRYING
+    # Transition existing non-terminal record to RETRYING without clobbering a concurrent terminal state.
     entry = {
         "attempt": next_attempt,
         "at": now,
         "status": "RETRYING",
         "detail": f"Retrying draft submission (attempt #{next_attempt}).",
     }
-    subs.update_one(
-        {"idempotency_key": existing["idempotency_key"]},
+    claimed = subs.update_one(
+        {
+            "idempotency_key": existing["idempotency_key"],
+            "status": {"$nin": ["SYNCED", "ALREADY_SUBMITTED"]},
+        },
         {
             "$set": {
                 "status": "RETRYING",
@@ -626,6 +632,13 @@ def _handle_existing_submission_record(
             "$push": {"retry_history": entry},
         },
     )
+    if not claimed.modified_count:
+        raced = subs.find_one({"idempotency_key": existing["idempotency_key"]}) or existing
+        raced_tid = raced.get("ticket_id")
+        if raced_tid:
+            raced_ticket = db.get(Ticket, raced_tid)
+            if raced_ticket is not None:
+                return _build_existing_ticket_response(db, user=user, ticket=raced_ticket, rec=raced, draft=draft)
     log_connectivity_event(
         mdb,
         event_type="SUBMISSION_RETRIED",
@@ -780,25 +793,27 @@ def idempotent_submit_draft(
         err_text = _redact(str(exc)) or type(exc).__name__
         rec_now = subs.find_one({"idempotency_key": clean_key}) or {"attempt_count": 1}
         attempt_n = int(rec_now.get("attempt_count") or 1)
-        subs.update_one(
-            {"idempotency_key": clean_key},
-            {
-                "$set": {
-                    "status": "FAILED",
-                    "last_error": err_text,
-                    "last_attempt_at": now,
-                    "updated_at": now,
-                },
-                "$push": {
-                    "retry_history": {
-                        "attempt": attempt_n,
-                        "at": now,
+        # Never clobber an already confirmed SYNCED/ALREADY_SUBMITTED record from a racing retry.
+        if str(rec_now.get("status") or "") not in {"SYNCED", "ALREADY_SUBMITTED"}:
+            subs.update_one(
+                {"idempotency_key": clean_key, "status": {"$nin": ["SYNCED", "ALREADY_SUBMITTED"]}},
+                {
+                    "$set": {
                         "status": "FAILED",
-                        "detail": err_text,
-                    }
+                        "last_error": err_text,
+                        "last_attempt_at": now,
+                        "updated_at": now,
+                    },
+                    "$push": {
+                        "retry_history": {
+                            "attempt": attempt_n,
+                            "at": now,
+                            "status": "FAILED",
+                            "detail": err_text,
+                        }
+                    },
                 },
-            },
-        )
+            )
         log_connectivity_event(
             mdb,
             event_type="CONNECTION_FAILURE" if not isinstance(exc, (ValueError, PermissionError)) else "SUBMISSION_RETRIED",
@@ -816,13 +831,21 @@ def idempotent_submit_draft(
     final_status = "ALREADY_SUBMITTED" if already else "SYNCED"
     rec_now = subs.find_one({"idempotency_key": clean_key}) or {"attempt_count": 1}
     attempt_n = int(rec_now.get("attempt_count") or 1)
+    # Preserve SYNCED when a concurrent duplicate attempt finishes after the creator attempt.
+    # Also ensure the creator attempt (already=False) promotes a racing ALREADY_SUBMITTED back to SYNCED.
+    if not already:
+        persisted_status = "SYNCED"
+    elif str(rec_now.get("status") or "") == "SYNCED":
+        persisted_status = "SYNCED"
+    else:
+        persisted_status = final_status
     subs.update_one(
         {"idempotency_key": clean_key},
         {
             "$set": {
-                "status": final_status,
+                "status": persisted_status,
                 "ticket_id": ticket_id,
-                "duplicate_prevented": already,
+                "duplicate_prevented": bool(already or rec_now.get("duplicate_prevented")),
                 "last_error": None,
                 "last_attempt_at": now,
                 "updated_at": now,
@@ -1554,6 +1577,37 @@ def create_escalation_for_followup(
 
     now = _utc_now()
     esc_id = f"ESC-{uuid.uuid4().hex[:12].upper()}"
+    # Atomically claim the active follow-up first so concurrent scans/clicks cannot duplicate OPEN escalations.
+    claimed = fups.update_one(
+        {
+            "followup_id": followup_id,
+            "escalation_id": None,
+            "status": {"$in": list(ACTIVE_FOLLOWUP_STATUSES)},
+        },
+        {
+            "$set": {
+                "status": "ESCALATED",
+                "escalation_id": esc_id,
+                "next_reminder_at": None,
+                "updated_at": now,
+            }
+        },
+    )
+    if not claimed.modified_count:
+        latest_fup = fups.find_one({"followup_id": followup_id}) or doc
+        existing_after = escs.find_one({
+            "followup_id": followup_id,
+            "status": {"$in": ["OPEN", "IN_PROGRESS"]},
+        })
+        if existing_after is not None:
+            return {"escalation": _serialize_escalation(existing_after), "followup": _serialize_followup(latest_fup)}
+        esc_ref = latest_fup.get("escalation_id") or doc.get("escalation_id")
+        if esc_ref:
+            latest_esc = escs.find_one({"escalation_id": esc_ref})
+            if latest_esc is not None:
+                return {"escalation": _serialize_escalation(latest_esc), "followup": _serialize_followup(latest_fup)}
+        raise ValueError(f"Follow-up '{followup_id}' is not eligible for escalation.")
+
     esc_doc = {
         "escalation_id": esc_id,
         "followup_id": followup_id,
@@ -1574,18 +1628,22 @@ def create_escalation_for_followup(
         "created_at": now,
         "updated_at": now,
     }
-    escs.insert_one(esc_doc)
-    fups.update_one(
-        {"followup_id": followup_id},
-        {
-            "$set": {
-                "status": "ESCALATED",
-                "escalation_id": esc_id,
-                "next_reminder_at": None,
-                "updated_at": now,
-            }
-        },
-    )
+    try:
+        escs.insert_one(esc_doc)
+    except Exception:
+        # Roll back claim so a subsequent scan or staff retry can escalate cleanly.
+        fups.update_one(
+            {"followup_id": followup_id, "escalation_id": esc_id},
+            {
+                "$set": {
+                    "status": doc.get("status") or "AWAITING_REPLY",
+                    "escalation_id": None,
+                    "next_reminder_at": doc.get("next_reminder_at"),
+                    "updated_at": _utc_now(),
+                }
+            },
+        )
+        raise
     updated_fup = fups.find_one({"followup_id": followup_id})
     log_connectivity_event(
         mdb,
@@ -1651,8 +1709,10 @@ def scan_due_reminders_and_escalations(
             continue
 
         if rem_count >= max_rem and deadline is not None and deadline <= ref_now and urgency in URGENT_LEVELS:
-            create_escalation_for_followup(db, followup_id=doc["followup_id"], actor_id="SYSTEM", mongo_db=mdb)
-            escalations_created += 1
+            had_esc = bool(doc.get("escalation_id"))
+            esc_res = create_escalation_for_followup(db, followup_id=doc["followup_id"], actor_id="SYSTEM", mongo_db=mdb)
+            if not had_esc and esc_res["followup"].get("escalation_id") == esc_res["escalation"]["escalation_id"]:
+                escalations_created += 1
 
     return {
         "scanned": len(active_docs),
@@ -1748,8 +1808,10 @@ def run_followup_cycle(db: Session, *, now: datetime | None = None, client: Any 
     for doc in list(fups.find({"status": {"$in": list(ACTIVE_FOLLOWUP_STATUSES)}, "ticket_id": {"$ne": None}})):
         deadline = _as_utc(doc.get("response_deadline"))
         if int(doc.get("reminder_count") or 0) >= int(doc.get("max_reminders") or 2) and deadline and deadline <= ref_now:
-            create_escalation_for_followup(db, followup_id=doc["followup_id"], actor_id="SYSTEM", mongo_db=mdb)
-            result["escalations_created"] += 1
+            had_esc = bool(doc.get("escalation_id"))
+            esc_res = create_escalation_for_followup(db, followup_id=doc["followup_id"], actor_id="SYSTEM", mongo_db=mdb)
+            if not had_esc and esc_res["followup"].get("escalation_id") == esc_res["escalation"]["escalation_id"]:
+                result["escalations_created"] += 1
     db.commit()
     return {**result, "followups_created": created, "followups_answered": answered}
 
@@ -1835,7 +1897,19 @@ def build_connectivity_overview(db: Session, *, mongo_db: Any | None = None) -> 
 
     outbox_queued = outbox.count_documents({"status": "QUEUED"})
     outbox_sent = outbox.count_documents({"status": "SENT"})
-    outbox_failed = outbox.count_documents({"status": "FAILED"})
+    outbox_failed_docs = list(outbox.find({"status": "FAILED"}, {"event_id": 1}))
+    outbox_failed = len(outbox_failed_docs)
+    failed_followup_ids_in_outbox = {
+        parts[1]
+        for d in outbox_failed_docs
+        if (parts := str(d.get("event_id") or "").split(":")) and len(parts) >= 3 and parts[0] == "followup"
+    }
+    unmatched_delivery_failed = sum(
+        1
+        for d in fups.find({"status": "DELIVERY_FAILED"}, {"followup_id": 1})
+        if str(d.get("followup_id") or "") not in failed_followup_ids_in_outbox
+    )
+    failed_deliveries_unique = outbox_failed + unmatched_delivery_failed
 
     recent_failed = [_serialize_outbox(d) for d in outbox.find({"status": "FAILED"}).sort("updated_at", DESCENDING).limit(10)]
     recent_audit = [_serialize_audit(d) for d in audit.find({}).sort("timestamp", DESCENDING).limit(10)]
@@ -1854,7 +1928,7 @@ def build_connectivity_overview(db: Session, *, mongo_db: Any | None = None) -> 
         "awaiting_response": int(awaiting_reply),
         "reminders_scheduled": int(reminders_scheduled_count),
         "delivery_failed": int(delivery_failed),
-        "failed_deliveries": int(delivery_failed + outbox_failed),
+        "failed_deliveries": int(failed_deliveries_unique),
         "answered_followups": int(answered_followups),
         "reminders_sent": int(reminders_sent_events),
         "reminders_failed": int(reminders_failed_events),
