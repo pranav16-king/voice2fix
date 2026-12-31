@@ -5,50 +5,26 @@ import { useAuthStore } from './store/auth';
 import { AppShell } from './components/layout/AppShell';
 import { SkeletonCard } from './components/ui/Primitives';
 import { LoginPage } from './pages/auth/LoginPage';
+import { prefetchRoleRoutes, routeLoaders } from './routes/routeModules';
 
-const DepartmentPortalPage = lazy(() =>
-  import('./pages/dept/DepartmentPortalPage').then((m) => ({ default: m.DepartmentPortalPage })),
-);
-const DepartmentAccountabilityPage = lazy(() =>
-  import('./pages/dept/DepartmentAccountabilityPage').then((m) => ({
-    default: m.DepartmentAccountabilityPage,
-  })),
-);
-
-const InsightsPage = lazy(() => import('./pages/cmd/InsightsPage'));
-const TaskCoordinationPage = lazy(() => import('./pages/TaskCoordinationPage'));
-const FieldVerificationPage = lazy(() => import('./pages/FieldVerificationPage'));
-const RecurringIssuesPage = lazy(() => import('./pages/RecurringIssuesPage'));
-const CivicImpactDashboard = lazy(() => import('./pages/dept/CivicImpactDashboard'));
-const ParentCasesPage = lazy(() => import('./pages/ParentCasesPage'));
-const PendingRepliesPage = lazy(() => import('./pages/PendingRepliesPage'));
-const OverviewPage = lazy(() =>
-  import('./pages/cmd/OverviewPage').then((m) => ({ default: m.OverviewPage })),
-);
-const ReviewQueuePage = lazy(() =>
-  import('./pages/cmd/ReviewQueuePage').then((m) => ({ default: m.ReviewQueuePage })),
-);
-const CaseDetailPage = lazy(() =>
-  import('./pages/cmd/CaseDetailPage').then((m) => ({ default: m.CaseDetailPage })),
-);
-const DuplicateGroupsMapPage = lazy(() =>
-  import('./pages/cmd/DuplicateGroupsMapPage').then((m) => ({ default: m.DuplicateGroupsMapPage })),
-);
-const DepartmentsAssetsPage = lazy(() =>
-  import('./pages/cmd/DepartmentsAssetsPage').then((m) => ({ default: m.DepartmentsAssetsPage })),
-);
-const PolicyConfigPage = lazy(() =>
-  import('./pages/cmd/PolicyConfigPage').then((m) => ({ default: m.PolicyConfigPage })),
-);
-const AiSecurityCenterPage = lazy(() =>
-  import('./pages/cmd/AiSecurityCenterPage').then((m) => ({ default: m.AiSecurityCenterPage })),
-);
-const FollowupsConnectivityPage = lazy(() =>
-  import('./pages/cmd/FollowupsConnectivityPage').then((m) => ({ default: m.FollowupsConnectivityPage })),
-);
-const AccountabilityPage = lazy(() =>
-  import('./pages/cmd/AccountabilityPage').then((m) => ({ default: m.AccountabilityPage })),
-);
+const DepartmentPortalPage = lazy(routeLoaders.deptPortal);
+const DepartmentAccountabilityPage = lazy(routeLoaders.deptAccountability);
+const InsightsPage = lazy(routeLoaders.insights);
+const TaskCoordinationPage = lazy(routeLoaders.taskCoordination);
+const FieldVerificationPage = lazy(routeLoaders.fieldVerification);
+const RecurringIssuesPage = lazy(routeLoaders.recurringIssues);
+const CivicImpactDashboard = lazy(routeLoaders.civicImpact);
+const ParentCasesPage = lazy(routeLoaders.parentCases);
+const PendingRepliesPage = lazy(routeLoaders.pendingReplies);
+const OverviewPage = lazy(routeLoaders.overview);
+const ReviewQueuePage = lazy(routeLoaders.reviewQueue);
+const CaseDetailPage = lazy(routeLoaders.caseDetail);
+const DuplicateGroupsMapPage = lazy(routeLoaders.duplicatesMap);
+const DepartmentsAssetsPage = lazy(routeLoaders.departmentsAssets);
+const PolicyConfigPage = lazy(routeLoaders.policyConfig);
+const AiSecurityCenterPage = lazy(routeLoaders.aiSecurity);
+const FollowupsConnectivityPage = lazy(routeLoaders.followupsConnectivity);
+const AccountabilityPage = lazy(routeLoaders.accountability);
 
 const COMMAND_CENTRE_ROLES: UserRole[] = [
   'admin',
@@ -65,13 +41,21 @@ const RouteFallback: React.FC = () => (
 );
 
 const ProtectedShell: React.FC<{ allowedRoles: UserRole[] }> = ({ allowedRoles }) => {
-  const { isAuthenticated, user, token, refreshMe } = useAuthStore();
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const user = useAuthStore((s) => s.user);
+  const token = useAuthStore((s) => s.token);
+  const refreshMe = useAuthStore((s) => s.refreshMe);
 
   useEffect(() => {
     if (token && isAuthenticated) {
       void refreshMe();
     }
   }, [token, isAuthenticated, refreshMe]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !user || user.role === 'citizen') return;
+    return prefetchRoleRoutes(user.role === 'department');
+  }, [isAuthenticated, user?.role]);
 
   if (!isAuthenticated || !user || user.role === 'citizen') {
     return <Navigate to="/login" replace />;

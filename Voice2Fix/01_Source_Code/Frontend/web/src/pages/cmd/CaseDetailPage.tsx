@@ -81,8 +81,7 @@ function Workspace({ id, section }: { id: string; section: string }) {
   const query = useQuery({
     queryKey: scope,
     queryFn: ({ signal }) => getCase(id, user?.role, signal),
-    staleTime: Infinity,
-    gcTime: 0,
+    staleTime: 60_000,
     retry: false,
   });
   const c = query.data;

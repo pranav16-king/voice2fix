@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   Camera,
@@ -21,6 +21,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useTr } from '../../i18n/TranslatorProvider';
+import { prefetchRoute } from '../../routes/routeModules';
 
 export interface NavItem {
   to: string;
@@ -98,7 +99,7 @@ const SidebarFlatLink: React.FC<{
   onNavigate?: () => void;
   onHoverCollapsed?: (item: NavItem, el: HTMLElement | null) => void;
   onLeaveCollapsed?: () => void;
-}> = ({ item, collapsed, onNavigate, onHoverCollapsed, onLeaveCollapsed }) => {
+}> = memo(({ item, collapsed, onNavigate, onHoverCollapsed, onLeaveCollapsed }) => {
   const translated = useTr(item.label);
   const Icon = item.icon;
 
@@ -107,13 +108,16 @@ const SidebarFlatLink: React.FC<{
       to={item.to}
       end={item.to === '/dept'}
       onClick={onNavigate}
+      onPointerDown={() => prefetchRoute(item.to)}
       onMouseEnter={(e) => {
+        prefetchRoute(item.to);
         if (collapsed) onHoverCollapsed?.(item, e.currentTarget);
       }}
       onMouseLeave={() => {
         if (collapsed) onLeaveCollapsed?.();
       }}
       onFocus={(e) => {
+        prefetchRoute(item.to);
         if (collapsed) onHoverCollapsed?.(item, e.currentTarget);
       }}
       onBlur={() => {
@@ -147,7 +151,7 @@ const SidebarFlatLink: React.FC<{
       )}
     </NavLink>
   );
-};
+});
 
 interface SidebarNavProps {
   isDepartmentUser: boolean;
@@ -162,7 +166,7 @@ interface SidebarNavProps {
   } | null;
 }
 
-export const SidebarNav: React.FC<SidebarNavProps> = ({
+export const SidebarNav: React.FC<SidebarNavProps> = memo(({
   isDepartmentUser,
   collapsed,
   currentPath,
@@ -181,6 +185,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const initials = getInitials(user?.name, user?.email);
 
   const clearTooltip = useCallback(() => setTooltip(null), []);
+  const handleHoverCollapsed = useCallback((it: NavItem, el: HTMLElement | null) => {
+    if (el) setTooltip({ item: it, anchor: el });
+  }, []);
 
   useLayoutEffect(() => {
     if (!tooltip) return;
@@ -235,9 +242,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             item={item}
             collapsed={collapsed}
             onNavigate={onNavigate}
-            onHoverCollapsed={(it, el) => {
-              if (el) setTooltip({ item: it, anchor: el });
-            }}
+            onHoverCollapsed={handleHoverCollapsed}
             onLeaveCollapsed={clearTooltip}
           />
         ))}
@@ -284,4 +289,4 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       ) : null}
     </div>
   );
-};
+});

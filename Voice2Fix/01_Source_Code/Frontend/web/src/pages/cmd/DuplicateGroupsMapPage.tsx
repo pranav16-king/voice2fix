@@ -116,7 +116,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
     queryKey: ['cmd', 'incident-detail', selectedIncidentId],
     queryFn: () => fetchIncidentDetail(selectedIncidentId),
     enabled: Boolean(selectedIncidentId),
-    staleTime: 15_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
@@ -124,7 +124,7 @@ export const DuplicateGroupsMapPage: React.FC = () => {
     queryKey: ['cmd', 'incident-ledger', selectedIncidentId],
     queryFn: () => fetchIncidentLedger(selectedIncidentId),
     enabled: Boolean(selectedIncidentId),
-    staleTime: 15_000,
+    staleTime: 60_000,
     retry: 1,
   });
 

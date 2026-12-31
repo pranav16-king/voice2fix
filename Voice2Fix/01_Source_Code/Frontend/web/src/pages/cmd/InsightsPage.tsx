@@ -103,7 +103,8 @@ export default function InsightsPage({ view = 'reports' }: { view?: keyof typeof
   const query = useQuery({
     queryKey: ['cmd', 'insights', user?.id, user?.role, start],
     queryFn: () => fetchOverviewTickets(new Date(start).toISOString()),
-    staleTime: 20000,
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
   const rows = query.data?.tickets.filter((t) => timestamp(t.created_at) >= start) ?? [];

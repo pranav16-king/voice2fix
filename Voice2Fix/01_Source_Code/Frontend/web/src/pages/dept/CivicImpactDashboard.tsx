@@ -213,6 +213,7 @@ const CivicImpactDashboard: React.FC = () => {
     queryFn: get<{ total: number; incidents: Incident[] }>('/civic/incidents', {
       band: band || undefined, limit: PAGE, offset: page * PAGE,
     }),
+    placeholderData: (previous) => previous,
   });
   const alerts = useQuery({ queryKey: ['civic', 'alerts'], queryFn: get<{ alerts: Incident[] }>('/civic/alerts') });
   const hotspots = useQuery({ queryKey: ['civic', 'hotspots'], queryFn: get<{ areas: Area[] }>('/civic/hotspots') });

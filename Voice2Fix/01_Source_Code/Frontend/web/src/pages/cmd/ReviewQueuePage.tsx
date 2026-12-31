@@ -343,8 +343,10 @@ export const ReviewQueuePage: React.FC = () => {
     if (facets.decision) next.set('decision', facets.decision);
     if (facets.sla_risk) next.set('sla', facets.sla_risk);
     if (facets.location) next.set('location', facets.location);
-    setSearchParams(next, { replace: true });
-  }, [activeFilter, viewMode, debouncedSearch, facets, setSearchParams]);
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [activeFilter, viewMode, debouncedSearch, facets, searchParams, setSearchParams]);
 
   // Refresh SLA countdowns every 30s (only when visible) to avoid full-table 1s re-renders.
   useEffect(() => {
@@ -386,16 +388,25 @@ export const ReviewQueuePage: React.FC = () => {
   const queueQuery = useQuery({
     queryKey: ['cmd', 'review-queue', user?.id, user?.role],
     queryFn: () => fetchOverviewTickets(),
-    staleTime: 15_000,
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 
   useEffect(() => {
+    let timer: number | null = null;
     const onSse = () => {
-      void queryClient.invalidateQueries({ queryKey: ['cmd', 'review-queue'] });
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void queryClient.invalidateQueries({ queryKey: ['cmd', 'review-queue'] });
+      }, 1500);
     };
     window.addEventListener('v2f:sse', onSse);
-    return () => window.removeEventListener('v2f:sse', onSse);
+    return () => {
+      window.removeEventListener('v2f:sse', onSse);
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [queryClient]);
 
   const rawRows = queueQuery.data?.tickets ?? [];

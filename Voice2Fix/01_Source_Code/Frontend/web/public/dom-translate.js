@@ -57,18 +57,26 @@
     return nodes;
   }
 
+  // Track whether we ever mutated any DOM text node so English boot avoids forced style reflows.
+  let hasTranslatedNodes = false;
+
   async function translateDomTree(explicitLang) {
     let lang = explicitLang;
     if (!lang) {
-      try {
-        const res = await fetch("/get-language");
-        const data = await res.json();
-        lang = data.lang || "en";
-      } catch (e) {
-        console.warn("Language fetch failed:", e);
-        lang = window.localStorage.getItem("v2f_lang") || "en";
+      lang = window.localStorage.getItem("v2f_lang") || "";
+      if (!lang) {
+        try {
+          const res = await fetch("/get-language");
+          const data = await res.json();
+          lang = data.lang || "en";
+        } catch (e) {
+          lang = "en";
+        }
       }
     }
+
+    // Fast path: skip TreeWalker + getComputedStyle completely when staying in English.
+    if (lang === "en" && !hasTranslatedNodes) return;
 
     const allNodes = collectTextNodes(document.body, lang);
     if (!allNodes.length) return;
@@ -80,6 +88,7 @@
           node.nodeValue = orig;
         }
       }
+      hasTranslatedNodes = false;
       return;
     }
 
@@ -115,6 +124,7 @@
           const leading = original.match(/^\s*/)?.[0] || "";
           const trailing = original.match(/\s*$/)?.[0] || "";
           node.nodeValue = leading + String(translated).trim() + trailing;
+          hasTranslatedNodes = true;
         });
       } catch (err) {
         console.warn("Batch translation failed, continuing:", err);

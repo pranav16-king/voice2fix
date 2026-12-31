@@ -309,6 +309,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     queryFn: () => fetchDepartmentDashboard(dashboardDays, effectiveDeptId || undefined),
     enabled: (view === 'workspace' || view === 'analytics') && Boolean(effectiveDeptId),
     staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 
@@ -317,6 +318,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     queryFn: () => fetchDepartmentGeo(geoDays, effectiveDeptId || undefined),
     enabled: view === 'geo' && Boolean(effectiveDeptId),
     staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 
@@ -324,20 +326,29 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     queryKey: ['department', 'workorders', effectiveDeptId],
     queryFn: () => fetchDepartmentWorkOrders(effectiveDeptId || undefined),
     enabled: (view === 'work-orders' || view === 'geo') && Boolean(effectiveDeptId),
-    staleTime: 30_000,
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 
-  // Live SSE auto-refresh listener across all department queries
+  // Live SSE auto-refresh listener across all department queries (debounced to prevent bursts)
   useEffect(() => {
+    let timer: number | null = null;
     const onSse = () => {
-      void queryClient.invalidateQueries({ queryKey: ['department', 'workorders'] });
-      void queryClient.invalidateQueries({ queryKey: ['department', 'dashboard'] });
-      void queryClient.invalidateQueries({ queryKey: ['department', 'geo'] });
-      void queryClient.invalidateQueries({ queryKey: ['department', 'detail'] });
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void queryClient.invalidateQueries({ queryKey: ['department', 'workorders'] });
+        void queryClient.invalidateQueries({ queryKey: ['department', 'dashboard'] });
+        void queryClient.invalidateQueries({ queryKey: ['department', 'geo'] });
+        void queryClient.invalidateQueries({ queryKey: ['department', 'detail'] });
+      }, 1500);
     };
     window.addEventListener('v2f:sse', onSse);
-    return () => window.removeEventListener('v2f:sse', onSse);
+    return () => {
+      window.removeEventListener('v2f:sse', onSse);
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [queryClient]);
 
   // Batch translate dynamic summaries & locations when language switches

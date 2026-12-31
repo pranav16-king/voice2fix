@@ -118,7 +118,7 @@ export const DepartmentsAssetsPage: React.FC = () => {
   const deptsQuery = useQuery({
     queryKey: ['cmd', 'directory-departments'],
     queryFn: () => fetchDirectoryDepartments(true),
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
     retry: 1,
   });
 
@@ -145,7 +145,8 @@ export const DepartmentsAssetsPage: React.FC = () => {
         limit: 20,
         offset: historyOffset,
       }),
-    staleTime: 20_000,
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 

@@ -1,5 +1,5 @@
 import '../../theme/workspace.css';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -15,14 +15,21 @@ import {
 import { useAuthStore } from '../../store/auth';
 import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, useTr, useTranslator } from '../../i18n/TranslatorProvider';
-import { AccountSecurityModal } from '../../pages/auth/AccountSecurityModal';
 import { StatusChip } from '../ui/Primitives';
 import { formatRoleLabel, SidebarNav } from './SidebarNav';
+
+const AccountSecurityModal = lazy(() =>
+  import('../../pages/auth/AccountSecurityModal').then((m) => ({ default: m.AccountSecurityModal })),
+);
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, logout, sseState, connectSse, disconnectSse } = useAuthStore();
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
+  const sseState = useAuthStore((s) => s.sseState);
+  const connectSse = useAuthStore((s) => s.connectSse);
+  const disconnectSse = useAuthStore((s) => s.disconnectSse);
   const { theme, setTheme, themes, largeMode, setLargeMode } = useTheme();
   const { lang, setLang, isTranslating } = useTranslator();
 
@@ -362,10 +369,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </main>
       </div>
 
-      <AccountSecurityModal
-        open={securityModalOpen}
-        onClose={() => setSecurityModalOpen(false)}
-      />
+      {securityModalOpen ? (
+        <Suspense fallback={null}>
+          <AccountSecurityModal
+            open={securityModalOpen}
+            onClose={() => setSecurityModalOpen(false)}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 };

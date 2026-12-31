@@ -51,7 +51,7 @@ export const AiSecurityCenterPage: React.FC = () => {
   const overviewQuery = useQuery({
     queryKey: ['cmd', 'security', 'overview'],
     queryFn: fetchSecurityOverview,
-    staleTime: 15_000,
+    staleTime: 60_000,
     retry: 1,
   });
 

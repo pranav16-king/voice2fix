@@ -234,6 +234,7 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const inFlightRef = useRef<Set<string>>(new Set());
   const queueRef = useRef<Map<Lang, Set<string>>>(new Map());
   const flushTimerRef = useRef<number | null>(null);
+  const prevLangRef = useRef<Lang>(lang);
 
   // Hydrate persisted translations from localStorage on mount
   useEffect(() => {
@@ -280,6 +281,10 @@ export const TranslatorProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch {
       // ignore storage failure
     }
+    const prevLang = prevLangRef.current;
+    prevLangRef.current = lang;
+    // Skip DOM-translation sweep on initial English boot; only revert if leaving mr/hi.
+    if (lang === 'en' && prevLang === 'en') return;
     if (typeof window.__v2fRunDomTranslation === 'function') {
       const id = window.setTimeout(() => {
         void window.__v2fRunDomTranslation?.(lang);

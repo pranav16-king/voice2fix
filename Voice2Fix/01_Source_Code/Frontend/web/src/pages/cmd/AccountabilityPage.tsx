@@ -291,14 +291,14 @@ export const AccountabilityPage: React.FC = () => {
   const summaryQuery = useQuery({
     queryKey: ['accountability', 'summary'],
     queryFn: ({ signal }) => getCivicImpactSummary(undefined, signal),
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
   const rankingsQuery = useQuery({
     queryKey: ['accountability', 'rankings'],
     queryFn: ({ signal }) => getAccountabilityRankings(undefined, signal),
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
@@ -306,7 +306,7 @@ export const AccountabilityPage: React.FC = () => {
     queryKey: ['accountability', 'data-sources'],
     queryFn: ({ signal }) => listAccountabilityDataSources(signal),
     enabled: tab === 'overview',
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
@@ -317,7 +317,7 @@ export const AccountabilityPage: React.FC = () => {
     queryKey: ['accountability', 'department', effectiveDeptId],
     queryFn: ({ signal }) => getDepartmentAccountability(effectiveDeptId, undefined, signal),
     enabled: tab === 'profile' && Boolean(effectiveDeptId),
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
@@ -334,7 +334,8 @@ export const AccountabilityPage: React.FC = () => {
         signal,
       ),
     enabled: tab === 'profile' && Boolean(effectiveDeptId),
-    staleTime: 15_000,
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 
@@ -346,7 +347,8 @@ export const AccountabilityPage: React.FC = () => {
         signal,
       ),
     enabled: tab === 'reviews',
-    staleTime: 15_000,
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
     retry: 1,
   });
 
@@ -354,7 +356,7 @@ export const AccountabilityPage: React.FC = () => {
     queryKey: ['accountability', 'policies'],
     queryFn: ({ signal }) => listAccountabilityPolicies(signal),
     enabled: tab === 'policy',
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: 1,
   });
 

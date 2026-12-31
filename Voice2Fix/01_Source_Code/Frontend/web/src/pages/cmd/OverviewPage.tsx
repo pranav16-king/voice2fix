@@ -145,11 +145,26 @@ export const OverviewPage: React.FC = () => {
         toast.info(summary);
       }
 
-      void queryClient.invalidateQueries({ queryKey: ['cmd'] });
+      scheduleRefresh();
+    };
+
+    let timer: number | null = null;
+    const scheduleRefresh = () => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void queryClient.invalidateQueries({ queryKey: ['cmd', 'overview'] });
+        void queryClient.invalidateQueries({ queryKey: ['cmd', 'alerts'] });
+        void queryClient.invalidateQueries({ queryKey: ['cmd', 'incidents'] });
+        void queryClient.invalidateQueries({ queryKey: ['cmd', 'audit'] });
+      }, 1500);
     };
 
     window.addEventListener('v2f:sse', onSse);
-    return () => window.removeEventListener('v2f:sse', onSse);
+    return () => {
+      window.removeEventListener('v2f:sse', onSse);
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [queryClient]);
 
   useEffect(() => {

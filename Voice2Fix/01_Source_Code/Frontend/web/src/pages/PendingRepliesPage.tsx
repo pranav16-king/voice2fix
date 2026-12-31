@@ -61,6 +61,7 @@ const PendingRepliesPage: React.FC = () => {
     queryFn: async () => (await apiClient.get<{ requests: Request[]; demo_clock: boolean }>('/response-requests')).data,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
+    placeholderData: (previous) => previous,
   });
   const act = useMutation({
     mutationFn: async ({ path, body }: { path: string; body?: unknown }) => apiClient.post(path, body ?? {}),
