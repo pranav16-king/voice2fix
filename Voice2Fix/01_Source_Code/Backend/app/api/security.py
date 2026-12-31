@@ -215,6 +215,6 @@ def grievance_security(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
     if user.role == "department" and ticket.department_id != user.department_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ticket assigned to another department.")
-    if (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
+    if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Restricted case.")
     return {"ticket_id": ticket_id, "events": grievance_security_summary(db, ticket_id)}

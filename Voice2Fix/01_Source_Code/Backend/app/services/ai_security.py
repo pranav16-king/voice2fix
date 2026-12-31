@@ -91,7 +91,7 @@ def _denial_reason(db: Session, tool: str, role: str, actor_id: str, ticket: Tic
             holders = holders | {work_order.department_id} if tool.startswith("workorder.") else holders & {work_order.department_id}
         if not own or own not in holders:
             return "the case is assigned to another department"
-    if role == "officer" and ticket.sensitive:
+    if role == "officer" and (ticket.sensitive or ticket.restricted or ticket.identity_hiding):
         return "sensitive cases need the Sensitive Cell, a supervisor or an administrator"
     return None
 
@@ -448,7 +448,7 @@ def check_tool_authorization(
             grievance_id=ticket.ticket_id if ticket else None,
             prompt_injection_detected=False,
             attack_types_json=["unauthorized_tool_call"],
-            severity="CRITICAL" if tool in {"role.change", "user.grant_admin", "policy.update", "db.delete"} else "HIGH",
+            severity="CRITICAL" if tool in {"role.change", "user.grant_admin", "policy.update", "db.delete", "ticket.delete"} else "HIGH",
             blocked_instructions_json=[f"Tool invocation blocked: {tool}"],
             blocked_actions_json=[f"TOOL_DENIED:{tool}"],
             rejection_reasons_json=[reason],

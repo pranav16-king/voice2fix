@@ -1178,17 +1178,10 @@ def apply_incremental_delay_deduction(
         and tx.category == "SLA_DELAY"
         and tx.event_type == "DEDUCTION"
     ]
-    deduction_ids = {tx.tx_id for tx in matching_deductions}
-    reversals = [
-        tx
-        for tx in all_dept_txs
-        if tx.event_type == "REVERSAL" and tx.reverses_tx_id in deduction_ids
-    ]
 
-    # Net previously applied effective deductions (deductions are negative bp, reversals positive bp).
-    already_deducted_bp = -sum(int(tx.effective_delta_bp) for tx in matching_deductions) - sum(
-        int(tx.effective_delta_bp) for tx in reversals
-    )
+    # Count previously applied effective deductions without subtracting reversals so an
+    # approved reversal is not silently re-billed on subsequent incremental monitor sweeps.
+    already_deducted_bp = -sum(int(tx.effective_delta_bp) for tx in matching_deductions)
     incremental_bp = target_total_bp - already_deducted_bp
     if incremental_bp < 1:
         return None
@@ -1313,6 +1306,17 @@ def apply_reopen_penalty(
     idem_key = f"reopen:{ticket.ticket_id}:{scope}:{eff_reopen_num}"
     existing = db.query(ScoreTransaction).filter(ScoreTransaction.idempotency_key == idem_key).first()
     if existing is not None:
+        return None
+    prior_same_reopen = (
+        db.query(ScoreTransaction)
+        .filter(
+            ScoreTransaction.grievance_id == ticket.ticket_id,
+            ScoreTransaction.department_id == dept_id,
+            ScoreTransaction.category == "REOPEN_PENALTY",
+        )
+        .all()
+    )
+    if any(int((tx.inputs_json or {}).get("reopen_number") or 0) == eff_reopen_num for tx in prior_same_reopen):
         return None
 
     tx = record_score_transaction(
@@ -1507,9 +1511,14 @@ def _eval_department_operational_metrics(
     department_id: str,
     period: EvaluationPeriod,
     now_dt: datetime,
+    *,
+    preloaded_wos: list[WorkOrder] | None = None,
+    preloaded_attrs: list[DelayAttribution] | None = None,
+    preloaded_tickets: list[Ticket] | None = None,
+    preloaded_assessments: list[GrievanceImpactAssessment] | None = None,
 ) -> dict[str, Any]:
-    wos = db.query(WorkOrder).filter(WorkOrder.department_id == department_id).all()
-    attrs = db.query(DelayAttribution).filter(DelayAttribution.primary_department_id == department_id).all()
+    wos = preloaded_wos if preloaded_wos is not None else db.query(WorkOrder).filter(WorkOrder.department_id == department_id).all()
+    attrs = preloaded_attrs if preloaded_attrs is not None else db.query(DelayAttribution).filter(DelayAttribution.primary_department_id == department_id).all()
     attr_by_wo = {a.work_order_id: a for a in attrs if a.work_order_id}
 
     p_start = coerce_utc_datetime(period.starts_at)
@@ -1522,7 +1531,7 @@ def _eval_department_operational_metrics(
         1 for a in attrs if str(a.attribution_status or "").upper() == "PENDING_ATTRIBUTION_REVIEW"
     )
 
-    dept_tickets = db.query(Ticket).filter(Ticket.department_id == department_id).all()
+    dept_tickets = preloaded_tickets if preloaded_tickets is not None else db.query(Ticket).filter(Ticket.department_id == department_id).all()
     incorrect_closure_count = sum(
         1 for t in dept_tickets if bool(t.was_disputed) or int(t.reopen_count or 0) > 0
     )
@@ -1605,9 +1614,14 @@ def _eval_department_operational_metrics(
 
     # Impact aggregates across non-double-counted assessments for this department's tickets.
     ticket_ids = {t.ticket_id for t in dept_tickets}
+    source_assessments = (
+        preloaded_assessments
+        if preloaded_assessments is not None
+        else db.query(GrievanceImpactAssessment).all()
+    )
     assessments = [
         a
-        for a in db.query(GrievanceImpactAssessment).all()
+        for a in source_assessments
         if a.ticket_id in ticket_ids and not a.double_count_suppressed
     ]
     v_pops = [int(a.population_confirmed) for a in assessments if a.population_confirmed is not None]
@@ -1657,10 +1671,33 @@ def compute_department_rankings(
         .all()
     )
 
+    wos_by_dept: dict[str, list[WorkOrder]] = {}
+    for w in db.query(WorkOrder).all():
+        if w.department_id:
+            wos_by_dept.setdefault(w.department_id, []).append(w)
+    attrs_by_dept: dict[str, list[DelayAttribution]] = {}
+    for a in db.query(DelayAttribution).all():
+        if a.primary_department_id:
+            attrs_by_dept.setdefault(a.primary_department_id, []).append(a)
+    tickets_by_dept: dict[str, list[Ticket]] = {}
+    for t in db.query(Ticket).all():
+        if t.department_id:
+            tickets_by_dept.setdefault(t.department_id, []).append(t)
+    all_assessments = db.query(GrievanceImpactAssessment).all()
+
     entries: list[dict[str, Any]] = []
     for dept in departments:
         snap = _ensure_department_snapshot(db, dept.department_id, period.period_id, opening_score_bp=base_bp)
-        metrics = _eval_department_operational_metrics(db, dept.department_id, period, now_dt)
+        metrics = _eval_department_operational_metrics(
+            db,
+            dept.department_id,
+            period,
+            now_dt,
+            preloaded_wos=wos_by_dept.get(dept.department_id, []),
+            preloaded_attrs=attrs_by_dept.get(dept.department_id, []),
+            preloaded_tickets=tickets_by_dept.get(dept.department_id, []),
+            preloaded_assessments=all_assessments,
+        )
         eval_cnt = int(metrics["evaluated_wo_count"])
         if eval_cnt == 0:
             eligibility = "NOT_YET_EVALUATED"
@@ -1873,6 +1910,20 @@ def run_accountability_monitor(db: Session, *, now: datetime | None = None) -> d
     policy = get_active_scoring_policy(db)
 
     tickets = db.query(Ticket).all()
+    assessments_by_tid: dict[str, GrievanceImpactAssessment] = {}
+    for a in db.query(GrievanceImpactAssessment).all():
+        if a.ticket_id and a.ticket_id not in assessments_by_tid:
+            assessments_by_tid[a.ticket_id] = a
+    wos_by_tid: dict[str, list[WorkOrder]] = {}
+    for w in db.query(WorkOrder).all():
+        if w.ticket_id:
+            wos_by_tid.setdefault(w.ticket_id, []).append(w)
+    reopen_txs_by_tid: dict[str, list[ScoreTransaction]] = {}
+    if policy is not None:
+        for tx in db.query(ScoreTransaction).filter(ScoreTransaction.category == "REOPEN_PENALTY").all():
+            if tx.grievance_id:
+                reopen_txs_by_tid.setdefault(tx.grievance_id, []).append(tx)
+
     assessments_updated = 0
     attributions_evaluated = 0
     deductions_created = 0
@@ -1881,12 +1932,8 @@ def run_accountability_monitor(db: Session, *, now: datetime | None = None) -> d
     for ticket in tickets:
         t_status = str(ticket.status or "").strip().upper()
         # Skip closed tickets that already have a post-restoration assessment unless no attribution exists yet.
-        existing_assessment = (
-            db.query(GrievanceImpactAssessment)
-            .filter(GrievanceImpactAssessment.ticket_id == ticket.ticket_id)
-            .first()
-        )
-        wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
+        existing_assessment = assessments_by_tid.get(ticket.ticket_id)
+        wos = wos_by_tid.get(ticket.ticket_id, [])
 
         if wos:
             for wo in wos:
@@ -1935,14 +1982,7 @@ def run_accountability_monitor(db: Session, *, now: datetime | None = None) -> d
             reopen_cnt = int(ticket.reopen_count or 0)
             if reopen_cnt > 0 or bool(ticket.was_disputed):
                 eff_count = max(1, reopen_cnt)
-                existing_reopen_txs = (
-                    db.query(ScoreTransaction)
-                    .filter(
-                        ScoreTransaction.grievance_id == ticket.ticket_id,
-                        ScoreTransaction.category == "REOPEN_PENALTY",
-                    )
-                    .all()
-                )
+                existing_reopen_txs = reopen_txs_by_tid.get(ticket.ticket_id, [])
                 wo_scoped_reopen_nums = {
                     int((tx.inputs_json or {}).get("reopen_number") or 0)
                     for tx in existing_reopen_txs

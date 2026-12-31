@@ -125,7 +125,7 @@ def on_submitted(db: Session, ticket_id: str) -> None:
         # an orchestrated grievance already has a task for each of its work orders
         mirrored = any(t.get("work_order_id") for t in (engine.load(ticket_id) or {}).get("tasks", []))
         automatic = (not mirrored and get_settings().parent_auto_orchestrate
-                     and not (ticket.sensitive or ticket.restricted))
+                     and not (ticket.sensitive or ticket.restricted or ticket.identity_hiding))
         if automatic and len({s["department_id"] for s in specs}) > 1:
             engine.create_tasks(db, ticket, specs, actor=None)
         sync_ticket(db, ticket, engine.load(ticket_id))
@@ -341,7 +341,7 @@ def cases(db: Session, user: User, *, sensitive_allowed: bool) -> list[dict[str,
         if not doc.get("parent"):
             continue
         ticket = db.get(Ticket, doc["_id"])
-        if ticket is None or ((ticket.sensitive or ticket.restricted) and not sensitive_allowed):
+        if ticket is None or ((ticket.sensitive or ticket.restricted or ticket.identity_hiding) and not sensitive_allowed):
             continue
         if user.role == "department" and parent_department_id(ticket, doc) != user.department_id:
             continue

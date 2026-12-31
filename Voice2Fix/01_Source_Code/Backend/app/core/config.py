@@ -292,6 +292,9 @@ class Settings(BaseSettings):
                 ("groq_api_key_fallback", "GROQ_API_KEY_FALLBACK"),
                 ("openrouter_api_key", "OPENROUTER_API_KEY"),
                 ("openrouter_api_key_2", "OPENROUTER_API_KEY_2"),
+                ("gemini_api_key", "GEMINI_API_KEY"),
+                ("gemini_api_key_2", "GEMINI_API_KEY_2"),
+                ("gemini_api_key_3", "GEMINI_API_KEY_3"),
             ):
                 if env_name not in os.environ:
                     setattr(self, field_name, None)

@@ -53,7 +53,7 @@ from app.services.ai_security import analyze_and_guard_input, link_security_even
 from app.voice.stt.groq import AudioValidationError, GroqWhisperSTT, STTUnavailableError
 from app.whatsapp.client import GreenApiClient
 from app.whatsapp.civic_dialogue import handle_civic_dialogue
-from app.whatsapp.orchestrator_hook import format_multi_dept_tracking, try_handle_multi_dept_message
+from app.whatsapp.orchestrator_hook import _last_pending_state, format_multi_dept_tracking, try_handle_multi_dept_message
 from app.whatsapp.config import (
     mask_chat_id,
     nearest_nanded_taluka,
@@ -823,18 +823,20 @@ async def handle_whatsapp_webhook(
             if err_msg or not transcript:
                 reply_text = err_msg or "Could not transcribe voice note."
                 _persist_turn(db, session=session, user_text="[voice note]", bot_text=reply_text, source_mode="VOICE", meta=meta)
+                send_res: dict[str, Any] = {"ok": False}
                 if send_reply:
-                    wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
-                return {"handled": True, "reply_sent": send_reply, "chat_id_masked": mask_chat_id(chat_id), "reply": reply_text}
+                    send_res = wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
+                return {"handled": True, "reply_sent": bool(send_res.get("ok")), "chat_id_masked": mask_chat_id(chat_id), "reply": reply_text}
             if needs_clar:
                 reply_text = (
                     f"🎙️ *Heard:* _{transcript}_\n\n"
                     "I wasn't fully sure about that recording. Please resend a clearer voice note or type your message."
                 )
                 _persist_turn(db, session=session, user_text=transcript, bot_text=reply_text, source_mode="VOICE", meta=meta)
+                send_res = {"ok": False}
                 if send_reply:
-                    wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
-                return {"handled": True, "reply_sent": send_reply, "chat_id_masked": mask_chat_id(chat_id), "reply": reply_text}
+                    send_res = wa.send_message(chat_id, reply_text, quoted_message_id=incoming["id_message"] or None)
+                return {"handled": True, "reply_sent": bool(send_res.get("ok")), "chat_id_masked": mask_chat_id(chat_id), "reply": reply_text}
             text = transcript
             lang_hint = detected_lang if detected_lang in {"mr", "hi", "en"} else None
             voice_prefix = f"🎙️ *Heard:* _{text}_\n\n"
@@ -912,11 +914,21 @@ async def handle_whatsapp_webhook(
                 _POLISH_RE, _CANCEL_RE, _BARE_YES_RE, _BARE_NO_RE,
             )
         )
+        multi_dept_pending = _last_pending_state(db, session.session_id) if draft is None else None
+        is_short_tail_only = bool(text) and bool(_SHORT_TAIL_RE.match(text)) and not _GRV_RE.search(text)
         # Normalize short grievance numbers (e.g. "20261229-0002") for action commands.
         normalized_for_civic = _normalize_grv_mentions(text) if text else text
         ticket_lookup_match, ticket_lookup_ref = (
             _resolve_ticket_lookup(db, user_id=user.user_id, session_id=session.session_id, text=text)
-            if (text and pending is None and not draft_control and not _CIVIC_ACTION_VERB_RE.search(text) and not _HISTORY_RE.match(text) and not _GREETING_RE.match(text))
+            if (
+                text
+                and pending is None
+                and not draft_control
+                and not (multi_dept_pending is not None and is_short_tail_only)
+                and not _CIVIC_ACTION_VERB_RE.search(text)
+                and not _HISTORY_RE.match(text)
+                and not _GREETING_RE.match(text)
+            )
             else (None, None)
         )
         # Existing draft controls, greetings, and explicit ticket detail lookups retain precedence.
@@ -1109,9 +1121,10 @@ async def handle_whatsapp_webhook(
             }[reply_lang]
             meta["screen"] = "menu"
         elif draft is None and _CANCEL_ANY_RE.match(text):
-            if _last_assistant_meta(db, session.session_id).get("multi_dept_pending"):
+            if multi_dept_pending is not None:
                 reply_text = f"Cancelled your pending multi-department complaint.\n{format_quick_menu_footer(reply_lang)}"
                 meta["multi_dept_pending"] = None
+                meta["multi_dept_cancelled"] = True
             else:
                 reply_text = {
                     "mr": f"रद्द करण्यासाठी सध्या कोणताही सक्रिय मसुदा नाही.\n{format_quick_menu_footer(reply_lang)}",

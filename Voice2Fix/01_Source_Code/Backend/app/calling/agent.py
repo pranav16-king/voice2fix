@@ -7,6 +7,8 @@ orchestrator, prompt-injection guard, and 6-agent pipeline used by WhatsApp and 
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
 import re
 import uuid
@@ -73,28 +75,82 @@ _CHANGE_LANG_RE = re.compile(r"^(9|\*|change\s+language|switch\s+language|भा
 _LANG_MR_RE = re.compile(r"\b(marathi|mr|one|ek|1)\b|मराठी|एक", re.IGNORECASE)
 _LANG_HI_RE = re.compile(r"\b(hindi|hi|two|do|2)\b|हिंदी|हिन्दी|दो", re.IGNORECASE)
 _LANG_EN_RE = re.compile(r"\b(english|eng|en|three|teen|3)\b|इंग्रजी|अंग्रेजी|अंग्रेज़ी|तीन", re.IGNORECASE)
+_LANG_SELECTOR_EXACT_RE = re.compile(
+    r"^(?:(?:press|select|choose|option|number|num|दाबा|दबाएँ|दबाएं)\s*)?"
+    r"(?P<tok>1|2|3|one|two|three|ek|do|teen|marathi|hindi|english|eng|mr|hi|en|मराठी|एक|हिंदी|हिन्दी|दो|इंग्रजी|अंग्रेजी|अंग्रेज़ी|तीन)"
+    r"(?:\s+(?:please|pls|plz|daaba|daba|दाबा|दबाएँ|दबाएं|language|भाषा|bola|boli|निवडा|चुनें|चाहिए|हवे|हवा|for\s+(?:marathi|hindi|english)|in\s+(?:marathi|hindi|english)))*[!.?,\s]*$",
+    re.IGNORECASE,
+)
+_LANG_PREFIX_RE = re.compile(
+    r"^(?:(?:in|for|please|language|भाषा)\s+)?(?P<lang>marathi|मराठी|hindi|हिंदी|हिन्दी|english|eng|इंग्रजी|अंग्रेजी|अंग्रेज़ी)(?:\s+(?:language|भाषा))?[\s,.:;!?-]+(?P<rest>.+)$",
+    re.IGNORECASE,
+)
+_LANG_FILLER_RE = re.compile(
+    r"^(?:please|pls|plz|language|भाषा|select|choose|option|bola|boli|bolto|bolte|daaba|daba|दाबा|दबाएँ|दबाएं|निवडा|चुनें|चाहिए|हवे|हवा|करा|करें|बोल|बोलना|है|आहे|in|for|me|mein|madhe|मध्ये|में)[!.?,\s]*$",
+    re.IGNORECASE,
+)
 _TERMINAL_CALL_STATUSES = frozenset({"completed", "failed", "busy", "no-answer", "canceled", "cancelled"})
 
 
-def parse_language_choice(text: str | None, *, dtmf_digit: str | None = None) -> str | None:
-    """Resolve explicit DTMF (1=MR, 2=HI, 3=EN) or spoken language selection."""
-    digit = (dtmf_digit or "").strip()
-    if digit == "1":
+def _lang_token_to_code(token: str) -> str | None:
+    low = (token or "").strip().lower()
+    if low in {"1", "one", "ek", "mr", "marathi", "मराठी", "एक"}:
         return "mr"
-    if digit == "2":
+    if low in {"2", "two", "do", "hi", "hindi", "हिंदी", "हिन्दी", "दो"}:
         return "hi"
-    if digit == "3":
-        return "en"
-    clean = (text or "").strip()
-    if not clean:
-        return None
-    if clean == "1" or (len(clean.split()) <= 4 and _LANG_MR_RE.search(clean) and not _LANG_HI_RE.search(clean) and not _LANG_EN_RE.search(clean)):
-        return "mr"
-    if clean == "2" or (len(clean.split()) <= 4 and _LANG_HI_RE.search(clean) and not _LANG_MR_RE.search(clean) and not _LANG_EN_RE.search(clean)):
-        return "hi"
-    if clean == "3" or (len(clean.split()) <= 4 and _LANG_EN_RE.search(clean) and not _LANG_MR_RE.search(clean) and not _LANG_HI_RE.search(clean)):
+    if low in {"3", "three", "teen", "en", "eng", "english", "इंग्रजी", "अंग्रेजी", "अंग्रेज़ी", "तीन"}:
         return "en"
     return None
+
+
+def split_language_choice_and_text(
+    text: str | None,
+    *,
+    dtmf_digit: str | None = None,
+) -> tuple[str | None, str]:
+    """Return (lang_code, remaining_complaint) for pure or combined language-selection utterances.
+
+    Prevents numeric words inside complaints (e.g. 'two days no water') from being
+    misread as language switches, and keeps the complaint when callers say
+    'Marathi, majhya ghari pani nahi yet'.
+    """
+    digit = (dtmf_digit or "").strip()
+    if digit in {"1", "2", "3"}:
+        return _lang_token_to_code(digit), ""
+    clean = (text or "").strip()
+    if not clean:
+        return None, ""
+    exact = _LANG_SELECTOR_EXACT_RE.match(clean)
+    if exact:
+        return _lang_token_to_code(exact.group("tok")), ""
+    pref = _LANG_PREFIX_RE.match(clean)
+    if pref:
+        lang_code = _lang_token_to_code(pref.group("lang"))
+        rest = (pref.group("rest") or "").strip()
+        if lang_code and rest:
+            # Treat short trailing filler (e.g. "Marathi please bola") as a pure selection.
+            tokens = [t for t in rest.split() if t]
+            if all(_LANG_FILLER_RE.match(t) for t in tokens):
+                return lang_code, ""
+            return lang_code, rest
+    # Only allow bare unambiguous language names inside short utterances (<=4 words).
+    if len(clean.split()) <= 4:
+        has_mr = bool(re.search(r"\bmarathi\b|मराठी", clean, re.IGNORECASE))
+        has_hi = bool(re.search(r"\bhindi\b|हिंदी|हिन्दी", clean, re.IGNORECASE))
+        has_en = bool(re.search(r"\b(?:english|eng)\b|इंग्रजी|अंग्रेजी|अंग्रेज़ी", clean, re.IGNORECASE))
+        if (has_mr, has_hi, has_en).count(True) == 1:
+            code = "mr" if has_mr else ("hi" if has_hi else "en")
+            remainder = re.sub(r"\b(?:marathi|hindi|english|eng)\b|मराठी|हिंदी|हिन्दी|इंग्रजी|अंग्रेजी|अंग्रेज़ी", "", clean, flags=re.IGNORECASE).strip(" ,.:;!?-")
+            if not remainder or all(_LANG_FILLER_RE.match(t) for t in remainder.split()):
+                return code, ""
+            return code, remainder
+    return None, clean
+
+
+def parse_language_choice(text: str | None, *, dtmf_digit: str | None = None) -> str | None:
+    """Resolve explicit DTMF (1=MR, 2=HI, 3=EN) or pure spoken language selection."""
+    lang_code, remainder = split_language_choice_and_text(text, dtmf_digit=dtmf_digit)
+    return lang_code if (lang_code and not remainder) else None
 
 
 def _mark_event_seen(event_key: str) -> bool:
@@ -315,6 +371,7 @@ def handle_calling_turn(
         and not dtmf_digit
         and pending is None
         and not draft_control
+        and not _CHANGE_LANG_RE.match(effective_text)
         and not _MENU_RE.match(effective_text)
         and not _HISTORY_RE.match(effective_text)
         and ticket_ref is None
@@ -326,8 +383,20 @@ def handle_calling_turn(
         reply_text = sanitize_for_speech(c_text)
         meta.update(c_meta)
     elif _CHANGE_LANG_RE.match(effective_text):
+        if draft is not None and pending is not None:
+            _set_pending_action(db, draft, None)
         reply_text = format_language_menu()
         meta["screen"] = "select_language"
+    elif dtmf_digit and not any(
+        p.match(effective_text)
+        for p in (_MENU_RE, _HISTORY_RE, _SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE)
+    ):
+        reply_text = {
+            "mr": "अवैध पर्याय. मसुदा सबमिटसाठी एक, बदलण्यासाठी दोन, ठिकाणासाठी तीन, सुधारणेसाठी चार, रद्द करण्यासाठी पाच, इतिहासासाठी शून्य किंवा भाषा बदलण्यासाठी नऊ दाबा.",
+            "hi": "अमान्य विकल्प। ड्राफ्ट सबमिट के लिए एक, संपादन के लिए दो, स्थान के लिए तीन, सुधारने के लिए चार, रद्द करने के लिए पाँच, इतिहास के लिए शून्य या भाषा बदलने के लिए नौ दबाएँ।",
+            "en": "That key is not recognized. Press 1 to submit, 2 to edit, 3 for location, 4 to polish, 5 to cancel, 0 for history, or 9 to change language.",
+        }[lang]
+        meta["screen"] = "menu"
     elif not effective_text or _MENU_RE.match(effective_text):
         reply_text = format_voice_welcome(lang, profile_name=user.full_name, has_open_draft=draft is not None)
         meta["screen"] = "menu"
@@ -516,6 +585,7 @@ def handle_calling_turn(
         "reply": reply_text,
         "ticket_id": meta.get("ticket_id"),
         "draft_id": meta.get("draft_id"),
+        "screen": meta.get("screen"),
         "security_event_id": meta.get("security_event_id"),
         "blocked_actions": meta.get("blocked_actions") or [],
     }
@@ -537,7 +607,7 @@ async def handle_exotel_recording(
 
     ex = client or ExotelClient()
     try:
-        audio_bytes, _ct = ex.download_recording(recording_url)
+        audio_bytes, _ct = await asyncio.to_thread(ex.download_recording, recording_url)
         stt = GroqWhisperSTT(db=db)
         hyp = await stt.transcribe_utterance(
             audio_bytes,
@@ -553,7 +623,8 @@ async def handle_exotel_recording(
                 "transcript": "",
                 "reply": "I could not clearly hear your message. Please repeat your grievance after the beep.",
             }
-        turn = handle_calling_turn(
+        turn = await asyncio.to_thread(
+            handle_calling_turn,
             db,
             caller_phone=caller_phone,
             text=hyp.text.strip(),
@@ -605,11 +676,13 @@ async def handle_exotel_webhook(
             client=client,
         )
 
-    event_key = f"wh:{call_sid}:{status_val or 'passthru'}:{digits or '-'}:{len(speech_text)}"
+    speech_hash = hashlib.sha256(speech_text.encode("utf-8")).hexdigest()[:12] if speech_text else "-"
+    event_key = f"wh:{call_sid}:{status_val or 'passthru'}:{digits or '-'}:{speech_hash}"
     if not _mark_event_seen(event_key):
         return {"handled": False, "reason": "duplicate_event"}
 
-    record_call_session(
+    await asyncio.to_thread(
+        record_call_session,
         {
             "call_sid": call_sid,
             "direction": direction,
@@ -617,7 +690,7 @@ async def handle_exotel_webhook(
             "status": status_val or "in-progress",
             "duration_s": params.get("RecordingDuration") or params.get("Duration") or params.get("DialCallDuration"),
             "provider": "exotel",
-        }
+        },
     )
 
     if status_val in _TERMINAL_CALL_STATUSES and not digits and not speech_text:
@@ -626,16 +699,15 @@ async def handle_exotel_webhook(
     if not caller and not to_num:
         return {"handled": True, "call_sid": call_sid, "status": status_val or "logged", "reply": ""}
 
-    return {
-        "handled": True,
-        **handle_calling_turn(
-            db,
-            caller_phone=caller or to_num,
-            text=speech_text,
-            dtmf_digit=digits or None,
-            call_sid=call_sid,
-        ),
-    }
+    turn = await asyncio.to_thread(
+        handle_calling_turn,
+        db,
+        caller_phone=caller or to_num,
+        text=speech_text,
+        dtmf_digit=digits or None,
+        call_sid=call_sid,
+    )
+    return {"handled": True, **turn}
 
 
 __all__ = [
@@ -643,4 +715,5 @@ __all__ = [
     "handle_exotel_recording",
     "handle_exotel_webhook",
     "parse_language_choice",
+    "split_language_choice_and_text",
 ]

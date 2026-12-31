@@ -96,7 +96,7 @@ function RegionPreview({
         {regions.map((region, index) => (
           <div
             key={`${region.x}-${region.y}-${index}`}
-            className="pointer-events-none absolute border-2 border-warning bg-warning/10"
+            className="pointer-events-none absolute border-2 border-ask bg-ask/10"
             style={{ left: `${region.x / 10}%`, top: `${region.y / 10}%`, width: `${region.width / 10}%`, height: `${region.height / 10}%` }}
             aria-hidden="true"
           />

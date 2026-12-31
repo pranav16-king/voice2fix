@@ -230,9 +230,103 @@ class LLMClient:
             return ["openrouter", "gemini", "groq"]
         return ["groq", "openrouter", "gemini"]
 
+    def _handle_provider_key_error(self, provider: str, api_key: str, exc: Exception) -> bool:
+        """Disable invalid keys or place throttled/failing keys on cooldown.
+
+        Returns True when the key should not be retried for additional models in this call.
+        """
+        err_l = str(exc).lower()
+        key_invalid_tokens = ("api_key_invalid", "invalid_api_key", "api key not valid")
+        if isinstance(exc, ValueError) and not any(tok in err_l for tok in key_invalid_tokens):
+            return False
+
+        if provider == "groq":
+            if any(
+                tok in err_l
+                for tok in (
+                    "401",
+                    "403",
+                    "permissiondenied",
+                    "access denied",
+                    "organization_restricted",
+                    "invalid_api_key",
+                    "expired",
+                )
+            ):
+                with _pool_lock:
+                    _disabled_keys.add(api_key)
+                mark_key_cooldown("groq", api_key, ttl_s=300)
+                return True
+            if "requests per day" in err_l or "(rpd)" in err_l:
+                mark_key_cooldown("groq", api_key, ttl_s=600)
+                return True
+            if any(tok in err_l for tok in ("429", "rate", "timeout", "timed out", "connect")):
+                mark_key_cooldown("groq", api_key, ttl_s=30)
+                return True
+            return False
+
+        if provider == "openrouter":
+            if any(
+                tok in err_l
+                for tok in (
+                    "401",
+                    "403",
+                    "invalid_api_key",
+                    "api_key_invalid",
+                    "access denied",
+                    "unauthorized",
+                    "forbidden",
+                    "expired",
+                )
+            ):
+                with _pool_lock:
+                    _disabled_keys.add(api_key)
+                mark_key_cooldown("openrouter", api_key, ttl_s=300)
+                return True
+            if ("requests per day" in err_l or "(rpd)" in err_l) or (
+                "per day" in err_l and any(tok in err_l for tok in ("429", "quota", "limit"))
+            ):
+                mark_key_cooldown("openrouter", api_key, ttl_s=600)
+                return True
+            if any(tok in err_l for tok in ("429", "rate", "quota", "timeout", "timed out", "connect")):
+                mark_key_cooldown("openrouter", api_key, ttl_s=30)
+                return True
+            return False
+
+        if provider == "gemini":
+            if any(
+                tok in err_l
+                for tok in (
+                    "401",
+                    "403",
+                    "api_key_invalid",
+                    "invalid_api_key",
+                    "api key not valid",
+                    "permission_denied",
+                    "permissiondenied",
+                    "expired",
+                )
+            ):
+                with _pool_lock:
+                    _disabled_keys.add(api_key)
+                mark_key_cooldown("gemini", api_key, ttl_s=300)
+                return True
+            if any(tok in err_l for tok in ("429", "quota", "rate", "resource_exhausted")):
+                ttl = 600 if ("per day" in err_l or "rpd" in err_l) else 60
+                mark_key_cooldown("gemini", api_key, ttl_s=ttl)
+                return True
+            if any(tok in err_l for tok in ("timeout", "timed out", "connect")):
+                mark_key_cooldown("gemini", api_key, ttl_s=30)
+                return True
+            return False
+
+        return False
+
     def health(self) -> dict[str, Any]:
+        with _pool_lock:
+            disabled = set(_disabled_keys)
         unique_groq = {
-            val
+            val.strip()
             for val in (
                 self.settings.groq_api_key,
                 self.settings.groq_api_key_intake,
@@ -243,22 +337,26 @@ class LLMClient:
                 self.settings.groq_api_key_extra2,
                 self.settings.groq_api_key_fallback,
             )
-            if val and val.strip()
+            if val and val.strip() and val.strip() not in disabled
         }
         or_keys = self.openrouter_key_chain()
         gem_keys = self.gemini_key_chain()
         routing: dict[str, dict[str, Any]] = {}
         for agent_name, (field_name, env_name) in AGENT_KEY_SLOTS.items():
-            primary_set = bool((getattr(self.settings, field_name, None) or "").strip())
+            primary_val = (getattr(self.settings, field_name, None) or "").strip()
+            primary_set = bool(primary_val)
+            primary_active = primary_set and primary_val not in disabled
             chain = self.groq_key_chain(agent_name)
             routing[agent_name] = {
                 "primary_env": env_name,
                 "primary_configured": primary_set,
-                "groq_failover_keys": max(0, len(chain) - (1 if primary_set else 0)),
+                "groq_failover_keys": max(0, len(chain) - (1 if primary_active else 0)),
                 "openrouter_backups": len(or_keys),
                 "gemini_keys": len(gem_keys),
             }
         has_live = bool(unique_groq or or_keys or gem_keys)
+        with _usage_lock:
+            usage_snapshot = {k: dict(v) for k, v in _agent_key_usage.items()}
         return {
             "primary_provider": self.settings.llm_provider,
             "effective_order": self.provider_order(),
@@ -274,7 +372,7 @@ class LLMClient:
             "openrouter_model": self.settings.openrouter_model,
             "gemini_model": self.settings.gemini_model,
             "agent_key_routing": routing,
-            "agent_usage_stats": dict(_agent_key_usage),
+            "agent_usage_stats": usage_snapshot,
             "mode": "live" if has_live else "deterministic_fallback",
         }
 
@@ -373,8 +471,10 @@ class LLMClient:
                 out[key] = found.genuine if found.flagged else text
             return out
 
-        gemini = self._get_gemini()
-        if gemini is not None:
+        for g_idx, (slot_name, g_key) in enumerate(self.gemini_key_chain()):
+            gemini = self._get_gemini_sdk(g_key)
+            if gemini is None:
+                continue
             try:
                 from google.genai import types
 
@@ -387,14 +487,24 @@ class LLMClient:
                     config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
                 )
                 answers.append(_clean(extract_json_object(resp.text or ""), self.settings.gemini_model))
+                _record_usage(
+                    "vision",
+                    provider="gemini",
+                    slot=slot_name,
+                    model=self.settings.gemini_model,
+                    backup_used=(g_idx > 0),
+                )
+                break  # the other keys reach the same model
             except Exception as exc:
-                _failed("Gemini", exc)
+                self._handle_provider_key_error("gemini", g_key, exc)
+                _failed(f"Gemini ({slot_name})", exc)
 
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         for label, data in jpegs:
             url = f"data:image/jpeg;base64,{base64.b64encode(data).decode('ascii')}"
             content += [{"type": "text", "text": label}, {"type": "image_url", "image_url": {"url": url}}]
-        for _slot, key in self.openrouter_key_chain():
+        has_gemini = bool(self.gemini_key_chain())
+        for or_idx, (slot_name, key) in enumerate(self.openrouter_key_chain()):
             if answers and not self.settings.vision_cross_check:
                 break
             try:
@@ -402,11 +512,19 @@ class LLMClient:
                     model=self.settings.openrouter_vision_model, max_tokens=2500, temperature=0.1,
                     messages=[{"role": "user", "content": content}],
                 )
-                answers.append(_clean(extract_json_object(resp.choices[0].message.content or ""),
-                                      getattr(resp, "model", None) or self.settings.openrouter_vision_model))
+                used_model = getattr(resp, "model", None) or self.settings.openrouter_vision_model
+                answers.append(_clean(extract_json_object(resp.choices[0].message.content or ""), used_model))
+                _record_usage(
+                    "vision",
+                    provider="openrouter",
+                    slot=slot_name,
+                    model=used_model,
+                    backup_used=(or_idx > 0 or has_gemini),
+                )
                 break  # the other keys reach the same model
             except Exception as exc:
-                _failed("OpenRouter", exc)
+                self._handle_provider_key_error("openrouter", key, exc)
+                _failed(f"OpenRouter ({slot_name})", exc)
 
         if not answers:
             return {"failure": failures[-1] if failures else "not_configured"}
@@ -544,24 +662,7 @@ class LLMClient:
                             if "model_not_found" in err_l or "does not exist" in err_l:
                                 with _pool_lock:
                                     _unavailable_models.add(f"groq:{model_name}")
-                            if (
-                                "401" in err_l
-                                or "403" in err_l
-                                or "permissiondenied" in err_l
-                                or "access denied" in err_l
-                                or "organization_restricted" in err_l
-                                or "invalid_api_key" in err_l
-                                or "expired" in err_l
-                            ):
-                                with _pool_lock:
-                                    _disabled_keys.add(api_key)
-                                mark_key_cooldown("groq", api_key, ttl_s=300)
-                                break
-                            if "requests per day" in err_l or "(rpd)" in err_l:
-                                mark_key_cooldown("groq", api_key, ttl_s=600)
-                                break
-                            if "429" in err_l or "rate" in err_l or "timeout" in err_l or "timed out" in err_l or "connect" in err_l:
-                                mark_key_cooldown("groq", api_key, ttl_s=30)
+                            if self._handle_provider_key_error("groq", api_key, exc):
                                 break
 
             elif provider == "openrouter":
@@ -590,13 +691,7 @@ class LLMClient:
                         )
                         return parsed, used_model
                     except Exception as exc:
-                        err_l = str(exc).lower()
-                        if "401" in err_l or "403" in err_l or "invalid" in err_l or "access denied" in err_l:
-                            with _pool_lock:
-                                _disabled_keys.add(api_key)
-                            mark_key_cooldown("openrouter", api_key, ttl_s=300)
-                        elif "429" in err_l or "rate" in err_l or "timeout" in err_l:
-                            mark_key_cooldown("openrouter", api_key, ttl_s=30)
+                        self._handle_provider_key_error("openrouter", api_key, exc)
                         logger.warning(
                             "OpenRouter backup %s failed for agent=%s (%s); continuing.",
                             slot_name,
@@ -634,14 +729,7 @@ class LLMClient:
                         )
                         return parsed, self.settings.gemini_model
                     except Exception as exc:
-                        err_l = str(exc).lower()
-                        if "401" in err_l or "403" in err_l or "api_key_invalid" in err_l:
-                            with _pool_lock:
-                                _disabled_keys.add(g_key)
-                            mark_key_cooldown("gemini", g_key, ttl_s=300)
-                        elif "429" in err_l or "quota" in err_l or "rate" in err_l or "resource_exhausted" in err_l:
-                            ttl = 600 if ("per day" in err_l or "rpd" in err_l) else 60
-                            mark_key_cooldown("gemini", g_key, ttl_s=ttl)
+                        self._handle_provider_key_error("gemini", g_key, exc)
                         logger.warning(
                             "Gemini JSON failed for agent=%s slot=%s (%s); failing over.",
                             eff_agent,
@@ -684,7 +772,64 @@ class LLMClient:
         last_err_type: str | None = None
 
         for provider in self.provider_order():
-            if provider == "groq":
+            if provider == "gemini":
+                for g_idx, (slot_name, g_key) in enumerate(self.gemini_key_chain()):
+                    emitted = False
+                    stream: Any = None
+                    model_name = self.settings.gemini_model
+                    try:
+                        client = self._get_gemini_sdk(g_key)
+                        if client is None:
+                            continue
+                        from google.genai import types
+
+                        stream = client.models.generate_content_stream(
+                            model=model_name,
+                            contents=safe_user,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_prompt,
+                                temperature=temperature,
+                                max_output_tokens=max_tokens,
+                            ),
+                        )
+                        for chunk in stream:
+                            text = getattr(chunk, "text", None)
+                            if text:
+                                emitted = True
+                                yield "delta", str(text), model_name
+                        if emitted:
+                            _record_usage(
+                                eff_agent,
+                                provider="gemini",
+                                slot=slot_name,
+                                model=model_name,
+                                backup_used=(self.provider_order()[0] != "gemini" or g_idx > 0),
+                            )
+                            yield "done", "", model_name
+                            return
+                    except Exception as exc:
+                        err_type = type(exc).__name__
+                        last_err_type = err_type
+                        logger.warning(
+                            "Gemini stream failed for agent=%s slot=%s emitted=%s err_type=%s",
+                            eff_agent,
+                            slot_name,
+                            emitted,
+                            err_type,
+                        )
+                        if emitted:
+                            yield "error", err_type, model_name
+                            return
+                        self._handle_provider_key_error("gemini", g_key, exc)
+                    finally:
+                        close_fn = getattr(stream, "close", None)
+                        if callable(close_fn):
+                            try:
+                                close_fn()
+                            except Exception:
+                                pass
+
+            elif provider == "groq":
                 key_chain = self.groq_key_chain(eff_agent)
                 raw_candidates = [
                     self.settings.groq_fast_llm_model,
@@ -750,13 +895,7 @@ class LLMClient:
                             if emitted:
                                 yield "error", err_type, model_name
                                 return
-                            if any(tok in err_l for tok in ("401", "403", "invalid_api_key", "expired")):
-                                with _pool_lock:
-                                    _disabled_keys.add(api_key)
-                                mark_key_cooldown("groq", api_key, ttl_s=300)
-                                break
-                            if any(tok in err_l for tok in ("429", "rate", "timeout", "timed out", "connect")):
-                                mark_key_cooldown("groq", api_key, ttl_s=30)
+                            if self._handle_provider_key_error("groq", api_key, exc):
                                 break
                         finally:
                             close_fn = getattr(stream, "close", None)
@@ -812,6 +951,7 @@ class LLMClient:
                         if emitted:
                             yield "error", err_type, used_model
                             return
+                        self._handle_provider_key_error("openrouter", api_key, exc)
                     finally:
                         close_fn = getattr(stream, "close", None)
                         if callable(close_fn):
@@ -999,28 +1139,44 @@ class LLMClient:
                 "verified": False,
             }
 
-        # 1. Gemini Vision (if configured)
-        gemini_client = self._get_gemini()
-        if gemini_client is not None and image_bytes:
-            try:
-                from google.genai import types
+        # 1. Gemini Vision failover across all configured GEMINI_API_KEY -> _2 -> _3
+        if image_bytes:
+            from google.genai import types
 
-                part = types.Part.from_bytes(data=image_bytes, mime_type=content_type or "image/jpeg")
-                resp = gemini_client.models.generate_content(
-                    model=self.settings.gemini_model,
-                    contents=[prompt, part],
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
-                )
-                parsed = extract_json_object(resp.text or "")
-                return _format_vision_result(parsed, self.settings.gemini_model)
-            except Exception as exc:
-                logger.warning("Gemini vision analysis failed (%s); trying OpenRouter vision.", exc)
+            for g_idx, (slot_name, g_key) in enumerate(self.gemini_key_chain()):
+                gemini_client = self._get_gemini_sdk(g_key)
+                if gemini_client is None:
+                    continue
+                try:
+                    part = types.Part.from_bytes(data=image_bytes, mime_type=content_type or "image/jpeg")
+                    resp = gemini_client.models.generate_content(
+                        model=self.settings.gemini_model,
+                        contents=[prompt, part],
+                        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+                    )
+                    parsed = extract_json_object(resp.text or "")
+                    _record_usage(
+                        "vision",
+                        provider="gemini",
+                        slot=slot_name,
+                        model=self.settings.gemini_model,
+                        backup_used=(g_idx > 0),
+                    )
+                    return _format_vision_result(parsed, self.settings.gemini_model)
+                except Exception as exc:
+                    self._handle_provider_key_error("gemini", g_key, exc)
+                    logger.warning(
+                        "Gemini vision analysis failed for slot=%s (%s); failing over.",
+                        slot_name,
+                        exc,
+                    )
 
         # 2. OpenRouter Vision failover across configured OPENROUTER_API_KEY -> OPENROUTER_API_KEY_2
         if image_bytes:
             b64_img = base64.b64encode(image_bytes).decode("ascii")
             mime = content_type or "image/jpeg"
-            for slot_name, or_key in self.openrouter_key_chain():
+            has_gemini = bool(self.gemini_key_chain())
+            for or_idx, (slot_name, or_key) in enumerate(self.openrouter_key_chain()):
                 try:
                     oc = _get_openrouter_sdk(or_key)
                     resp = oc.chat.completions.create(
@@ -1040,9 +1196,16 @@ class LLMClient:
                     content = resp.choices[0].message.content or ""
                     parsed = extract_json_object(content)
                     used_model = getattr(resp, "model", None) or self.settings.openrouter_vision_model
-                    _record_usage("vision", provider="openrouter", slot=slot_name, model=used_model, backup_used=False)
+                    _record_usage(
+                        "vision",
+                        provider="openrouter",
+                        slot=slot_name,
+                        model=used_model,
+                        backup_used=(or_idx > 0 or has_gemini),
+                    )
                     return _format_vision_result(parsed, used_model)
                 except Exception as exc:
+                    self._handle_provider_key_error("openrouter", or_key, exc)
                     logger.warning("OpenRouter vision %s failed (%s); continuing.", slot_name, exc)
 
         # 3. Deterministic Pillow inspection fallback (never fabricates visual claims)
@@ -1101,10 +1264,12 @@ def get_llm_client(agent: str | None = None) -> LLMClient:
 
 def reset_llm_client_for_tests() -> None:
     """Clear cached SDK pools and per-agent LLM clients for isolated test runs."""
-    _client_cache.clear()
-    _groq_clients.clear()
-    _openrouter_clients.clear()
-    _gemini_clients.clear()
-    _agent_key_usage.clear()
-    _unavailable_models.clear()
-    _disabled_keys.clear()
+    with _pool_lock:
+        _client_cache.clear()
+        _groq_clients.clear()
+        _openrouter_clients.clear()
+        _gemini_clients.clear()
+        _unavailable_models.clear()
+        _disabled_keys.clear()
+    with _usage_lock:
+        _agent_key_usage.clear()

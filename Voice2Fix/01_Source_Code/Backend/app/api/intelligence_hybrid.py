@@ -41,7 +41,7 @@ def _authorize_ticket_read(ticket: Ticket, user: User) -> None:
     if role == "department":
         if not user.department_id or ticket.department_id != user.department_id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized for this grievance.")
-    if (ticket.sensitive or ticket.restricted) and role not in SENSITIVE_ROLES and ticket.user_id != user.user_id:
+    if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and role not in SENSITIVE_ROLES and ticket.user_id != user.user_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Restricted case.")
 
 

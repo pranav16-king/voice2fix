@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -65,6 +66,9 @@ def _generate_audit_id() -> str:
     return f"AUD-{uuid.uuid4().hex[:12].upper()}"
 
 
+_audit_chain_lock = threading.RLock()
+
+
 def verify_audit_chain(db: Session) -> dict[str, Any]:
     """Verify stored entry hashes and links; reports internal chain breaks without mutating records."""
     rows = db.query(AuditLog).all()
@@ -107,8 +111,15 @@ def verify_audit_chain(db: Session) -> dict[str, Any]:
             }
         seen.add(current.audit_id)
         timestamp = current.timestamp
+        if timestamp is None:
+            return {
+                "status": "INVALID", "valid": False, "checked_count": checked,
+                "first_invalid_audit_id": current.audit_id, "reason": "missing_timestamp",
+            }
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
+        else:
+            timestamp = timestamp.astimezone(timezone.utc)
         canonical = json.dumps(
             {
                 "audit_id": current.audit_id,
@@ -169,60 +180,78 @@ def record_audit(
     ts = validated.timestamp
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
-
-    latest = db.query(AuditLog).order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).first()
-    prev_hash = latest.entry_hash if latest and latest.entry_hash else "GENESIS"
-
-    canonical = json.dumps(
-        {
-            "audit_id": audit_id,
-            "actor": validated.actor,
-            "actor_id": validated.actor_id,
-            "agent": validated.agent,
-            "model": validated.model,
-            "confidence": validated.confidence,
-            "timestamp": ts.isoformat(),
-            "reasoning": scrubbed_reasoning,
-            "action": validated.action,
-            "ticket_id": validated.ticket_id,
-            "incident_id": validated.incident_id,
-            "rule_applied": validated.rule_applied,
-            "tool": validated.tool,
-            "input_hash": validated.input_hash,
-            "output_ref": validated.output_ref,
-            "trace_id": validated.trace_id,
-            "prev_hash": prev_hash,
-        },
-        sort_keys=True,
-    )
-    entry_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-    row = AuditLog(
-        audit_id=audit_id,
-        actor=validated.actor,
-        actor_id=validated.actor_id,
-        agent=validated.agent,
-        model=validated.model,
-        confidence=validated.confidence,
-        timestamp=ts,
-        reasoning=scrubbed_reasoning,
-        action=validated.action,
-        ticket_id=validated.ticket_id,
-        incident_id=validated.incident_id,
-        rule_applied=validated.rule_applied,
-        tool=validated.tool,
-        input_hash=validated.input_hash,
-        output_ref=validated.output_ref,
-        trace_id=validated.trace_id,
-        prev_hash=prev_hash,
-        entry_hash=entry_hash,
-    )
-    db.add(row)
-    if commit:
-        db.commit()
-        db.refresh(row)
     else:
-        db.flush()
+        ts = ts.astimezone(timezone.utc)
+    # BSON stores millisecond precision; normalize before hashing so Atlas/mongomock round-trips match.
+    ts = ts.replace(microsecond=(ts.microsecond // 1000) * 1000)
+
+    with _audit_chain_lock:
+        latest = db.query(AuditLog).order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).first()
+        prev_hash = latest.entry_hash if latest and latest.entry_hash else "GENESIS"
+        created_ts = datetime.now(timezone.utc)
+        created_ts = created_ts.replace(microsecond=(created_ts.microsecond // 1000) * 1000)
+        if latest is not None and latest.created_at is not None:
+            latest_created = latest.created_at
+            if latest_created.tzinfo is None:
+                latest_created = latest_created.replace(tzinfo=timezone.utc)
+            else:
+                latest_created = latest_created.astimezone(timezone.utc)
+            latest_created = latest_created.replace(microsecond=(latest_created.microsecond // 1000) * 1000)
+            # Prevent same-millisecond random audit_id ties from forking the hash chain.
+            if created_ts <= latest_created:
+                created_ts = latest_created + timedelta(milliseconds=1)
+
+        canonical = json.dumps(
+            {
+                "audit_id": audit_id,
+                "actor": validated.actor,
+                "actor_id": validated.actor_id,
+                "agent": validated.agent,
+                "model": validated.model,
+                "confidence": validated.confidence,
+                "timestamp": ts.isoformat(),
+                "reasoning": scrubbed_reasoning,
+                "action": validated.action,
+                "ticket_id": validated.ticket_id,
+                "incident_id": validated.incident_id,
+                "rule_applied": validated.rule_applied,
+                "tool": validated.tool,
+                "input_hash": validated.input_hash,
+                "output_ref": validated.output_ref,
+                "trace_id": validated.trace_id,
+                "prev_hash": prev_hash,
+            },
+            sort_keys=True,
+        )
+        entry_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+        row = AuditLog(
+            audit_id=audit_id,
+            actor=validated.actor,
+            actor_id=validated.actor_id,
+            agent=validated.agent,
+            model=validated.model,
+            confidence=validated.confidence,
+            timestamp=ts,
+            reasoning=scrubbed_reasoning,
+            action=validated.action,
+            ticket_id=validated.ticket_id,
+            incident_id=validated.incident_id,
+            rule_applied=validated.rule_applied,
+            tool=validated.tool,
+            input_hash=validated.input_hash,
+            output_ref=validated.output_ref,
+            trace_id=validated.trace_id,
+            prev_hash=prev_hash,
+            entry_hash=entry_hash,
+            created_at=created_ts,
+        )
+        db.add(row)
+        if commit:
+            db.commit()
+            db.refresh(row)
+        else:
+            db.flush()
     return row
 
 

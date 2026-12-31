@@ -34,7 +34,7 @@ from app.core.audit import compute_input_hash, log_ai_audit, log_human_audit
 from app.core.ai_guard import data_block, safe_float
 from app.core.llm import get_llm_client
 from app.services.ai_security import analyze_and_guard_input, link_events_to_grievance, link_security_event
-from app.core.redact import redact_text
+from app.core.redact import redact_dict, redact_text
 from app.core.tracing import create_trace_id, observe_agent, record_local_span, trace_span
 from app.core.translate import translate_text
 from app.db.models import (
@@ -53,6 +53,24 @@ from app.services.events import publish_event
 
 _id_lock = threading.Lock()
 _id_counters: dict[tuple[str, str], int] = {}
+_REDACTED_MARKER_RE = re.compile(r"\[REDACTED_[A-Z_]+\]")
+
+
+def _preserve_redaction_markers(text: str | None, *sources: str | None) -> str:
+    """Scrub raw PII and retain any [REDACTED_*] markers dropped during LLM rewriting."""
+    base, _ = redact_text(text or "")
+    present = set(_REDACTED_MARKER_RE.findall(base))
+    missing: list[str] = []
+    for src in sources:
+        if not src:
+            continue
+        scrubbed_src, _ = redact_text(str(src))
+        for marker in _REDACTED_MARKER_RE.findall(scrubbed_src):
+            if marker not in present and marker not in missing:
+                missing.append(marker)
+    if not missing:
+        return base
+    return f"{base} {' '.join(missing)}".strip()
 
 
 def _next_sequence_id(db: Session, model_col: Any, prefix: str) -> str:
@@ -553,7 +571,11 @@ def classify_intent_via_ai(
     )
     res, model_used = llm.generate_json(
         sys_prompt,
-        data_block(cleaned_text, active_draft=active_draft_context, recent_turns=recent_turns),
+        data_block(
+            redact_text(cleaned_text)[0],
+            active_draft=redact_dict(active_draft_context),
+            recent_turns=redact_dict(recent_turns),
+        ),
         temperature=0.05,
         max_tokens=200,
         fast_mode=True,
@@ -738,7 +760,12 @@ def _classify_and_maybe_answer_via_ai(
     )
     res, model_used = llm.generate_json(
         sys_prompt,
-        data_block(cleaned_text, active_draft=active_draft_context, recent_turns=recent_turns, tickets=ticket_summary),
+        data_block(
+            redact_text(cleaned_text)[0],
+            active_draft=redact_dict(active_draft_context),
+            recent_turns=redact_dict(recent_turns),
+            tickets=redact_dict(ticket_summary),
+        ),
         temperature=0.15,
         max_tokens=320,
         fast_mode=True,
@@ -1242,11 +1269,11 @@ def process_intake_message(
         extracted, model_used = llm.generate_json(
             sys_prompt,
             data_block(
-                f"Citizen message ({lang}): {cleaned_text}",
-                existing_draft=prior_context,
-                grievance_memory=memory_summary_before,
-                pending_question={"field": prev_last_asked_field, "question": prev_last_asked_question} if prev_last_asked_question else None,
-                recalled_notes=[h["text"] for h in recalled_memory_hits if h.get("text")],
+                f"Citizen message ({lang}): {redact_text(cleaned_text)[0]}",
+                existing_draft=redact_dict(prior_context),
+                grievance_memory=redact_text(memory_summary_before)[0],
+                pending_question=redact_dict({"field": prev_last_asked_field, "question": prev_last_asked_question}) if prev_last_asked_question else None,
+                recalled_notes=redact_dict([h["text"] for h in recalled_memory_hits if h.get("text")]),
             ),
             temperature=0.15,
             max_tokens=700,
@@ -1573,7 +1600,7 @@ def process_intake_message(
             "subcategory": m_row.subcategory if m_row else "Needs Review",
             "description": desc_orig,
             "description_en": desc_en,
-            "original_text": memory.get("original_complaint") or (existing_draft.description if existing_draft else raw_text),
+            "original_text": memory.get("original_complaint") or (existing_draft.description if existing_draft else cleaned_text),
             "detected_speech_language": detected_speech_lang,
             "confirmed_speech_language": eff_lang,
             "response_language": resolved_response_lang,
@@ -1919,8 +1946,18 @@ def patch_draft_by_instruction(
         raise ValueError(f"Cannot modify draft in status '{draft.status}'.")
 
     cleaned_instr, patch_flagged = strip_prompt_injections(instruction.strip())
-    if patch_flagged:
-        analyze_and_guard_input(db, text=instruction, user_id=user.user_id, authenticated_role=user.role, draft_id=draft.draft_id)
+    patch_sec = analyze_and_guard_input(
+        db,
+        text=instruction,
+        user_id=user.user_id,
+        authenticated_role=user.role,
+        draft_id=draft.draft_id,
+        persist=True,
+        persist_clean=False,
+    )
+    if patch_sec.get("prompt_injection_detected"):
+        patch_flagged = True
+        cleaned_instr = str(patch_sec.get("genuine_grievance") or "").strip()
     if not cleaned_instr:
         raise ValueError("Patch instruction cannot be empty.")
 
@@ -1997,9 +2034,9 @@ def patch_draft_by_instruction(
     res, model_used = llm.generate_json(
         sys_prompt,
         data_block(
-            cleaned_instr,
-            current_draft={k: v for k, v in (draft.payload_json or {}).items() if k not in ("latitude", "longitude")},
-            grievance_memory=build_memory_summary(memory),
+            redact_text(cleaned_instr)[0],
+            current_draft=redact_dict({k: v for k, v in (draft.payload_json or {}).items() if k not in ("latitude", "longitude")}),
+            grievance_memory=redact_text(build_memory_summary(memory))[0],
         ),
         temperature=0.1,
         fast_mode=True,
@@ -2289,9 +2326,9 @@ def polish_text_for_draft(
     res, model_used = llm.generate_json(
         sys_prompt,
         data_block(
-            raw_txt or memory_summary,
-            grievance_memory=memory_summary,
-            instruction_history=[i.get("text") for i in (memory.get("instructions") or [])[-12:]],
+            redact_text(raw_txt or memory_summary)[0],
+            grievance_memory=redact_text(memory_summary)[0],
+            instruction_history=redact_dict([i.get("text") for i in (memory.get("instructions") or [])[-12:]]),
         ),
         temperature=0.1,
         fast_mode=True,
@@ -2309,6 +2346,8 @@ def polish_text_for_draft(
         candidate = _fallback_polish()["improved"]
     if not candidate:
         candidate = prev_valid
+    if _REDACTED_MARKER_RE.search(redact_text(raw_txt)[0]):
+        candidate = _preserve_redaction_markers(candidate, raw_txt)
 
     improved = candidate
     improved_en = str(res.get("improved_en") or normalize_to_english(improved, source_lang=eff_lang, db=db))
@@ -2571,11 +2610,18 @@ def create_manual_draft(
     if len(description or "") > 1500:
         raise ValueError("Description exceeds 1500 characters.")
     clean_desc, injection_seen = strip_prompt_injections((description or "").strip())
-    manual_scan_id = None
-    if injection_seen:
-        manual_scan_id = analyze_and_guard_input(
-            db, text=description, user_id=user.user_id, authenticated_role=user.role
-        ).get("event_id")
+    manual_sec = analyze_and_guard_input(
+        db,
+        text=description,
+        user_id=user.user_id,
+        authenticated_role=user.role,
+        persist=True,
+        persist_clean=False,
+    )
+    manual_scan_id = manual_sec.get("event_id") if (injection_seen or manual_sec.get("prompt_injection_detected") or manual_sec.get("identity_masking_status") == "MASKED") else None
+    if manual_sec.get("prompt_injection_detected"):
+        injection_seen = True
+        clean_desc = str(manual_sec.get("genuine_grievance") or "").strip()
     clean_loc = (location or "").strip()[:255]
     if not clean_desc:
         raise ValueError("Complaint description cannot be empty.")
@@ -2930,8 +2976,16 @@ def _confirm_draft_locked(
     identity_hiding = bool(master.identity_hiding) if master else False
     restricted = bool(sensitive or identity_hiding)
 
-    scrubbed_desc, _ = redact_text(draft.description)
-    scrubbed_en, _ = redact_text(draft.description_en or scrubbed_desc)
+    payload = dict(draft.payload_json or {})
+    pii_sources = (
+        draft.description,
+        draft.description_en,
+        payload.get("original_text"),
+        memory.get("original_complaint"),
+        *(str(i.get("text") or "") for i in (memory.get("instructions") or []) if isinstance(i, dict)),
+    )
+    scrubbed_desc = _preserve_redaction_markers(draft.description, *pii_sources)
+    scrubbed_en = _preserve_redaction_markers(draft.description_en or scrubbed_desc, draft.description_en, *pii_sources)
     prelim_sensitive = bool(
         sensitive
         or identity_hiding
@@ -2940,7 +2994,6 @@ def _confirm_draft_locked(
     )
     ticket_sensitive = bool(sensitive or prelim_sensitive)
     ticket_restricted = bool(restricted or prelim_sensitive)
-    payload = dict(draft.payload_json or {})
     taluka_val = (draft.broad_location_taluka or payload.get("broad_location_taluka") or "").strip()
     locality_val = (draft.broad_location_locality or payload.get("broad_location_locality") or "").strip()
     if (not taluka_val or not locality_val) and (draft.location or "").strip():
@@ -3015,7 +3068,7 @@ def _confirm_draft_locked(
                 priority_score=snap_score,
                 priority_band=snap_priority,
                 priority_factors_json=snap_factors,
-                analysis_snapshot_json=dict(reviewed_snap),
+                analysis_snapshot_json=redact_dict(dict(reviewed_snap)),
                 description=draft.description,
                 description_scrubbed=scrubbed_desc,
                 summary_en=snap_summary_en,
@@ -3265,11 +3318,15 @@ def _confirm_draft_locked(
             "breach_risk": risk_result.get("risk") if isinstance(risk_result, dict) else None,
             "risk_band": risk_result.get("band") if isinstance(risk_result, dict) else None,
         }
-        ticket.analysis_snapshot_json = final_snap
+        ticket_snap = redact_dict(final_snap)
+        ticket_snap["original_input"] = _preserve_redaction_markers(final_snap.get("original_input"), *pii_sources)
+        ticket_snap["polished_description"] = _preserve_redaction_markers(final_snap.get("polished_description"), *pii_sources)
+        ticket_snap["ai_summary"] = snap_summary_en
+        ticket.analysis_snapshot_json = ticket_snap
 
         memory["conversation_state"] = "SUBMITTED"
         payload_submitted = dict(draft.payload_json or {})
-        payload_submitted["analysis_snapshot"] = final_snap
+        payload_submitted["analysis_snapshot"] = ticket_snap
         payload_submitted["memory"] = memory
         draft.payload_json = payload_submitted
         db.commit()
@@ -3404,7 +3461,11 @@ def prepare_conversational_stream(
     )
     return {
         "cleaned_text": cleaned_text,
-        "user_prompt": data_block(cleaned_text, recent_turns=recent_turns, tickets=ticket_summary),
+        "user_prompt": data_block(
+            redact_text(cleaned_text)[0],
+            recent_turns=redact_dict(recent_turns),
+            tickets=redact_dict(ticket_summary),
+        ),
         "detected_language": lang,
         "reply_language": reply_lang,
         "system_prompt": sys_prompt,

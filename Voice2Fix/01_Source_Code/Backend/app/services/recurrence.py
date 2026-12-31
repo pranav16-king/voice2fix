@@ -149,7 +149,7 @@ def _build(db: Session, issue: dict[str, Any], members: list[Ticket]) -> None:
 
 def detect(db: Session) -> list[dict[str, Any]]:
     """Refresh every recurring issue from current grievances. Safe to run repeatedly."""
-    tickets = [t for t in db.query(Ticket).all() if not (t.sensitive or t.restricted)]
+    tickets = [t for t in db.query(Ticket).all() if not (t.sensitive or t.restricted or t.identity_hiding)]
     by_id = {t.ticket_id: t for t in tickets}
     issues = {d["_id"]: d for d in _issues().find({})}
     for group in _groups(tickets):
@@ -211,7 +211,7 @@ def adjust(db: Session, issue_id: str, user: User, *, action: str, ticket_id: st
         ticket = db.get(Ticket, ticket_id)
         if ticket is None:
             raise requests.RequestError("Grievance not found.", 404)
-        if ticket.sensitive or ticket.restricted:
+        if ticket.sensitive or ticket.restricted or ticket.identity_hiding:
             raise requests.RequestError("Restricted grievances cannot receive a routine reinspection.", 403)
         history = issue.get("repair_history") or []
         prior = next((row for row in reversed(history) if row.get("ticket_id") != ticket_id), None)

@@ -41,7 +41,7 @@ class CreateTasks(BaseModel):
 class StatusChange(BaseModel):
     status: str = Field(min_length=2, max_length=32)
     note: str = Field(default="", max_length=500)
-    evidence_url: str = Field(default="", max_length=500)
+    evidence_url: str = Field(default="", max_length=500, pattern=r"^($|https?://|/)")
     expected_version: int | None = None
 
 
@@ -137,7 +137,7 @@ def _ticket(db: Session, ticket_id: str, user: User) -> Ticket:
             ticket.department_id != user.department_id and not service.has_department(ticket_id, user.department_id)
         ):
             raise _forbid()
-    elif (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
+    elif (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
         raise _forbid("Restricted case.")
     return ticket
 
@@ -146,7 +146,7 @@ def _view(db: Session, ticket: Ticket, user: User) -> dict[str, Any]:
     if user.role == "citizen":
         return service.citizen_view(ticket)
     data = service.staff_view(db, ticket)
-    if (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
+    if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
         data["summary"] = "[Restricted case]"
     return data
 
@@ -328,7 +328,7 @@ def my_tasks(user: User = Depends(require_department_or_staff), db: Session = De
             if not mine or task["status"] in {service.COMPLETED, service.CANCELLED}:
                 continue
             ticket = db.get(Ticket, doc["_id"])
-            if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+            if ticket is None or ((ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES):
                 continue
             pending = service.waiting_on(doc, task)
             items.append({"task_id": task["task_id"], "ticket_id": doc["_id"], "title": task["title"],
@@ -353,7 +353,7 @@ def loop_alerts(user: User = Depends(require_staff), db: Session = Depends(get_d
     items = []
     for doc in service._flows().find({"tasks.status": service.LOOP}):
         ticket = db.get(Ticket, doc["_id"])
-        if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+        if ticket is None or ((ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES):
             continue
         items += [{"ticket_id": doc["_id"], "task_id": t["task_id"], "title": t["title"], **t["loop"]}
                   for t in doc["tasks"] if t["status"] == service.LOOP]
@@ -376,13 +376,15 @@ def board(filter: str = "all", q: str = "", department_id: str = "", user: User 
     rows = []
     for doc in service.all_workflows():
         ticket = db.get(Ticket, doc["_id"])
-        if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+        if ticket is None or ((ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES):
             continue
         overall = service.overall_status(ticket, doc)
         for task in doc["tasks"]:
-            incoming = any(t.get("transfer_id") == task["pending_transfer"] and t["to_department_id"] == user.department_id
-                           for t in task["transfers"]) if task["pending_transfer"] else False
-            if user.role == "department" and task["department_id"] != user.department_id and not incoming:
+            incoming = bool(user.department_id) and any(
+                t.get("transfer_id") == task["pending_transfer"] and t["to_department_id"] == user.department_id
+                for t in task["transfers"]
+            ) if task["pending_transfer"] else False
+            if user.role == "department" and (not user.department_id or (task["department_id"] != user.department_id and not incoming)):
                 continue
             if department_id and task["department_id"] != department_id:
                 continue
@@ -630,7 +632,7 @@ def escalations(open_only: bool = False, user: User = Depends(require_staff), db
     items = []
     for doc in service.all_workflows():
         ticket = db.get(Ticket, doc["_id"])
-        if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+        if ticket is None or ((ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES):
             continue
         items += [e for e in doc["escalations"] if not open_only or e["status"] in service.OPEN_ESCALATIONS]
     return {"escalations": sorted(items, key=lambda e: e["created_at"], reverse=True)}

@@ -78,7 +78,7 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               DropdownButtonFormField<String>(
-                value: selected,
+                initialValue: selected,
                 decoration: const InputDecoration(labelText: 'Receiving department'),
                 items: options.map((row) => DropdownMenuItem<String>(
                   value: row['department_id'].toString(),
@@ -209,7 +209,7 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
   Future<void> _capture(Map<String, dynamic> task) async {
     final sent = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
       builder: (_) => EvidenceCaptureScreen(
-        taskTitle: task['title'].toString(),
+        taskTitle: task['title']?.toString() ?? '',
         onSubmit: (evidence) => _upload(task, evidence),
       ),
     ));

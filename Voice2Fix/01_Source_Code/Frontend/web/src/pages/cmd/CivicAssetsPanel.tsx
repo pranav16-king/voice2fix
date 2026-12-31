@@ -76,6 +76,7 @@ export const CivicAssetsPanel: React.FC = () => {
     mutationFn: () => recordCivicAssetInspection(selectedAssetId, { summary: inspectionNote.trim(), condition_score: Number(inspectionCondition) }),
     onSuccess: () => {
       setInspectionNote('');
+      void client.invalidateQueries({ queryKey: ['civic-assets'] });
       void client.invalidateQueries({ queryKey: ['civic-asset-detail', selectedAssetId] });
       void client.invalidateQueries({ queryKey: ['civic-asset-risk'] });
       toast.success('Inspection recorded');
@@ -135,7 +136,8 @@ export const CivicAssetsPanel: React.FC = () => {
         </Card>
       )}
 
-      {assets.isError && <p role="alert" className="text-sm text-danger">{getApiErrorMessage(assets.error, 'Unable to load civic assets')}</p>}
+      {assets.isError && <p role="alert" className="text-sm text-block">{getApiErrorMessage(assets.error, 'Unable to load civic assets')}</p>}
+      {risks.isError && <p role="alert" className="text-sm text-block">{getApiErrorMessage(risks.error, 'Unable to load civic asset risk signals')}</p>}
       {assets.isLoading ? <Card padding="md"><p className="m-0 text-sm text-muted">Loading civic assets…</p></Card> : (
         <Card padding="none" className="overflow-hidden">
           {(assets.data ?? []).length === 0 ? (
@@ -194,7 +196,7 @@ export const CivicAssetsPanel: React.FC = () => {
       </Modal>
       <Modal open={Boolean(selectedAssetId)} onClose={() => setSelectedAssetId('')} title={detail.data?.asset.name || 'Civic asset details'} subtitle={selectedAssetId}>
         {detail.isLoading ? <p className="text-sm text-muted">Loading asset history…</p> : detail.isError ? (
-          <p role="alert" className="text-sm text-danger">{getApiErrorMessage(detail.error, 'Could not load asset details')}</p>
+          <p role="alert" className="text-sm text-block">{getApiErrorMessage(detail.error, 'Could not load asset details')}</p>
         ) : detail.data && <div className="flex flex-col gap-4">
           <Card padding="sm"><p className="m-0 text-sm">{detail.data.asset.asset_type} · {detail.data.asset.department_id} · {detail.data.asset.ward_id || detail.data.asset.location_id || 'Location not set'}</p><p className="m-0 mt-1 text-sm">Condition {detail.data.asset.condition_score}% · {detail.data.asset.criticality} criticality · {detail.data.risk.risk_band} risk ({detail.data.risk.confidence.toLowerCase()} confidence)</p>{detail.data.risk.factors?.map((factor) => <small key={factor.name} className="mt-1 block">{factor.name}: {factor.value} · contribution {factor.risk_contribution ?? 'unknown'}</small>)}</Card>
           {canRecordInspection && <form className="flex flex-col gap-2 rounded-lg border border-line p-3" onSubmit={(event) => { event.preventDefault(); inspection.mutate(); }}>

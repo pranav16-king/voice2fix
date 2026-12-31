@@ -6,6 +6,7 @@ or patterns, so an uploaded policy cannot execute anything.
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import date
 from typing import Any
@@ -17,7 +18,7 @@ _CHECKS = {"text": {"min_length", "max_length"}, "number": {"min", "max"}}
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def validate_field_definitions(definitions: Any) -> list[str]:
@@ -93,6 +94,8 @@ def check_value(definition: dict[str, Any], value: Any) -> tuple[Any, str | None
             number = float(text)
         except ValueError:
             return None, f"{label} must be a number."
+        if not math.isfinite(number):
+            return None, f"{label} must be a finite number."
         if not (checks.get("min", number) <= number <= checks.get("max", number)):
             return None, f"{label} is outside the allowed range."
         return number, None

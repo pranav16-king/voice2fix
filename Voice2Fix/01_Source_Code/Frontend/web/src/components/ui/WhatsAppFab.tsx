@@ -1,7 +1,7 @@
 import React from 'react';
 
 /** Public number of the Voice2Fix WhatsApp agent; override with VITE_WHATSAPP_NUMBER. */
-const NUMBER = import.meta.env.VITE_WHATSAPP_NUMBER ?? '919623604404';
+const NUMBER = (import.meta.env.VITE_WHATSAPP_NUMBER ?? '919623604404').replace(/\D/g, '');
 
 /**
  * Opens the existing agent chat. wa.me hands over to the WhatsApp app on phones

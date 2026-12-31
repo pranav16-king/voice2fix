@@ -995,7 +995,7 @@ def process_overdue(db: Session, *, now: datetime | None = None, escalate: bool 
         due = [t["task_id"] for t in doc["tasks"]
                if (is_overdue(t, now) and t["overdue_flagged"] != t["deadline"]) or (escalate and _escalation_due(t, now))]
         ticket = db.get(Ticket, doc["_id"]) if due else None
-        if ticket is None:
+        if ticket is None or ticket.status in RESOLVED_STATUSES:
             continue
 
         def change(current: dict[str, Any], events: list[dict], due: list[str] = due) -> None:
@@ -1170,7 +1170,6 @@ def citizen_view(ticket: Ticket) -> dict[str, Any]:
                 "title": t["title"],
                 "department": t["department"],
                 "status": {COMPLETED: "COMPLETED", IN_PROGRESS: "IN_PROGRESS", UNDER_REVIEW: "IN_PROGRESS", BLOCKED: "WAITING"}.get(t["status"], "PENDING"),
-                "deadline": t.get("deadline"),
                 "waiting_for": [p["department"] for p in waiting_on(doc, t)],
             }
             for t in tasks

@@ -105,7 +105,7 @@ def _next_action_snapshot(db: Session, ticket: Ticket, work_order: WorkOrder | N
             and candidate.role in {"department", "officer", "supervisor", "admin", "sensitive_cell"}
             and (
                 candidate.role not in {"department", "officer"}
-                or not candidate.department_id
+                or (candidate.role == "officer" and not candidate.department_id)
                 or candidate.department_id == department_id
             )
         )
@@ -133,7 +133,7 @@ def _next_action_snapshot(db: Session, ticket: Ticket, work_order: WorkOrder | N
             "The citizen challenged the reported resolution or reopened the case.",
             "Department supervisor",
         )
-    elif not owner_id:
+    elif not eligible_owner:
         action, reason, next_authority = (
             "Assign an accountable officer or claim the triage item",
             "No named officer is assigned; the department queue is the monitored fallback.",
@@ -176,7 +176,7 @@ def _next_action_snapshot(db: Session, ticket: Ticket, work_order: WorkOrder | N
         WorkOrderDependency.grievance_id == ticket.ticket_id,
         WorkOrderDependency.is_mandatory == True,  # noqa: E712
     ).all()
-    completed_statuses = {"COMPLETED", "RESOLVED", "VERIFIED", "CLOSED"}
+    completed_statuses = {"COMPLETED", "RESOLVED", "VERIFIED", "CLOSED", "CLOSED_AUTO", "CANCELLED", "WAIVED"}
     blocked = []
     for dependency in dependencies:
         predecessor = order_by_id.get(dependency.predecessor_id)
@@ -709,8 +709,11 @@ def perform_review_action_endpoint(
     act = action.strip().lower()
     req = body or ReviewActionBody()
     is_privileged = user.role in SENSITIVE_ROLES
-    if ticket.sensitive and not is_privileged:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sensitive case requires Sensitive Cell / Supervisor / Admin role.")
+    if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and not is_privileged:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restricted sensitive/identity-hiding case: Sensitive Cell, Supervisor, or Admin access required.",
+        )
 
     if act == "reveal-identity":
         if not is_privileged:
@@ -1880,9 +1883,18 @@ def list_audit_log(
     rows = q.order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).limit(limit).all()
 
     is_priv = user.role in SENSITIVE_ROLES
+    ref_ticket_ids = list({r.ticket_id for r in rows if r.ticket_id})
+    tickets_map = (
+        {
+            t.ticket_id: t
+            for t in db.query(Ticket).filter(Ticket.ticket_id.in_(ref_ticket_ids)).all()
+        }
+        if ref_ticket_ids
+        else {}
+    )
     entries: list[dict[str, Any]] = []
     for r in rows:
-        t = db.get(Ticket, r.ticket_id) if r.ticket_id else None
+        t = tickets_map.get(r.ticket_id) if r.ticket_id else None
         hide = bool(t and (t.restricted or t.sensitive or t.identity_hiding) and not is_priv)
         entries.append(
             {
@@ -1917,22 +1929,35 @@ def _build_trace_items(db: Session, *, ticket_id: str | None, user_role: str) ->
     is_priv = user_role in SENSITIVE_ROLES
     lf_info = langfuse_health(verify_live=False)
 
-    items: list[dict[str, Any]] = []
-    for t in tickets:
-        spans = (
+    trace_ids = list({t.trace_id for t in tickets if t.trace_id})
+    spans_by_trace: dict[str, list[TraceSpanRecord]] = {}
+    if trace_ids:
+        for sp in (
             db.query(TraceSpanRecord)
-            .filter(TraceSpanRecord.trace_id == t.trace_id)
+            .filter(TraceSpanRecord.trace_id.in_(trace_ids))
             .order_by(TraceSpanRecord.created_at.asc())
             .all()
-        )
+        ):
+            if sp.trace_id:
+                spans_by_trace.setdefault(sp.trace_id, []).append(sp)
+    missing_trace_ids = [tid for tid in trace_ids if not spans_by_trace.get(tid)]
+    auds_by_trace: dict[str, list[AuditLog]] = {}
+    if missing_trace_ids:
+        for aud in (
+            db.query(AuditLog)
+            .filter(AuditLog.trace_id.in_(missing_trace_ids))
+            .order_by(AuditLog.timestamp.asc())
+            .all()
+        ):
+            if aud.trace_id:
+                auds_by_trace.setdefault(aud.trace_id, []).append(aud)
+
+    items: list[dict[str, Any]] = []
+    for t in tickets:
+        spans = spans_by_trace.get(t.trace_id, [])
         if not spans:
             # Synthesize fallback span nodes from AuditLog if TraceSpanRecord empty
-            auds = (
-                db.query(AuditLog)
-                .filter(AuditLog.trace_id == t.trace_id)
-                .order_by(AuditLog.timestamp.asc())
-                .all()
-            )
+            auds = auds_by_trace.get(t.trace_id, [])
             span_nodes = [
                 {
                     "span_id": a.audit_id,

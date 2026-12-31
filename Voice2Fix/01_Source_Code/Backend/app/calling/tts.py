@@ -11,7 +11,9 @@ import asyncio
 import hashlib
 import importlib.util
 import io
+import json
 import logging
+import threading
 from collections import OrderedDict
 from typing import AsyncIterator
 
@@ -25,7 +27,27 @@ _EDGE_VOICES: dict[str, str] = {
     "en": "en-IN-NeerjaNeural",
 }
 _PCM_CACHE_MAX = 64
+_TTS_STREAM_TIMEOUT_S = 15.0
+_cache_lock = threading.Lock()
 _pcm_cache: OrderedDict[str, bytes] = OrderedDict()
+
+
+def _cache_get(key: str) -> bytes | None:
+    with _cache_lock:
+        val = _pcm_cache.get(key)
+        if val is not None:
+            _pcm_cache.move_to_end(key)
+        return val
+
+
+def _cache_put(key: str, value: bytes) -> None:
+    if not value:
+        return
+    with _cache_lock:
+        _pcm_cache[key] = value
+        _pcm_cache.move_to_end(key)
+        while len(_pcm_cache) > _PCM_CACHE_MAX:
+            _pcm_cache.popitem(last=False)
 
 
 def calling_tts_available() -> bool:
@@ -78,24 +100,29 @@ async def synthesize_pcm16(
     target_rate = max(8000, min(24000, int(sample_rate)))
     voice = voice_for_language(language)
     cache_key = hashlib.sha256(f"{voice}:{target_rate}:{clean}".encode("utf-8")).hexdigest()
-    cached = _pcm_cache.get(cache_key)
+    cached = _cache_get(cache_key)
     if cached is not None:
-        _pcm_cache.move_to_end(cache_key)
         return cached
     import edge_tts
 
     mp3_buf = bytearray()
-    try:
+
+    async def _collect_audio() -> None:
         comm = edge_tts.Communicate(clean, voice=voice)
         async for chunk in comm.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 mp3_buf.extend(chunk["data"])
+
+    try:
+        await asyncio.wait_for(_collect_audio(), timeout=_TTS_STREAM_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        logger.warning("Calling TTS synthesis timed out (lang=%s, timeout_s=%s)", language, _TTS_STREAM_TIMEOUT_S)
+        return b""
     except Exception as exc:
         logger.warning(
-            "Calling TTS synthesis failed (lang=%s, err=%s, msg=%s)",
+            "Calling TTS synthesis failed (lang=%s, err=%s)",
             language,
             type(exc).__name__,
-            str(exc)[:140],
         )
         return b""
     if not mp3_buf:
@@ -106,10 +133,7 @@ async def synthesize_pcm16(
         logger.warning("Calling TTS MP3->PCM decode failed (%s)", type(exc).__name__)
         return b""
     if pcm and len(clean) <= 320:
-        _pcm_cache[cache_key] = pcm
-        _pcm_cache.move_to_end(cache_key)
-        while len(_pcm_cache) > _PCM_CACHE_MAX:
-            _pcm_cache.popitem(last=False)
+        _cache_put(cache_key, pcm)
     return pcm
 
 
@@ -122,28 +146,39 @@ async def synthesize_segments_pcm16(
     """Synthesize multi-language (lang, text) segments with native voices and join cleanly."""
     if not segments or not calling_tts_available():
         return b""
+    normalized = [
+        (voice_for_language(seg_lang), sanitize_for_speech(seg_text), seg_lang)
+        for seg_lang, seg_text in segments
+    ]
+    non_empty = [(v, t, l) for v, t, l in normalized if t]
+    if not non_empty:
+        return b""
     target_rate = max(8000, min(24000, int(sample_rate)))
-    cache_key = hashlib.sha256(
-        f"multi:{target_rate}:{pause_ms}:{repr(segments)}".encode("utf-8")
-    ).hexdigest()
-    cached = _pcm_cache.get(cache_key)
+    key_payload = json.dumps(
+        {"r": target_rate, "p": pause_ms, "s": [[v, t] for v, t, _l in non_empty]},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    cache_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()
+    cached = _cache_get(cache_key)
     if cached is not None:
-        _pcm_cache.move_to_end(cache_key)
         return cached
     silence = b"\x00\x00" * max(0, int(target_rate * (pause_ms / 1000.0)))
     parts: list[bytes] = []
-    for seg_lang, seg_text in segments:
-        chunk = await synthesize_pcm16(seg_text, language=seg_lang, sample_rate=target_rate)
+    all_ok = True
+    total_chars = 0
+    for _voice, clean_text, seg_lang in non_empty:
+        total_chars += len(clean_text)
+        chunk = await synthesize_pcm16(clean_text, language=seg_lang, sample_rate=target_rate)
         if chunk:
             if parts and silence:
                 parts.append(silence)
             parts.append(chunk)
+        else:
+            all_ok = False
     joined = b"".join(parts)
-    if joined:
-        _pcm_cache[cache_key] = joined
-        _pcm_cache.move_to_end(cache_key)
-        while len(_pcm_cache) > _PCM_CACHE_MAX:
-            _pcm_cache.popitem(last=False)
+    if joined and all_ok and total_chars <= 640:
+        _cache_put(cache_key, joined)
     return joined
 
 

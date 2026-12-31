@@ -28,12 +28,12 @@ from typing import Any
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 
-from app.calling.agent import handle_calling_turn, parse_language_choice
+from app.calling.agent import handle_calling_turn, parse_language_choice, split_language_choice_and_text
 from app.calling.config import mask_phone, verify_exotel_token
 from app.calling.formatter import format_language_menu, format_language_selected, language_menu_segments
 from app.calling.service import record_call_session
 from app.calling.tts import calling_tts_available, iter_pcm16_chunks
-from app.whatsapp.agent import _open_drafts_for_user, resolve_or_create_whatsapp_user
+from app.whatsapp.agent import _open_drafts_for_user, _set_pending_action, resolve_or_create_whatsapp_user
 from app.core.config import get_settings
 from app.core.database import session_scope
 from app.voice.stt.groq import GroqWhisperSTT
@@ -143,6 +143,26 @@ def _select_language_sync(*, caller_phone: str, lang: str) -> tuple[str | None, 
 
 def _run_record_sync(doc: dict[str, Any]) -> None:
     record_call_session(doc)
+
+
+def _clear_draft_pending_sync(*, caller_phone: str) -> None:
+    """Clear stale draft pending action when caller switches language mid-draft."""
+    with session_scope() as db:
+        user, _reg = resolve_or_create_whatsapp_user(db, chat_id=caller_phone)
+        for d in _open_drafts_for_user(db, user.user_id):
+            if (d.payload_json or {}).get("whatsapp_pending_action"):
+                _set_pending_action(db, d, None)
+
+
+def _normalize_custom_params(custom: Any) -> dict[str, Any]:
+    """Normalize Exotel custom_parameters keys case- and separator-insensitively."""
+    if not isinstance(custom, dict):
+        return {}
+    return {
+        str(k).strip().lower().replace("_", "-"): v
+        for k, v in custom.items()
+        if str(k).strip()
+    }
 
 
 async def handle_exotel_stream(websocket: WebSocket) -> None:
@@ -326,7 +346,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             protect_s=2.0,
         )
 
-    async def process_utterance(snap: bytes) -> None:
+    async def process_utterance(snap: bytes, *, speak: bool = True) -> None:
         nonlocal selected_language, awaiting_language
         if len(snap) < _MIN_FINAL_BYTES_16K or not caller_phone:
             return
@@ -360,34 +380,48 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 if suppressed:
                     return
             spoken = hyp.text.strip()
+            effective_spoken = spoken
             if awaiting_language:
-                picked = parse_language_choice(spoken)
-                if picked:
-                    await apply_language_choice(picked)
+                picked, remainder = split_language_choice_and_text(spoken)
+                if picked and not remainder:
+                    if speak:
+                        await apply_language_choice(picked)
+                    else:
+                        selected_language = picked
+                        awaiting_language = False
+                        await asyncio.to_thread(_select_language_sync, caller_phone=caller_phone, lang=picked)
                     return
-                # If caller skipped straight into describing a full complaint (>=4 words), auto-lock & proceed.
-                if len(spoken.split()) < 4:
-                    await speak_reply(
-                        format_language_menu(),
-                        language="en",
-                        mark_name="lang_menu",
-                        protect_s=2.5,
-                        segments=language_menu_segments(),
-                    )
+                if picked and remainder:
+                    # Caller gave language choice + complaint in one utterance (e.g. "Marathi, majhya ghari pani nahi yet").
+                    selected_language = picked
+                    awaiting_language = False
+                    effective_spoken = remainder
+                elif len(spoken.split()) < 4:
+                    if speak:
+                        await speak_reply(
+                            format_language_menu(),
+                            language="en",
+                            mark_name="lang_menu",
+                            protect_s=2.5,
+                            segments=language_menu_segments(),
+                        )
                     return
-                auto_lang = hyp.language if hyp.language in {"mr", "hi", "en"} else "en"
-                selected_language = auto_lang
-                awaiting_language = False
+                else:
+                    auto_lang = hyp.language if hyp.language in {"mr", "hi", "en"} else "en"
+                    selected_language = auto_lang
+                    awaiting_language = False
 
             turn = await asyncio.to_thread(
                 _run_turn_sync,
                 caller_phone=caller_phone,
-                text=spoken,
+                text=effective_spoken,
                 call_sid=call_sid or stream_sid or "EXOTEL-WS",
                 language_hint=selected_language or (hyp.language if hyp.language in {"mr", "hi", "en"} else None),
                 locked_language=selected_language,
             )
-            if turn.get("reply") and "change language" in spoken.lower():
+            if not speak:
+                return
+            if turn.get("screen") == "select_language":
                 awaiting_language = True
                 selected_language = None
                 await speak_reply(
@@ -452,17 +486,20 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 )
                 if not isinstance(custom, dict):
                     custom = {}
+                custom_norm = _normalize_custom_params(custom)
                 if not authenticated:
                     start_token = str(
-                        custom.get("token")
+                        custom_norm.get("token")
                         or start_obj.get("token")
+                        or start_obj.get("Token")
                         or msg.get("token")
+                        or msg.get("Token")
                         or ""
                     ).strip()
                     if not verify_exotel_token(start_token):
                         logger.warning(
                             "Exotel stream rejected on start: missing/invalid token (custom_keys=%s).",
-                            sorted(str(k) for k in custom.keys()),
+                            sorted(custom_norm.keys()),
                         )
                         await websocket.close(code=4401)
                         return
@@ -485,19 +522,34 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 caller_phone = str(
                     start_obj.get("from")
                     or start_obj.get("From")
+                    or start_obj.get("call_from")
+                    or start_obj.get("CallFrom")
+                    or start_obj.get("caller")
                     or msg.get("from")
                     or msg.get("From")
-                    or custom.get("from")
-                    or custom.get("caller")
-                    or custom.get("From")
+                    or msg.get("call_from")
+                    or msg.get("CallFrom")
+                    or msg.get("caller")
+                    or custom_norm.get("from")
+                    or custom_norm.get("call-from")
+                    or custom_norm.get("caller")
+                    or custom_norm.get("caller-phone")
+                    or custom_norm.get("phone")
+                    or custom_norm.get("mobile")
                     or ""
                 ).strip()
-                fmt = start_obj.get("media_format") or msg.get("media_format") or {}
+                fmt = (
+                    start_obj.get("media_format")
+                    or start_obj.get("mediaFormat")
+                    or msg.get("media_format")
+                    or msg.get("mediaFormat")
+                    or {}
+                )
                 raw_rate = (
-                    (fmt.get("sample_rate") if isinstance(fmt, dict) else None)
-                    or custom.get("sample-rate")
-                    or custom.get("sample_rate")
+                    (fmt.get("sample_rate") or fmt.get("sampleRate") if isinstance(fmt, dict) else None)
+                    or custom_norm.get("sample-rate")
                     or websocket.query_params.get("sample-rate")
+                    or websocket.query_params.get("sample_rate")
                 )
                 media_rate = max(8000, min(24000, _parse_int(raw_rate, 8000)))
                 logger.info(
@@ -505,7 +557,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     call_sid,
                     media_rate,
                     mask_phone(caller_phone),
-                    sorted(str(k) for k in custom.keys()),
+                    sorted(custom_norm.keys()),
                 )
                 await asyncio.to_thread(
                     _run_record_sync,
@@ -531,7 +583,13 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         segments=language_menu_segments(),
                     )
                 else:
-                    logger.warning("Exotel stream started without caller phone; waiting for custom param/media.")
+                    logger.warning("Exotel stream started without caller phone; call_sid=%s.", call_sid)
+                    await speak_reply(
+                        "We could not detect your phone number for this call. Please call again with caller ID enabled or use the Voice2Fix mobile app or WhatsApp helpline.",
+                        language="en",
+                        mark_name="missing_caller_id",
+                        protect_s=3.0,
+                    )
             elif not authenticated:
                 continue
             elif event == "media":
@@ -606,6 +664,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     if digit in {"9", "*"}:
                         awaiting_language = True
                         selected_language = None
+                        await asyncio.to_thread(_clear_draft_pending_sync, caller_phone=caller_phone)
                         await speak_reply(
                             format_language_menu(),
                             language="en",
@@ -643,16 +702,17 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             elif event == "stop":
                 await stop_playback(clear_remote=False)
                 if len(utterance_16k) >= _MIN_FINAL_BYTES_16K and voiced_frames >= 8:
-                    await process_utterance(bytes(utterance_16k))
+                    await process_utterance(bytes(utterance_16k), speak=False)
                     reset_utterance()
                 if call_sid:
-                    record_call_session(
+                    await asyncio.to_thread(
+                        _run_record_sync,
                         {
                             "call_sid": call_sid,
                             "stream_sid": stream_sid,
                             "status": "completed",
                             "provider": "exotel",
-                        }
+                        },
                     )
                 break
     except (WebSocketDisconnect, RuntimeError):
@@ -661,5 +721,9 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
         await stop_playback(clear_remote=False)
         if turn_task is not None and not turn_task.done():
             turn_task.cancel()
+            try:
+                await turn_task
+            except (asyncio.CancelledError, Exception):
+                pass
         pending_16k.clear()
         utterance_16k.clear()

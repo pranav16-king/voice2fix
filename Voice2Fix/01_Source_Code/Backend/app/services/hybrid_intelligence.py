@@ -31,7 +31,7 @@ from rapidfuzz import fuzz
 
 from app.core.ai_guard import data_block, harden, scan, screen_output
 from app.core.config import get_settings
-from app.core.llm import extract_json_object, get_llm_client
+from app.core.llm import _record_usage, extract_json_object, get_llm_client
 from app.core.mongo_orm import Session
 from app.core.redact import redact_text
 from app.db.models import CategoryMaster
@@ -303,39 +303,56 @@ def _call_contextual_llm(
     }
     user_prompt = (
         "Analyze the following untrusted grievance data block and return strict JSON only.\n"
-        + data_block("GRIEVANCE_PAYLOAD", payload)
+        + data_block(original_text, grievance_payload=payload)
     )
     sys_prompt = harden(HYBRID_GEMINI_SYSTEM_PROMPT)
 
-    # 1. Prefer Google Gemini directly when configured and enabled by feature flag.
-    if settings.hybrid_prefer_gemini and (settings.gemini_api_key or "").strip():
-        try:
-            g_client = client._get_gemini()  # noqa: SLF001 - reusing configured SDK singleton
-            if g_client is not None:
-                from google.genai import types
+    # 1. Prefer Google Gemini directly when configured and enabled by feature flag
+    #    (skip when provider_order() already starts with Gemini so cooled keys are not tried twice).
+    if settings.hybrid_prefer_gemini and client.provider_order()[0] != "gemini":
+        gem_chain = client.gemini_key_chain()
+        if gem_chain:
+            from google.genai import types
 
-                resp = g_client.models.generate_content(
-                    model=settings.gemini_model,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=sys_prompt,
-                        response_mime_type="application/json",
-                        temperature=0.05,
-                    ),
-                )
-                parsed = extract_json_object(resp.text or "")
-                cleaned = screen_output(parsed, sys_prompt) if isinstance(parsed, dict) else {}
-                if cleaned:
-                    return cleaned, "gemini", settings.gemini_model, False
-        except Exception as exc:
-            logger.warning("Hybrid Gemini call failed (%s); trying unified LLM failover.", type(exc).__name__)
+            for g_idx, (slot_name, g_key) in enumerate(gem_chain):
+                g_client = client._get_gemini_sdk(g_key)  # noqa: SLF001 - reusing configured SDK singleton
+                if g_client is None:
+                    continue
+                try:
+                    resp = g_client.models.generate_content(
+                        model=settings.gemini_model,
+                        contents=user_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=sys_prompt,
+                            response_mime_type="application/json",
+                            temperature=0.05,
+                        ),
+                    )
+                    parsed = extract_json_object(resp.text or "")
+                    cleaned = screen_output(parsed, sys_prompt) if isinstance(parsed, dict) else {}
+                    if cleaned:
+                        _record_usage(
+                            "intake",
+                            provider="gemini",
+                            slot=slot_name,
+                            model=settings.gemini_model,
+                            backup_used=(g_idx > 0),
+                        )
+                        return cleaned, "gemini", settings.gemini_model, (g_idx > 0)
+                except Exception as exc:
+                    client._handle_provider_key_error("gemini", g_key, exc)  # noqa: SLF001
+                    logger.warning(
+                        "Hybrid Gemini call failed for slot=%s (%s); failing over.",
+                        slot_name,
+                        type(exc).__name__,
+                    )
 
-    # 2. Unified failover (Groq -> OpenRouter -> Gemini) via existing LLM client.
+    # 2. Unified failover (provider_order() across Gemini/Groq/OpenRouter) via existing LLM client.
     try:
         parsed, used_model = client.generate_json(
             HYBRID_GEMINI_SYSTEM_PROMPT,
             user_prompt,
-            agent_name="intake",
+            agent="intake",
             temperature=0.05,
             max_tokens=1100,
         )

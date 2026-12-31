@@ -30,6 +30,7 @@ from app.services.multi_issue_extractor import combine_required_fields, extract_
 from app.services.missing_information import MissingInformationError, pending_fields, submit_answers
 from app.services.orchestrator import (
     OrchestrationError,
+    _RESTRICTED_PLACEHOLDER,
     add_issue_to_grievance,
     apply_orchestration_policy,
     orchestration_policy_history,
@@ -260,17 +261,22 @@ def _find_ticket_by_idempotency_key(db: Session, user_id: str, idempotency_key: 
     return None
 
 
-def _adapt_work_order(wo: dict[str, Any], wo_model_map: dict[str, WorkOrder]) -> dict[str, Any]:
+def _adapt_work_order(
+    wo: dict[str, Any],
+    wo_model_map: dict[str, WorkOrder],
+    wo_task_type_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
     sla = wo.get("sla") if isinstance(wo.get("sla"), dict) else {}
     waiting = wo.get("waiting_for") if isinstance(wo.get("waiting_for"), list) else []
     model = wo_model_map.get(str(wo.get("work_order_id") or ""))
+    task_types = wo_task_type_map or {}
     blocked_by = [
         {
             "work_order_id": str(b.get("work_order_id") or ""),
             "department": str(b.get("department") or ""),
             "task_type": str(
                 b.get("task_type")
-                or (wo_model_map[b["work_order_id"]].task_type if b.get("work_order_id") in wo_model_map else "")
+                or task_types.get(str(b.get("work_order_id") or ""))
                 or "TASK"
             ),
         }
@@ -291,11 +297,16 @@ def _adapt_work_order(wo: dict[str, Any], wo_model_map: dict[str, WorkOrder]) ->
     }
 
 
-def _adapt_bundle(db: Session, ticket: Ticket, raw: dict[str, Any]) -> dict[str, Any]:
+def _adapt_bundle(db: Session, ticket: Ticket, raw: dict[str, Any], *, actor_role: str = "") -> dict[str, Any]:
     """Enrich service orchestration bundle so it matches frontend `OrchestrationBundle` verbatim."""
     wo_rows = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
     wo_model_map = {w.work_order_id: w for w in wo_rows}
-    adapted_wos = [_adapt_work_order(w, wo_model_map) for w in (raw.get("work_orders") or [])]
+    wo_task_type_map = {
+        str(w.get("work_order_id") or ""): str(w.get("task_type") or "")
+        for w in (raw.get("work_orders") or [])
+        if isinstance(w, dict)
+    }
+    adapted_wos = [_adapt_work_order(w, wo_model_map, wo_task_type_map) for w in (raw.get("work_orders") or [])]
 
     lead_dept_id = raw.get("lead_department_id") or ticket.lead_department_id or ticket.department_id
     lead_dept_name: str | None = ticket.department
@@ -346,13 +357,15 @@ def _adapt_bundle(db: Session, ticket: Ticket, raw: dict[str, Any]) -> dict[str,
     snap = ticket.analysis_snapshot_json if isinstance(ticket.analysis_snapshot_json, dict) else {}
     collected = snap.get("collected_fields") if isinstance(snap.get("collected_fields"), dict) else {}
     active_policy = get_active_orchestration_policy(db)
+    effective_role = str(actor_role or raw.get("actor_role") or "").strip().lower()
     is_restricted_dept_view = bool(
-        (raw.get("sensitive") or raw.get("restricted")) and str(raw.get("actor_role") or "") == "department"
+        (raw.get("sensitive") or raw.get("restricted") or ticket.identity_hiding)
+        and effective_role == Role.DEPARTMENT.value
     )
     visible_issues = (
         [
             i for i in (raw.get("issues") or [])
-            if isinstance(i, dict) and str(i.get("category") or "") not in {"[Restricted]", ""}
+            if isinstance(i, dict) and str(i.get("category") or "") not in {_RESTRICTED_PLACEHOLDER, "[Restricted]", ""}
         ]
         if is_restricted_dept_view
         else [i for i in (raw.get("issues") or []) if isinstance(i, dict)]
@@ -568,7 +581,7 @@ def submit_orchestrated_grievance(
         if replayed is not None:
             response.status_code = status.HTTP_200_OK
             raw = get_orchestration_bundle(db, replayed, actor_role=user.role, actor_dept_id=user.department_id)
-            adapted = _adapt_bundle(db, replayed, raw)
+            adapted = _adapt_bundle(db, replayed, raw, actor_role=user.role)
             adapted["created"] = False
             adapted["idempotent_replay"] = True
             return adapted
@@ -605,7 +618,7 @@ def submit_orchestrated_grievance(
 
     is_created = bool(raw.get("created"))
     response.status_code = status.HTTP_201_CREATED if is_created else status.HTTP_200_OK
-    adapted = _adapt_bundle(db, ticket, raw) if ticket is not None else raw
+    adapted = _adapt_bundle(db, ticket, raw, actor_role=user.role) if ticket is not None else raw
     adapted["created"] = is_created
     adapted["idempotent_replay"] = bool(raw.get("idempotent_replay"))
     if "extraction" in raw:
@@ -628,7 +641,7 @@ def get_grievance_orchestration(
     ticket = _get_ticket_or_404(db, ticket_id)
     _enforce_ticket_read_access(db, ticket, user)
     raw = get_orchestration_bundle(db, ticket, actor_role=user.role, actor_dept_id=user.department_id)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 @router.get("/grievances/{ticket_id}/work-orders")
@@ -641,7 +654,7 @@ def get_grievance_work_orders(
     ticket = _get_ticket_or_404(db, ticket_id)
     _enforce_ticket_read_access(db, ticket, user)
     raw = get_orchestration_bundle(db, ticket, actor_role=user.role, actor_dept_id=user.department_id)
-    adapted = _adapt_bundle(db, ticket, raw)
+    adapted = _adapt_bundle(db, ticket, raw, actor_role=user.role)
     return {
         "ticket_id": adapted["ticket_id"],
         "orchestration_status": adapted["orchestration_status"],
@@ -662,6 +675,8 @@ def get_missing_information(
 ) -> dict[str, Any]:
     ticket = _get_ticket_or_404(db, ticket_id)
     _enforce_ticket_read_access(db, ticket, user)
+    if _is_sensitive_ticket(ticket) and str(user.role or "").strip().lower() == Role.DEPARTMENT.value:
+        return {"ticket_id": ticket_id, "fields": []}
     return {"ticket_id": ticket_id, "fields": pending_fields(db, ticket)}
 
 
@@ -693,7 +708,7 @@ def get_grievance_dependencies(
     ticket = _get_ticket_or_404(db, ticket_id)
     _enforce_ticket_read_access(db, ticket, user)
     raw = get_orchestration_bundle(db, ticket, actor_role=user.role, actor_dept_id=user.department_id)
-    adapted = _adapt_bundle(db, ticket, raw)
+    adapted = _adapt_bundle(db, ticket, raw, actor_role=user.role)
     nodes = [
         {
             "id": w["work_order_id"],
@@ -747,7 +762,7 @@ def approve_grievance_routing(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 @router.post("/grievances/{ticket_id}/issues", status_code=status.HTTP_201_CREATED)
@@ -774,7 +789,7 @@ def add_grievance_issue_endpoint(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 @router.post("/grievances/{ticket_id}/simulate")
@@ -788,12 +803,20 @@ def simulate_grievance_orchestration(
     ticket = _get_ticket_or_404(db, ticket_id)
     _enforce_ticket_read_access(db, ticket, user)
     sim = simulate_orchestration(db, ticket, body.completed_work_order_ids)
+    role = str(user.role or "").strip().lower()
+    mask_siblings = role == Role.DEPARTMENT.value and _is_sensitive_ticket(ticket)
     tasks = []
     for t in sim.get("tasks") or []:
         waiting_details = list(t.get("waiting_for") or [])
+        masked = mask_siblings and t.get("department_id") != user.department_id
         tasks.append({
             **t,
-            "title": f"{t.get('department', '')} — {str(t.get('task_type') or '').replace('_', ' ').title()}".strip(" —"),
+            "task_type": "RESTRICTED" if masked else t.get("task_type"),
+            "title": (
+                f"{t.get('department', '')} — RESTRICTED".strip(" —")
+                if masked
+                else f"{t.get('department', '')} — {str(t.get('task_type') or '').replace('_', ' ').title()}".strip(" —")
+            ),
             "waiting_for": [
                 f"{w.get('work_order_id')} ({w.get('department')})" if isinstance(w, dict) else str(w)
                 for w in waiting_details
@@ -825,7 +848,7 @@ def close_grievance_endpoint(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 # ---------------------------------------------------------------------------
@@ -859,7 +882,7 @@ def assign_work_order_endpoint(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 @router.patch("/work-orders/{work_order_id}/status")
@@ -902,7 +925,7 @@ def update_work_order_status_endpoint(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 @router.post("/work-orders/{work_order_id}/evidence", status_code=status.HTTP_201_CREATED)
@@ -929,7 +952,7 @@ def upload_work_order_evidence_endpoint(
     db.refresh(ticket)
     return {
         "evidence": res["evidence"],
-        "orchestration": _adapt_bundle(db, ticket, res["orchestration"]),
+        "orchestration": _adapt_bundle(db, ticket, res["orchestration"], actor_role=user.role),
     }
 
 
@@ -955,7 +978,7 @@ def verify_work_order_endpoint(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 @router.post("/work-orders/{work_order_id}/reopen")
@@ -985,7 +1008,7 @@ def reopen_work_order_endpoint(
     except OrchestrationError as exc:
         _raise_http(exc)
     db.refresh(ticket)
-    return _adapt_bundle(db, ticket, raw)
+    return _adapt_bundle(db, ticket, raw, actor_role=user.role)
 
 
 # ---------------------------------------------------------------------------

@@ -88,8 +88,8 @@ export const OfficerHierarchyPanel: React.FC<{ departments: Department[] }> = ({
       <Card padding="md" className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2"><h2 className="m-0 flex items-center gap-2 text-base font-semibold"><GitBranch className="h-4 w-4" aria-hidden="true" /> Escalation hierarchy v{hierarchy.data?.version ?? 0}</h2>
           <Button size="sm" loading={saveHierarchy.isPending} onClick={() => saveHierarchy.mutate()} icon={<Save className="h-4 w-4" aria-hidden="true" />}>Save version</Button></div>
-        {hierarchy.isError && <p role="alert" className="m-0 text-sm text-danger">{getApiErrorMessage(hierarchy.error, 'Could not load hierarchy')}</p>}
-        {levels.map((level, index) => <div key={`${index}-${level.label}`} className="grid gap-2 rounded-lg border border-line p-3 md:grid-cols-[1fr_1fr_1fr_120px_auto]">
+        {hierarchy.isError && <p role="alert" className="m-0 text-sm text-block">{getApiErrorMessage(hierarchy.error, 'Could not load hierarchy')}</p>}
+        {levels.map((level, index) => <div key={index} className="grid gap-2 rounded-lg border border-line p-3 md:grid-cols-[1fr_1fr_1fr_120px_auto]">
           <Input label={`Level ${index + 1} label`} value={level.label} onChange={(event) => patchLevel(index, { label: event.target.value })} />
           <Select label="Eligible role" value={level.role} onChange={(event) => patchLevel(index, { role: event.target.value as HierarchyRole })}>
             <option value="department">Department officer</option><option value="officer">Officer</option><option value="supervisor">Supervisor</option><option value="sensitive_cell">Sensitive cell</option><option value="admin">Administrator</option>
@@ -104,7 +104,8 @@ export const OfficerHierarchyPanel: React.FC<{ departments: Department[] }> = ({
 
       <Card padding="md" className="flex flex-col gap-3">
         <h2 className="m-0 flex items-center gap-2 text-base font-semibold"><Users className="h-4 w-4" aria-hidden="true" /> Availability and assignment capacity</h2>
-        {(officers.data ?? []).length === 0 ? <p className="m-0 text-sm text-muted">No active department officer accounts found.</p> : (officers.data ?? []).map((officer) => {
+        {officers.isError && <p role="alert" className="m-0 text-sm text-block">{getApiErrorMessage(officers.error, 'Could not load department officers')}</p>}
+        {officers.isLoading ? <p className="m-0 text-sm text-muted">Loading officers…</p> : !officers.isError && (officers.data ?? []).length === 0 ? <p className="m-0 text-sm text-muted">No active department officer accounts found.</p> : (officers.data ?? []).map((officer) => {
           const draft = drafts[officer.user_id] ?? { availability: officer.availability, max_active_tasks: String(officer.max_active_tasks), skills: '', jurisdictions: '' };
           return <div key={officer.user_id} className="grid gap-2 rounded-lg border border-line p-3 md:grid-cols-[1fr_150px_120px_1fr_1fr_auto]">
             <div className="self-end pb-2"><strong>{officer.name}</strong><div className="text-xs text-muted">{officer.user_id} · {officer.active_task_count ?? 0} active tasks</div></div>

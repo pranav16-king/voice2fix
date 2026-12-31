@@ -189,7 +189,18 @@ def format_voice_ticket(
     multi_dept_bundle: dict[str, Any] | None = None,
 ) -> str:
     lk = _norm_lang(lang)
+    restricted = bool(
+        getattr(ticket, "restricted", False)
+        or getattr(ticket, "sensitive", False)
+        or getattr(ticket, "identity_hiding", False)
+    )
     st = sanitize_for_speech(str(ticket.status or "RECEIVED").replace("_", " ").lower())
+    if restricted:
+        return {
+            "mr": f"तक्रार {ticket.ticket_id} सध्या {st} स्थितीत आहे. सुरक्षिततेसाठी तपशील अॅपमध्ये तपासा.",
+            "hi": f"शिकायत {ticket.ticket_id} अभी {st} स्थिति में है। सुरक्षा कारणों से विवरण ऐप में देखें।",
+            "en": f"Grievance {ticket.ticket_id} is currently {st}. Protected details are hidden; please check the app.",
+        }[lk]
     dept = sanitize_for_speech(ticket.department or "concerned department")
     base = {
         "mr": f"तक्रार {ticket.ticket_id} सध्या {st} स्थितीत आहे. विभाग {dept}.",
@@ -201,7 +212,7 @@ def format_voice_ticket(
         count = len(multi_dept_bundle.get("work_orders") or [])
         base += f" Multi-department progress is {pct} percent across {count} linked tasks."
     elif timeline:
-        latest = sanitize_for_speech(getattr(timeline[0], "summary", None) or getattr(timeline[0], "action", None) or "")
+        latest = sanitize_for_speech(getattr(timeline[0], "reasoning", None) or getattr(timeline[0], "event_type", None) or "")
         if latest:
             base += f" Latest update: {latest}."
     return base

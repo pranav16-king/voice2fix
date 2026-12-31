@@ -130,26 +130,29 @@ def _format_created_reply(bundle: dict[str, Any], lang: str) -> str:
 
 def _format_missing_prompt(dept_names: list[str], questions: list[str], lang: str) -> str:
     dept_line = ", ".join(dept_names) if dept_names else "multiple departments"
-    q_lines = "\n".join(f"{idx}. {q}" for idx, q in enumerate(questions[:1], start=1))
+    shown = questions[:6]
+    q_lines = "\n".join(f"{idx}. {q}" for idx, q in enumerate(shown, start=1))
     if lang == "mr":
         return (
             f"🧩 *बहु-विभागीय तक्रार ओळखली*\n"
             f"संबंधित विभाग: *{dept_line}*\n\n"
-            f"सर्व विभागांसाठी फक्त खालील आवश्यक माहिती द्या:\n{q_lines}\n\n"
-            f"_एका वेळी एकच उत्तर द्या. रद्द करण्यासाठी *cancel* लिहा._"
+            f"सर्व विभागांसाठी फक्त खालील उर्वरित माहिती द्या:\n{q_lines}\n\n"
+            f"_सर्व उत्तरे एकाच मेसेजमध्ये किंवा एक-एक करून पाठवा. रद्द करण्यासाठी *cancel* लिहा._"
         )
     if lang == "hi":
         return (
             f"🧩 *बहु-विभागीय शिकायत पहचानी गई*\n"
             f"संबंधित विभाग: *{dept_line}*\n\n"
-            f"कृपया केवल यह आवश्यक जानकारी दें:\n{q_lines}\n\n"
-            f"_एक बार में एक उत्तर दें। रद्द करने के लिए *cancel* लिखें।_"
+            f"कृपया केवल ये शेष जानकारी दें:\n{q_lines}\n\n"
+            f"_सभी उत्तर एक ही संदेश में या एक-एक करके भेजें। रद्द करने के लिए *cancel* लिखें।_"
         )
+    label = "these remaining details" if len(shown) > 1 else "this required detail"
+    hint = "Reply in one message or one detail at a time." if len(shown) > 1 else "Reply with one answer."
     return (
         f"🧩 *Multi-Department Complaint Detected*\n"
         f"Involved departments: *{dept_line}*\n\n"
-        f"To register all tasks under one tracking ID, please share this required detail:\n{q_lines}\n\n"
-        f"_Reply with one answer. Type *cancel* to stop._"
+        f"To register all tasks under one tracking ID, please share {label}:\n{q_lines}\n\n"
+        f"_{hint} Type *cancel* to stop._"
     )
 
 
@@ -198,8 +201,8 @@ def try_handle_multi_dept_message(
             reply = f"This detail is required by the active policy. Reply with it or type *cancel* to stop.\n{question}"
             return reply, {_PENDING_KEY: pending}
 
-        combined_text = base_text
-        if awaiting and awaiting in prev_missing:
+        combined_text = f"{base_text}\n{clean}".strip()
+        if len(prev_missing) == 1 and awaiting and awaiting in prev_missing:
             definition = definitions.get(awaiting)
             if definition is not None:
                 answer, validation_error = check_value(definition, clean)
@@ -211,9 +214,22 @@ def try_handle_multi_dept_message(
                 provided_fields[awaiting] = answer
             else:
                 provided_fields[awaiting] = clean[:160]
-        else:
-            # Older pending sessions may predate the one-question-at-a-time state.
-            combined_text = f"{base_text}\n{clean}".strip()
+        elif awaiting and awaiting in definitions:
+            # Validate policy-defined single field when citizen replies specifically to it.
+            definition = definitions[awaiting]
+            extracted_multi = combine_required_fields(
+                issues, rules, existing_fields=provided_fields, text=combined_text,
+                field_definitions=policy.get("field_definitions") or [],
+            )
+            multi_hits = extracted_multi.get("provided_fields") or {}
+            if not any(k not in provided_fields for k in multi_hits):
+                answer, validation_error = check_value(definition, clean)
+                if validation_error:
+                    question = str(definition.get("question") or definition.get("description") or f"Please provide {definition.get('label') or awaiting}.")
+                    return f"{validation_error}\n{_format_missing_prompt(_dept_names_for_issues(db, issues, policy), [question], lang)}", {
+                        _PENDING_KEY: pending
+                    }
+                provided_fields[awaiting] = answer
 
         refreshed = combine_required_fields(
             issues, rules, existing_fields=provided_fields, text=combined_text,

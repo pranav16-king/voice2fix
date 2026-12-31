@@ -77,15 +77,13 @@ def all_cases() -> list[dict[str, Any]]:
 def blocks_resolution(ticket: Ticket) -> str | None:
     """Why this grievance may not be marked resolved yet. None when evidence is not in play."""
     versions = for_ticket(ticket.ticket_id)
-    if not versions:
-        if requests.has_open_evidence_request(ticket.ticket_id):
-            return f"'{ticket.ticket_id}' is waiting for the requested field verification evidence."
-        return None
     # One verdict per task (and one for evidence about the grievance as a whole): all must pass.
     for latest in _latest_by_task(versions).values():
         reason = _why_not_approved(ticket, latest)
         if reason:
             return reason
+    if requests.has_open_evidence_request(ticket.ticket_id):
+        return f"'{ticket.ticket_id}' is waiting for the requested field verification evidence."
     return None
 
 

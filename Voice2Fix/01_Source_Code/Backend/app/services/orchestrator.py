@@ -9,12 +9,15 @@ versioned policy migrations backed strictly by real MongoDB records.
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import re
 import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from app.core.audit import log_ai_audit, log_human_audit
 from app.core.mongo import next_sequence
@@ -1986,7 +1989,7 @@ def add_issue_to_grievance(db: Session, ticket: Ticket, payload: dict[str, Any],
         )
 
     normal_auto = bool((policy.get("routing") or {}).get("normal_auto_route", True))
-    sensitive_gate = bool(is_sensitive or ticket.sensitive or ticket.restricted or not normal_auto)
+    sensitive_gate = bool(is_sensitive or ticket.sensitive or ticket.restricted or ticket.identity_hiding or not normal_auto)
     snap = ticket.analysis_snapshot_json if isinstance(ticket.analysis_snapshot_json, dict) else {}
     collected = dict(snap.get("collected_fields") or {})
     missing = _missing_fields_for_wo(
@@ -2236,7 +2239,7 @@ def transition_work_order_status(
         raise OrchestrationError("Field departments cannot self-verify; submit PENDING_VERIFICATION for review.", 403)
 
     if cur == STATUS_PENDING_APPROVAL and target in {STATUS_READY, STATUS_BLOCKED, STATUS_AWAITING_INFORMATION}:
-        if actor_role not in (_SENSITIVE_ROLES if (ticket.sensitive or ticket.restricted) else _STAFF_ROLES):
+        if actor_role not in (_SENSITIVE_ROLES if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) else _STAFF_ROLES):
             raise OrchestrationError("Role is not authorized to release routing approval.", 403)
         wo.routing_approved = True
 
@@ -2262,6 +2265,15 @@ def transition_work_order_status(
                     ]
                 },
             )
+    if target == STATUS_VERIFIED:
+        flow = task_engine.load(ticket.ticket_id) or {}
+        linked_task = next((t for t in flow.get("tasks", []) if t.get("work_order_id") == wo.work_order_id), None)
+        if linked_task is not None:
+            from app.services.field_verification import blocks_task
+
+            blocked_ev = blocks_task(ticket, linked_task["task_id"])
+            if blocked_ev:
+                raise OrchestrationError(blocked_ev, 409)
 
     now = utc_now()
     wo.status = target
@@ -2439,6 +2451,14 @@ def verify_work_order(
                 409,
                 details={"unmet_dependencies": [d.predecessor_id for d in unmet]},
             )
+        flow = task_engine.load(ticket.ticket_id) or {}
+        linked_task = next((t for t in flow.get("tasks", []) if t.get("work_order_id") == wo.work_order_id), None)
+        if linked_task is not None:
+            from app.services.field_verification import blocks_task
+
+            blocked_ev = blocks_task(ticket, linked_task["task_id"])
+            if blocked_ev:
+                raise OrchestrationError(blocked_ev, 409)
 
     now = utc_now()
     if evidence_id:
@@ -2570,7 +2590,7 @@ def reopen_work_order(db: Session, wo: WorkOrder, *, actor: User, reason: str) -
 
     ticket.reopen_count = int(ticket.reopen_count or 0) + 1
     ticket.orchestration_status = STATUS_REOPENED
-    if ticket.status == "CLOSED":
+    if ticket.status in {"CLOSED", "CLOSED_AUTO", "RESOLVED", "RESOLVED_PENDING_CITIZEN"}:
         ticket.status = STATUS_REOPENED
     ticket.last_actor = _audit_actor_type(actor_role)
     ticket.updated_at = now
@@ -2643,6 +2663,13 @@ def close_parent_grievance(
     wo_by_id = {w.work_order_id: w for w in wos}
     now = utc_now()
 
+    from app.services.tasks import has_incomplete_tasks
+    from app.services.field_verification import blocks_resolution
+
+    blocked_ev = blocks_resolution(ticket)
+    if blocked_ev:
+        raise OrchestrationError(blocked_ev, 409)
+
     waived_ids: list[str] = []
     if waive_work_order_ids:
         clean_waive, _ = redact_text((waive_reason or note or "").strip())
@@ -2652,6 +2679,8 @@ def close_parent_grievance(
             target_wo = wo_by_id.get(str(wid).strip())
             if target_wo is None:
                 raise OrchestrationError(f"Work order '{wid}' does not belong to grievance '{ticket.ticket_id}'.", 404)
+            if _norm_status(target_wo) == STATUS_VERIFIED:
+                raise OrchestrationError(f"Cannot waive already-VERIFIED work order '{target_wo.work_order_id}'.", 409)
             target_wo.status = STATUS_CANCELLED
             target_wo.waived_reason = clean_waive[:500]
             target_wo.notes = _append_note(target_wo.notes, f"Waived at closure: {clean_waive}")
@@ -2679,18 +2708,12 @@ def close_parent_grievance(
             details={"blocking_work_orders": blocking_details},
         )
 
-    from app.services.tasks import has_incomplete_tasks
-    from app.services.field_verification import blocks_resolution
-
     work_order_bridge.sync(db, ticket.ticket_id)  # waivers above must reach the tasks first
     if has_incomplete_tasks(ticket.ticket_id):
         raise OrchestrationError(
             f"Cannot close grievance '{ticket.ticket_id}'; incomplete coordinated departmental tasks remain.",
             409,
         )
-    blocked_ev = blocks_resolution(ticket)
-    if blocked_ev:
-        raise OrchestrationError(blocked_ev, 409)
 
     clean_res, _ = redact_text((resolution_text or note or "").strip())
     work_order_bridge.approve_on_close(db, ticket, actor=actor, note=clean_res or "All departmental work verified.")
@@ -2962,7 +2985,10 @@ def _plan_policy_changes(db: Session, new_policy: dict[str, Any]) -> dict[str, A
             cur_due_at = coerce_utc_datetime(wo.due_at)
             cur_sla_hours = int(wo.sla_hours) if wo.sla_hours is not None else None
 
-            dept_changed = target_dept.department_id != wo.department_id
+            wo_is_sensitive = bool(
+                iss.is_sensitive if iss is not None else (ticket.sensitive or ticket.restricted or ticket.identity_hiding)
+            )
+            dept_changed = target_dept.department_id != wo.department_id and not wo_is_sensitive
             sla_changed = (
                 cur_sla_hours != new_sla_hours
                 or cur_due_at is None
@@ -3210,7 +3236,7 @@ def _plan_ticket_change(db, new_policy, ticket, ops, changes, affected) -> None:
     created = coerce_utc_datetime(ticket.created_at) or utc_now()
     due = _due(created, hours, coerce_utc_datetime(ticket.sla_deadline))
     # a restricted grievance stays with the cell that holds it
-    move = dept.department_id != ticket.department_id and not (ticket.sensitive or ticket.restricted)
+    move = dept.department_id != ticket.department_id and not (ticket.sensitive or ticket.restricted or ticket.identity_hiding)
     if not (due or move):
         return
     diff: dict[str, Any] = {"ticket_id": ticket.ticket_id}
@@ -3235,7 +3261,7 @@ def _plan_task_changes(db, new_policy, ticket, ops, changes, affected) -> None:
         dept, hours = target
         created = datetime.fromisoformat(task["created_at"])
         due = _due(created, hours, datetime.fromisoformat(task["deadline"]))
-        move = dept.department_id != task["department_id"] and not (ticket.sensitive or ticket.restricted)
+        move = dept.department_id != task["department_id"] and not (ticket.sensitive or ticket.restricted or ticket.identity_hiding)
         if not (due or move):
             continue
         diff: dict[str, Any] = {"ticket_id": ticket.ticket_id, "task_id": task["task_id"]}
@@ -3324,6 +3350,8 @@ def apply_orchestration_policy(
         if wo is None:
             continue
         if op["department_id"] is not None:
+            if wo.department_id != op["department_id"]:
+                wo.assignee_id = None
             wo.department_id = op["department_id"]
             wo.department = op["department_name"]
         if op["sla_hours"] is not None:
@@ -3515,17 +3543,18 @@ def simulate_orchestration(
     }
 
 
-def _serialize_evidence(ev: WorkOrderEvidence, *, masked: bool = False) -> dict[str, Any]:
+def _serialize_evidence(ev: WorkOrderEvidence, *, masked: bool = False, hide_internal: bool = False) -> dict[str, Any]:
+    redact_actor = masked or hide_internal
     return {
         "evidence_id": ev.evidence_id,
         "work_order_id": ev.work_order_id,
         "grievance_id": ev.grievance_id,
         "evidence_type": ev.evidence_type,
         "file_url": _RESTRICTED_PLACEHOLDER if masked else ev.file_url,
-        "notes": _RESTRICTED_PLACEHOLDER if masked else ev.notes,
+        "notes": _RESTRICTED_PLACEHOLDER if masked else ("" if hide_internal else ev.notes),
         "verification_status": ev.verification_status,
-        "uploaded_by": ev.uploaded_by,
-        "verified_by": ev.verified_by,
+        "uploaded_by": None if redact_actor else ev.uploaded_by,
+        "verified_by": None if redact_actor else ev.verified_by,
         "verified_at": _iso(ev.verified_at),
         "created_at": _iso(ev.created_at),
     }
@@ -3569,20 +3598,23 @@ def get_orchestration_bundle(
         w.issue_id for w in wos if actor_dept_id and w.department_id == actor_dept_id and w.issue_id
     }
 
+    is_ticket_restricted = bool(ticket.sensitive or ticket.restricted or ticket.identity_hiding)
+    any_issue_sensitive = any(iss.is_sensitive for iss in issues)
+
     def _mask_wo(w: WorkOrder) -> bool:
         if role != "department":
             return False
         if actor_dept_id and w.department_id == actor_dept_id:
             return False
         iss = issues_by_id.get(w.issue_id or "")
-        return bool(ticket.sensitive or ticket.restricted or (iss and iss.is_sensitive))
+        return bool(is_ticket_restricted or (iss and iss.is_sensitive))
 
     def _mask_issue(iss: GrievanceIssue) -> bool:
         if role != "department":
             return False
         if iss.issue_id in own_dept_issue_ids:
             return False
-        return bool(ticket.sensitive or ticket.restricted or iss.is_sensitive)
+        return bool(is_ticket_restricted or iss.is_sensitive)
 
     pred_map: dict[str, list[dict[str, Any]]] = {}
     for w in wos:
@@ -3592,10 +3624,12 @@ def get_orchestration_bundle(
                 continue
             pred = wo_by_id.get(dep.predecessor_id)
             if pred is not None and not _dependency_satisfied(_norm_status(pred), dep.release_condition):
+                pred_masked = _mask_wo(pred)
                 waiting.append({
                     "work_order_id": pred.work_order_id,
                     "department_id": pred.department_id,
                     "department": pred.department,
+                    "task_type": "RESTRICTED" if pred_masked else pred.task_type,
                     "dependency_type": dep.dependency_type,
                     "release_condition": dep.release_condition,
                     "status": _norm_status(pred),
@@ -3609,7 +3643,7 @@ def get_orchestration_bundle(
             "issue_id": iss.issue_id,
             "issue_code": iss.issue_code,
             "grievance_id": iss.grievance_id,
-            "issue_key": iss.issue_key,
+            "issue_key": _RESTRICTED_PLACEHOLDER if masked else iss.issue_key,
             "category_id": _RESTRICTED_PLACEHOLDER if masked else iss.category_id,
             "category": _RESTRICTED_PLACEHOLDER if masked else iss.category,
             "description": _RESTRICTED_PLACEHOLDER if masked else iss.description,
@@ -3657,7 +3691,7 @@ def get_orchestration_bundle(
 
         masked = _mask_wo(w)
         iss = issues_by_id.get(w.issue_id or "")
-        wo_evs = [_serialize_evidence(e, masked=masked) for e in ev_by_wo.get(w.work_order_id, [])]
+        wo_evs = [_serialize_evidence(e, masked=masked, hide_internal=(role == "citizen")) for e in ev_by_wo.get(w.work_order_id, [])]
         serialized_evs.extend(wo_evs)
         serialized_wos.append({
             "work_order_id": w.work_order_id,
@@ -3668,15 +3702,15 @@ def get_orchestration_bundle(
             "category_id": _RESTRICTED_PLACEHOLDER if masked else (iss.category_id if iss else None),
             "department_id": w.department_id,
             "department": w.department,
-            "assignee_id": None if role == "citizen" else w.assignee_id,
+            "assignee_id": None if (role == "citizen" or masked) else w.assignee_id,
             "task_type": "RESTRICTED" if masked else w.task_type,
             "status": norm,
             "raw_status": w.status,
             "is_mandatory": _is_mandatory(w),
             "routing_approved": _is_routing_approved(w),
             "source_context": _RESTRICTED_PLACEHOLDER if masked else w.source_context,
-            "notes": _RESTRICTED_PLACEHOLDER if masked else w.notes,
-            "waived_reason": _RESTRICTED_PLACEHOLDER if masked else w.waived_reason,
+            "notes": _RESTRICTED_PLACEHOLDER if masked else ("" if role == "citizen" else w.notes),
+            "waived_reason": _RESTRICTED_PLACEHOLDER if masked else (None if role == "citizen" else w.waived_reason),
             "before_photo_url": _RESTRICTED_PLACEHOLDER if masked else w.before_photo_url,
             "after_photo_url": _RESTRICTED_PLACEHOLDER if masked else w.after_photo_url,
             "policy_version": w.policy_version,
@@ -3747,12 +3781,16 @@ def get_orchestration_bundle(
                 "status_from": r.status_from,
                 "status_to": r.status_to,
                 "actor": r.actor,
-                "actor_id": None if role == "citizen" else r.actor_id,
-                "actor_role": r.actor_role,
+                "actor_id": None if (role == "citizen" or (role == "department" and (is_ticket_restricted or any_issue_sensitive))) else r.actor_id,
+                "actor_role": None if role == "citizen" else r.actor_role,
                 "model": r.model,
                 "confidence": r.confidence,
-                "reasoning": _RESTRICTED_PLACEHOLDER if (role == "department" and (ticket.sensitive or ticket.restricted)) else r.reasoning,
-                "details": {} if (role == "department" and (ticket.sensitive or ticket.restricted)) else (r.details_json or {}),
+                "reasoning": (
+                    _RESTRICTED_PLACEHOLDER
+                    if (role == "department" and (is_ticket_restricted or any_issue_sensitive))
+                    else (str(r.event_type or "").replace("_", " ").title() if role == "citizen" else r.reasoning)
+                ),
+                "details": {} if (role == "citizen" or (role == "department" and (is_ticket_restricted or any_issue_sensitive))) else (r.details_json or {}),
                 "created_at": _iso(r.created_at),
             }
             for r in timeline_rows

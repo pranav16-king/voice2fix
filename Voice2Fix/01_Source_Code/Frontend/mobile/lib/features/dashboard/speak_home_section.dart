@@ -23,13 +23,17 @@ class _SpeakHeroState extends State<SpeakHero>
     vsync: this,
     duration: const Duration(milliseconds: 1600),
   );
+  bool _hasPulsed = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // Two quiet pulses, not an endless loop: easier on the eyes and battery.
     // Skipped entirely when the phone asks for reduced motion.
-    if (!MediaQuery.disableAnimationsOf(context) && !_pulse.isAnimating) {
+    if (!_hasPulsed &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        !_pulse.isAnimating) {
+      _hasPulsed = true;
       _pulse.repeat(count: 2);
     }
   }
@@ -154,7 +158,7 @@ class ChannelGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasWhatsApp = whatsAppNumber.isNotEmpty;
+    final hasWhatsApp = whatsAppNumber.replaceAll(RegExp(r'\D'), '').isNotEmpty;
     final channels = <({
       IconData icon,
       String label,

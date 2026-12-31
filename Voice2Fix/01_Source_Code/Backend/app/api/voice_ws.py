@@ -172,175 +172,178 @@ async def stream_stt_websocket(websocket: WebSocket) -> None:
         await websocket.close(code=4429)
         return
 
-    language = _normalize_ws_lang(auth_msg.get("language"))
-    pause_ms = max(450, min(2800, int(auth_msg.get("pause_ms") or settings.voice_stt_silence_ms or 900)))
-    max_turn_bytes = int(settings.voice_max_turn_seconds) * SAMPLE_RATE * 2
-    vad = SileroVADSession(sample_rate=SAMPLE_RATE)
-    pending_pcm = bytearray()
-    pre_roll: deque[bytes] = deque()
-    pre_roll_bytes = 0
-    utterance = bytearray()
-    in_speech = False
-    onset_streak = 0
-    voiced_frames = 0
-    quiet_frames = 0
-    turn_id = 1
-    last_partial_at = 0.0
-    last_partial_len = 0
+    closed = False
     partial_task: asyncio.Task[None] | None = None
     final_tasks: set[asyncio.Task[None]] = set()
-    closed = False
-
-    def cancel_partial() -> None:
-        nonlocal partial_task
-        if partial_task is not None and not partial_task.done():
-            partial_task.cancel()
-        partial_task = None
-
-    def reset_buffer(*, bump_turn: bool = False) -> None:
-        nonlocal in_speech, onset_streak, voiced_frames, quiet_frames, pre_roll_bytes, turn_id
-        nonlocal last_partial_at, last_partial_len
-        cancel_partial()
-        utterance.clear()
-        pre_roll.clear()
+    try:
+        language = _normalize_ws_lang(auth_msg.get("language"))
+        try:
+            pause_ms = max(450, min(2800, int(auth_msg.get("pause_ms") or settings.voice_stt_silence_ms or 900)))
+        except (TypeError, ValueError):
+            pause_ms = max(450, min(2800, int(settings.voice_stt_silence_ms or 900)))
+        max_turn_bytes = int(settings.voice_max_turn_seconds) * SAMPLE_RATE * 2
+        vad = SileroVADSession(sample_rate=SAMPLE_RATE)
+        pending_pcm = bytearray()
+        pre_roll: deque[bytes] = deque()
         pre_roll_bytes = 0
-        pending_pcm.clear()
+        utterance = bytearray()
         in_speech = False
         onset_streak = 0
         voiced_frames = 0
         quiet_frames = 0
+        turn_id = 1
         last_partial_at = 0.0
         last_partial_len = 0
-        vad.reset()
-        if bump_turn:
-            turn_id += 1
 
-    async def run_partial(snapshot_pcm: bytes, expected_turn: int, req_lang: str) -> None:
-        if len(snapshot_pcm) < _MIN_PARTIAL_BYTES:
-            return
-        db = get_session_factory()()
-        try:
-            adapter = GroqWhisperSTT(db=db)
-            hyp = await adapter.transcribe_utterance(
-                _pcm_to_wav(snapshot_pcm),
-                filename="partial.wav",
-                language=req_lang,
-                mode="fast",
-                preprocess=False,
-                is_final=False,
-            )
-            if closed or expected_turn != turn_id or not in_speech:
+        def cancel_partial() -> None:
+            nonlocal partial_task
+            if partial_task is not None and not partial_task.done():
+                partial_task.cancel()
+            partial_task = None
+
+        def reset_buffer(*, bump_turn: bool = False) -> None:
+            nonlocal in_speech, onset_streak, voiced_frames, quiet_frames, pre_roll_bytes, turn_id
+            nonlocal last_partial_at, last_partial_len
+            cancel_partial()
+            utterance.clear()
+            pre_roll.clear()
+            pre_roll_bytes = 0
+            pending_pcm.clear()
+            in_speech = False
+            onset_streak = 0
+            voiced_frames = 0
+            quiet_frames = 0
+            last_partial_at = 0.0
+            last_partial_len = 0
+            vad.reset()
+            if bump_turn:
+                turn_id += 1
+
+        async def run_partial(snapshot_pcm: bytes, expected_turn: int, req_lang: str) -> None:
+            if len(snapshot_pcm) < _MIN_PARTIAL_BYTES:
                 return
-            if hyp.text and not hyp.error:
+            db = get_session_factory()()
+            try:
+                adapter = GroqWhisperSTT(db=db)
+                hyp = await adapter.transcribe_utterance(
+                    _pcm_to_wav(snapshot_pcm),
+                    filename="partial.wav",
+                    language=req_lang,
+                    mode="fast",
+                    preprocess=False,
+                    is_final=False,
+                )
+                if closed or expected_turn != turn_id or not in_speech:
+                    return
+                if hyp.text and not hyp.error:
+                    await send_event(
+                        "stt.partial",
+                        turn_id=expected_turn,
+                        text=hyp.text,
+                        language=hyp.language,
+                        confidence=hyp.confidence,
+                        model=hyp.model,
+                        latency_ms=hyp.latency_ms,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("WS STT partial skipped (%s)", type(exc).__name__)
+            finally:
+                db.close()
+
+        async def run_final(snapshot_pcm: bytes, expected_turn: int, req_lang: str, force_reason: str) -> None:
+            if len(snapshot_pcm) < _MIN_FINAL_BYTES:
                 await send_event(
-                    "stt.partial",
+                    "stt.final",
+                    turn_id=expected_turn,
+                    text="",
+                    verbatim_transcript="",
+                    normalized_text="",
+                    corrections=[],
+                    language=req_lang if req_lang != "auto" else "unknown",
+                    is_final=True,
+                    no_speech=True,
+                    reason=force_reason,
+                )
+                return
+            db = get_session_factory()()
+            try:
+                adapter = GroqWhisperSTT(db=db)
+                hyp = await adapter.transcribe_utterance(
+                    _pcm_to_wav(snapshot_pcm),
+                    filename="utterance.wav",
+                    language=req_lang,
+                    mode="accuracy",
+                    preprocess=True,
+                    is_final=True,
+                )
+                if closed or expected_turn < turn_id - 2:
+                    return
+                await send_event(
+                    "stt.final",
                     turn_id=expected_turn,
                     text=hyp.text,
+                    verbatim_transcript=hyp.verbatim_text if hyp.verbatim_text is not None else hyp.text,
+                    normalized_text=hyp.normalized_text if hyp.normalized_text is not None else hyp.text,
+                    corrections=list(hyp.corrections),
                     language=hyp.language,
                     confidence=hyp.confidence,
+                    language_confidence=hyp.language_confidence,
+                    is_final=True,
+                    no_speech=not hyp.text and not hyp.error,
+                    needs_clarification=hyp.needs_clarification,
+                    clarification_reasons=list(hyp.clarification_reasons),
+                    snr_db=hyp.snr_db,
+                    speech_ratio=hyp.speech_ratio,
+                    vad_has_speech=hyp.vad_has_speech,
+                    vad_engine=hyp.vad_engine,
+                    denoised=hyp.denoised,
+                    audio_rescue_used=hyp.audio_rescue_used,
+                    provider=hyp.provider,
                     model=hyp.model,
                     latency_ms=hyp.latency_ms,
+                    fallback_used=hyp.fallback_used,
+                    error=hyp.error,
+                    reason=force_reason,
                 )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.debug("WS STT partial skipped (%s)", type(exc).__name__)
-        finally:
-            db.close()
+            except AudioValidationError as exc:
+                await send_event("error", turn_id=expected_turn, code="invalid_audio", detail=str(exc))
+            except TimeoutError:
+                await send_event("error", turn_id=expected_turn, code="timeout", detail="Speech recognition timed out.")
+            except STTUnavailableError:
+                await send_event("error", turn_id=expected_turn, code="unavailable", detail="Speech recognition unavailable.")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("WS STT final failed (%s)", type(exc).__name__)
+                await send_event("error", turn_id=expected_turn, code="internal", detail="Transcription failed.")
+            finally:
+                db.close()
 
-    async def run_final(snapshot_pcm: bytes, expected_turn: int, req_lang: str, force_reason: str) -> None:
-        if len(snapshot_pcm) < _MIN_FINAL_BYTES:
-            await send_event(
-                "stt.final",
-                turn_id=expected_turn,
-                text="",
-                verbatim_transcript="",
-                normalized_text="",
-                corrections=[],
-                language=req_lang if req_lang != "auto" else "unknown",
-                is_final=True,
-                no_speech=True,
-                reason=force_reason,
-            )
-            return
-        db = get_session_factory()()
-        try:
-            adapter = GroqWhisperSTT(db=db)
-            hyp = await adapter.transcribe_utterance(
-                _pcm_to_wav(snapshot_pcm),
-                filename="utterance.wav",
-                language=req_lang,
-                mode="accuracy",
-                preprocess=True,
-                is_final=True,
-            )
-            if closed or expected_turn < turn_id - 2:
+        def spawn_final(reason: str) -> None:
+            nonlocal turn_id
+            if not utterance:
                 return
-            await send_event(
-                "stt.final",
-                turn_id=expected_turn,
-                text=hyp.text,
-                verbatim_transcript=hyp.verbatim_text if hyp.verbatim_text is not None else hyp.text,
-                normalized_text=hyp.normalized_text if hyp.normalized_text is not None else hyp.text,
-                corrections=list(hyp.corrections),
-                language=hyp.language,
-                confidence=hyp.confidence,
-                language_confidence=hyp.language_confidence,
-                is_final=True,
-                no_speech=not hyp.text and not hyp.error,
-                needs_clarification=hyp.needs_clarification,
-                clarification_reasons=list(hyp.clarification_reasons),
-                snr_db=hyp.snr_db,
-                speech_ratio=hyp.speech_ratio,
-                vad_has_speech=hyp.vad_has_speech,
-                vad_engine=hyp.vad_engine,
-                denoised=hyp.denoised,
-                audio_rescue_used=hyp.audio_rescue_used,
-                provider=hyp.provider,
-                model=hyp.model,
-                latency_ms=hyp.latency_ms,
-                fallback_used=hyp.fallback_used,
-                error=hyp.error,
-                reason=force_reason,
-            )
-        except AudioValidationError as exc:
-            await send_event("error", turn_id=expected_turn, code="invalid_audio", detail=str(exc))
-        except TimeoutError:
-            await send_event("error", turn_id=expected_turn, code="timeout", detail="Speech recognition timed out.")
-        except STTUnavailableError:
-            await send_event("error", turn_id=expected_turn, code="unavailable", detail="Speech recognition unavailable.")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("WS STT final failed (%s)", type(exc).__name__)
-            await send_event("error", turn_id=expected_turn, code="internal", detail="Transcription failed.")
-        finally:
-            db.close()
+            cancel_partial()
+            snap = bytes(utterance)
+            finished_turn = turn_id
+            reset_buffer(bump_turn=True)
+            task = asyncio.create_task(run_final(snap, finished_turn, language, reason))
+            final_tasks.add(task)
+            task.add_done_callback(final_tasks.discard)
 
-    def spawn_final(reason: str) -> None:
-        nonlocal turn_id
-        if not utterance:
-            return
-        cancel_partial()
-        snap = bytes(utterance)
-        finished_turn = turn_id
-        reset_buffer(bump_turn=True)
-        task = asyncio.create_task(run_final(snap, finished_turn, language, reason))
-        final_tasks.add(task)
-        task.add_done_callback(final_tasks.discard)
+        await send_event(
+            "ready",
+            vad_engine="silero_onnx" if vad.is_onnx else "energy_fallback",
+            language=language,
+            pause_ms=pause_ms,
+            sample_rate=SAMPLE_RATE,
+            frame_bytes=_FRAME_BYTES,
+            mode=settings.voice_stt_mode,
+            streaming_partials=True,
+        )
 
-    await send_event(
-        "ready",
-        vad_engine="silero_onnx" if vad.is_onnx else "energy_fallback",
-        language=language,
-        pause_ms=pause_ms,
-        sample_rate=SAMPLE_RATE,
-        frame_bytes=_FRAME_BYTES,
-        mode=settings.voice_stt_mode,
-        streaming_partials=True,
-    )
-
-    try:
         while True:
             message = await websocket.receive()
             if message.get("type") == "websocket.disconnect":
@@ -446,11 +449,12 @@ async def stream_stt_websocket(websocket: WebSocket) -> None:
                     last_partial_at = now
                     last_partial_len = len(utterance)
                     partial_task = asyncio.create_task(run_partial(bytes(utterance), turn_id, language))
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         closed = True
-        cancel_partial()
+        if partial_task is not None and not partial_task.done():
+            partial_task.cancel()
         for t in list(final_tasks):
             t.cancel()
         _release_conn(user_id)

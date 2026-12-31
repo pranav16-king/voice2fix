@@ -118,14 +118,22 @@ def create_service_token(agent_name: str, *, expires_minutes: int = 60 * 24 * 30
 def decode_token(token: str) -> dict[str, Any]:
     """Decode and verify a PyJWT access or service token."""
     settings = get_settings()
-    return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    return jwt.decode(
+        token,
+        settings.jwt_secret,
+        algorithms=[settings.jwt_algorithm],
+        options={"require": ["exp", "sub", "type"]},
+    )
 
 
 def verify_service_token(token: str) -> dict[str, Any] | None:
     """Verify either a configured static agent token or a signed JWT service token."""
+    if not token:
+        return None
     settings = get_settings()
+    token_bytes = token.encode("utf-8")
     for agent_name, static_val in settings.agent_static_tokens().items():
-        if secrets.compare_digest(token, static_val):
+        if secrets.compare_digest(token_bytes, static_val.encode("utf-8")):
             return {
                 "sub": f"agent:{agent_name}",
                 "agent": agent_name,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import secrets
 import threading
 import time
@@ -14,7 +15,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
-from app.core.mongo_orm import Session
+from pymongo.errors import DuplicateKeyError
+from app.core.mongo_orm import DuplicateRecordError, Session
 
 from app.core.audit import log_human_audit
 from app.core.config import get_settings
@@ -266,21 +268,27 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
         if repo.find_by_mobile(body.mobile_number) is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
-        doc = repo.create_user(
-            {
-                "user_id": user_id,
-                "full_name": body.full_name,
-                "email": body.email,
-                "mobile_number": body.mobile_number,
-                "password_hash": pw_hash,
-                "role": "citizen",
-                "pseudonym": pseudonym,
-                "preferred_language": body.preferred_language,
-                "is_active": True,
-                "email_verified": False,
-                "token_version": 0,
-            }
-        )
+        try:
+            doc = repo.create_user(
+                {
+                    "user_id": user_id,
+                    "full_name": body.full_name,
+                    "email": body.email,
+                    "mobile_number": body.mobile_number,
+                    "password_hash": pw_hash,
+                    "role": "citizen",
+                    "pseudonym": pseudonym,
+                    "preferred_language": body.preferred_language,
+                    "is_active": True,
+                    "email_verified": False,
+                    "token_version": 0,
+                }
+            )
+        except (DuplicateKeyError, DuplicateRecordError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email or mobile number is already registered.",
+            ) from exc
         user = MongoAuthRepository.doc_to_user_model(doc)
         log_human_audit(
             db,
@@ -415,7 +423,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
         user_dept_id=user.department_id,
         role=body.role,
         role_portal=body.role_portal,
-        department_id=body.department_id,
+        department_id=body.department_id.strip().upper() if body.department_id else None,
     )
     log_human_audit(
         db,
@@ -550,7 +558,13 @@ def change_email(
         conflict_doc = repo.find_by_email(body.new_email)
         if conflict_doc is not None and conflict_doc.get("user_id") != user.user_id:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
-        updated_doc = repo.update_email(user.user_id, body.new_email)
+        try:
+            updated_doc = repo.update_email(user.user_id, body.new_email)
+        except (DuplicateKeyError, DuplicateRecordError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email is already registered.",
+            ) from exc
         if updated_doc is not None:
             user = MongoAuthRepository.doc_to_user_model(updated_doc)
         invalidate_user_cache(user.user_id)
@@ -573,9 +587,9 @@ def change_email(
         to_name=user.full_name,
         subject="Voice2Fix Email Address Updated",
         html_body=(
-            f"<p>Hello {user.full_name},</p>"
-            f"<p>Your Voice2Fix account email was updated from <b>{mask_email(old_email)}</b> "
-            f"to <b>{body.new_email}</b>.</p>"
+            f"<p>Hello {html.escape(user.full_name)},</p>"
+            f"<p>Your Voice2Fix account email was updated from <b>{html.escape(mask_email(old_email))}</b> "
+            f"to <b>{html.escape(body.new_email)}</b>.</p>"
         ),
         text_body=f"Your Voice2Fix account email was updated to {body.new_email}.",
         event_type="auth.email_changed",
@@ -646,7 +660,7 @@ def forgot_password(
             to_name=user.full_name,
             subject="Voice2Fix Password Reset Code",
             html_body=(
-                f"<p>Hello {user.full_name},</p>"
+                f"<p>Hello {html.escape(user.full_name)},</p>"
                 f"<p>Your Voice2Fix password reset code is <b>{code}</b> (valid for {expires_minutes} minutes).</p>"
                 f"<p>Reset token: <code>{token}</code></p>"
             ),
@@ -690,7 +704,7 @@ def reset_password(
 
     repo = get_mongo_auth_repo_or_none()
     user_doc = repo.find_by_email(body.email)
-    if user_doc is None:
+    if user_doc is None or not user_doc.get("is_active", True):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset credential.")
     ok, reason, updated_doc = repo.consume_reset_token(
         email=body.email,
@@ -757,21 +771,27 @@ def bootstrap_initial_admin(body: RegisterRequest, db: Session = Depends(get_db)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
         if repo.find_by_mobile(body.mobile_number) is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
-        doc = repo.create_user(
-            {
-                "user_id": user_id,
-                "full_name": body.full_name,
-                "email": body.email,
-                "mobile_number": body.mobile_number,
-                "password_hash": pw_hash,
-                "role": "admin",
-                "pseudonym": pseudonym,
-                "preferred_language": body.preferred_language,
-                "is_active": True,
-                "email_verified": True,
-                "token_version": 0,
-            }
-        )
+        try:
+            doc = repo.create_user(
+                {
+                    "user_id": user_id,
+                    "full_name": body.full_name,
+                    "email": body.email,
+                    "mobile_number": body.mobile_number,
+                    "password_hash": pw_hash,
+                    "role": "admin",
+                    "pseudonym": pseudonym,
+                    "preferred_language": body.preferred_language,
+                    "is_active": True,
+                    "email_verified": True,
+                    "token_version": 0,
+                }
+            )
+        except (DuplicateKeyError, DuplicateRecordError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email or mobile number is already registered.",
+            ) from exc
         user = MongoAuthRepository.doc_to_user_model(doc)
         log_human_audit(
             db,

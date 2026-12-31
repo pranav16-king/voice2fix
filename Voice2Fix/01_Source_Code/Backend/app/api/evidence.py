@@ -130,7 +130,7 @@ def evidence_queue(filter: str = "all", user: User = Depends(require_department_
     rows = []
     for doc in _department_scope(user, evidence.all_cases()):
         ticket = db.get(Ticket, doc["ticket_id"])
-        if ticket is None or ((ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES):
+        if ticket is None or ((ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES):
             continue
         reuse = any(m["match_type"] in {"EXACT_MATCH", "HIGH_SIMILARITY"} for m in doc["matches"])
         rows.append({k: doc[k] for k in ("evidence_id", "ticket_id", "version", "department", "department_id",
@@ -220,10 +220,20 @@ def create_request(body: NewRequest, user: User = Depends(require_staff), db: Se
 
 
 @router.get("/response-requests")
-def list_requests(user: User = Depends(require_department_or_staff)) -> dict[str, Any]:
+def list_requests(user: User = Depends(require_department_or_staff), db: Session = Depends(get_db)) -> dict[str, Any]:
     rows = requests.listing()
     if user.role == "department":
         rows = [r for r in rows if r["assignee_id"] == user.user_id or r["department_id"] == user.department_id]
+    if user.role not in SENSITIVE_ROLES:
+        visible = []
+        for row in rows:
+            ticket = db.get(Ticket, row["ticket_id"])
+            if ticket is None:
+                continue
+            if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and row.get("assignee_id") != user.user_id:
+                continue
+            visible.append(row)
+        rows = visible
     return {"requests": rows, "demo_clock": _demo_allowed() and user.role in SENSITIVE_ROLES}
 
 

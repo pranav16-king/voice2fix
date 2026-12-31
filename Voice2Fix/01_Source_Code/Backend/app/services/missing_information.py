@@ -100,7 +100,7 @@ def submit_answers(db: Session, ticket: Ticket, answers: dict[str, Any], *, acto
     if not remaining:
         orders = db.query(WorkOrder).filter(WorkOrder.ticket_id == ticket.ticket_id).all()
         for wo in orders:
-            if wo.status == orchestrator.STATUS_AWAITING_INFORMATION:
+            if wo.status == orchestrator.STATUS_AWAITING_INFORMATION and orchestrator._is_routing_approved(wo):
                 wo.status = orchestrator.STATUS_READY
                 wo.notes = orchestrator._append_note(wo.notes, "The citizen supplied the requested information.")
                 wo.updated_at = ticket.updated_at

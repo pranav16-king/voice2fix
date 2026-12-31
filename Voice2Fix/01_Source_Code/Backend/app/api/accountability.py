@@ -190,7 +190,7 @@ def _adapt_policy(pol: ScoringPolicy) -> dict[str, Any]:
     delay_rate_bp = None
     if delay_rate_str is not None:
         try:
-            delay_rate_bp = int((Decimal(str(delay_rate_str)) * Decimal("100")).to_integral_value())
+            delay_rate_bp = svc.decimal_to_bp(str(delay_rate_str), raw.get("rounding_mode") or "ROUND_HALF_UP")
         except Exception:
             delay_rate_bp = None
     return {
@@ -489,6 +489,7 @@ def get_rankings(
             "evaluated_wo_count": int(snap.evaluated_wo_count or 0) if snap else 0,
             "on_time_wo_count": int(snap.on_time_wo_count or 0) if snap else 0,
             "sla_compliance_pct_str": snap.sla_compliance_pct_str if snap else None,
+            "attributable_overdue_seconds": int(snap.attributable_overdue_seconds or 0) if snap else 0,
             "incorrect_closure_count": int(snap.incorrect_closure_count or 0) if snap else 0,
             "tickets_total": t_met.get("tickets_total", 0),
             "open_grievances": t_met.get("open_grievances", 0),
@@ -503,13 +504,23 @@ def get_rankings(
         })
 
     # Rank eligible evaluated departments first, then provisional, then unevaluated
+    def _eligible_tie_key(r: dict[str, Any]) -> tuple[Any, ...]:
+        pct = svc._parse_policy_decimal(r.get("sla_compliance_pct_str"))  # noqa: SLF001
+        return (
+            -(int(r["current_score_bp"] or 0)),
+            -(pct if pct is not None else Decimal("-1")),
+            int(r.get("attributable_overdue_seconds") or 0),
+            -(int(r["evaluated_wo_count"] or 0)),
+            str(r["department_id"]),
+        )
+
     eligible = [r for r in adapted if r["evaluated"] and r["score_status"] == "ELIGIBLE"]
     provisional = [r for r in adapted if r["evaluated"] and r["score_status"] != "ELIGIBLE"]
     not_eval = [r for r in adapted if not r["evaluated"]]
-    eligible.sort(key=lambda r: (-(r["current_score_bp"] or 0), -(r["evaluated_wo_count"] or 0), r["department_id"]))
+    eligible.sort(key=_eligible_tie_key)
     for idx, r in enumerate(eligible, start=1):
         r["rank"] = idx
-    provisional.sort(key=lambda r: (-(r["current_score_bp"] or 0), r["department_id"]))
+    provisional.sort(key=_eligible_tie_key)
     not_eval.sort(key=lambda r: (-(r["tickets_total"] or 0), r["department_id"]))
     return {
         "period": _adapt_period(period),
@@ -574,7 +585,15 @@ def get_department_accountability(
             .all()
         )
         eligible_snaps = [s for s in all_snaps if s.is_evaluated and s.ranking_eligibility == "ELIGIBLE"]
-        eligible_snaps.sort(key=lambda s: (-int(s.current_score_bp or 0), str(s.department_id)))
+        eligible_snaps.sort(
+            key=lambda s: (
+                -int(s.current_score_bp or 0),
+                -(svc._parse_policy_decimal(s.sla_compliance_pct_str) if svc._parse_policy_decimal(s.sla_compliance_pct_str) is not None else Decimal("-1")),  # noqa: SLF001
+                int(s.attributable_overdue_seconds or 0),
+                -int(s.evaluated_wo_count or 0),
+                str(s.department_id),
+            )
+        )
         for idx, s in enumerate(eligible_snaps, start=1):
             if s.department_id == department_id:
                 rank_val = idx

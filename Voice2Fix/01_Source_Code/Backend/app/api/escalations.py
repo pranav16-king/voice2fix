@@ -33,7 +33,7 @@ def _ticket_for(db: Session, ticket_id: str, user: User) -> Ticket:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized.")
     if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This case belongs to another department.")
-    if (ticket.sensitive or ticket.restricted) and user.role != "citizen" and user.role not in SENSITIVE_ROLES:
+    if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role != "citizen" and user.role not in SENSITIVE_ROLES:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Restricted case.")
     return ticket
 
@@ -59,7 +59,10 @@ def escalation_history(
         hidden = {"previous_owner", "new_owner", "notification", "decided_by", "disputed_by"}
         data["owner"] = data["level_name"]
         data["original"] = None
-        data["events"] = [{k: v for k, v in e.items() if k not in hidden} for e in data["events"]]
+        data["events"] = [
+            {k: v for k, v in e.items() if k not in hidden and (k != "reason" or e.get("event_type") == "CITIZEN_DISPUTED")}
+            for e in data["events"]
+        ]
     return data
 
 
@@ -71,7 +74,7 @@ def human_intervention_queue(
     for ticket in escalation.tickets_needing_human(db):
         if user.role == "department" and (not user.department_id or ticket.department_id != user.department_id):
             continue
-        if (ticket.sensitive or ticket.restricted) and user.role not in SENSITIVE_ROLES:
+        if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
             continue
         items.append(
             {

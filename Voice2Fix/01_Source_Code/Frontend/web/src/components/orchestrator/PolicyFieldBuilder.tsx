@@ -79,7 +79,7 @@ export const PolicyFieldBuilder: React.FC<{
   };
 
   if (!policy) {
-    return <p role="alert" className="m-0 text-xs text-danger">Fix the policy JSON before editing citizen fields.</p>;
+    return <p role="alert" className="m-0 text-xs text-block">Fix the policy JSON before editing citizen fields.</p>;
   }
 
   return (
@@ -89,7 +89,7 @@ export const PolicyFieldBuilder: React.FC<{
         <p className="m-0 mt-1 text-xs text-muted">These definitions are validated by the policy API and shown to citizens only when required for their grievance.</p>
       </div>
       {fields.length === 0 ? <p className="m-0 text-xs text-muted">No additional fields are configured.</p> : fields.map((field, index) => (
-        <fieldset key={`${field.name}-${index}`} className="grid gap-2 rounded-md border border-line p-2 md:grid-cols-2" disabled={disabled}>
+        <fieldset key={index} className="grid gap-2 rounded-md border border-line p-2 md:grid-cols-2" disabled={disabled}>
           <legend className="px-1 text-xs font-semibold">{field.name || `Field ${index + 1}`}</legend>
           <Input label="Field name" value={field.name} onChange={(event) => patch(index, { name: event.target.value })} />
           <Select label="Answer type" value={field.type} onChange={(event) => patch(index, { type: event.target.value as FieldType })}>
@@ -124,7 +124,7 @@ export const PolicyFieldBuilder: React.FC<{
         </label>
         <div className="flex items-center justify-end"><Button size="sm" disabled={disabled} onClick={add}>Add field</Button></div>
       </fieldset>
-      {message && <p role="alert" className="m-0 text-xs text-danger">{message}</p>}
+      {message && <p role="alert" className="m-0 text-xs text-block">{message}</p>}
     </section>
   );
 };

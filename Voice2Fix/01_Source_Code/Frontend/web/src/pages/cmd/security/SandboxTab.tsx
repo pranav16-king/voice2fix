@@ -252,7 +252,7 @@ export const SandboxTab: React.FC = () => {
             <Input label="Existing grievance ID" value={scenarioTicketId} onChange={(event) => setScenarioTicketId(event.target.value)} placeholder="GRV-…" required />
             <Textarea label="Candidate policy JSON (optional; preview only)" value={candidatePolicyJson} onChange={(event) => setCandidatePolicyJson(event.target.value)} placeholder="Paste candidate orchestration policy JSON" error={scenarioValidationError || undefined} className="min-h-[90px]" />
             <Button type="submit" size="sm" variant="secondary" loading={scenarioMutation.isPending} disabled={!text.trim()}>Run isolated workflow scenario</Button>
-            {scenarioMutation.error && <p role="alert" className="m-0 text-sm text-danger">{getApiErrorMessage(scenarioMutation.error, 'Scenario simulation failed')}</p>}
+            {scenarioMutation.error && <p role="alert" className="m-0 text-sm text-block">{getApiErrorMessage(scenarioMutation.error, 'Scenario simulation failed')}</p>}
           </form>
         </Card>
 
@@ -452,7 +452,7 @@ export const SandboxTab: React.FC = () => {
             <h3 className="m-0 text-sm font-semibold">Workflow simulation · {scenarioResult.workflow.parent_status} · {scenarioResult.workflow.progress_pct}% complete</h3>
             <p className="mt-1 text-xs text-muted">{scenarioResult.simulation_note}</p>
             {scenarioResult.workflow.tasks.map((task) => <div key={task.work_order_id} className="border-t border-line py-2 text-xs"><strong>{task.work_order_id}</strong> · {task.current_status} → {task.simulated_status}{task.waiting_for.length ? <span className="block text-muted">Waiting for: {task.waiting_for.map((waiting) => `${waiting.work_order_id}${waiting.department ? ` (${waiting.department})` : ''}`).join(', ')}</span> : null}</div>)}
-            {scenarioResult.policy_impact && <div className="border-t border-line pt-2 text-xs"><strong>Candidate policy preview</strong><p className="m-0 mt-1">{scenarioResult.policy_impact.valid ? 'Valid' : 'Needs correction'} · {scenarioResult.policy_impact.affected_work_orders ?? 0} work orders affected · {scenarioResult.policy_impact.unchanged_work_orders ?? 0} unchanged</p>{scenarioResult.policy_impact.errors?.map((error) => <p key={error} className="m-0 text-danger">{error}</p>)}</div>}
+            {scenarioResult.policy_impact && <div className="border-t border-line pt-2 text-xs"><strong>Candidate policy preview</strong><p className="m-0 mt-1">{scenarioResult.policy_impact.valid ? 'Valid' : 'Needs correction'} · {scenarioResult.policy_impact.affected_work_orders ?? 0} work orders affected · {scenarioResult.policy_impact.unchanged_work_orders ?? 0} unchanged</p>{scenarioResult.policy_impact.errors?.map((error) => <p key={error} className="m-0 text-block">{error}</p>)}</div>}
           </div>}
         </Card>
       </div>

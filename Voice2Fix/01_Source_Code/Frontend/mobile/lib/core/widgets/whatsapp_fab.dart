@@ -17,14 +17,18 @@ String whatsAppGreeting(AppLanguage language) => switch (language) {
       AppLanguage.en => 'Hello',
     };
 
-Uri whatsAppUri(String number, AppLanguage language) =>
-    Uri.https('wa.me', '/$number', {'text': whatsAppGreeting(language)});
+Uri whatsAppUri(String number, AppLanguage language) {
+  final digits = number.replaceAll(RegExp(r'\D'), '');
+  return Uri.https('wa.me', '/$digits', {'text': whatsAppGreeting(language)});
+}
 
 /// Opens the agent chat in WhatsApp. False when nothing could open the link.
 Future<bool> openWhatsApp(String number, AppLanguage language) async {
+  final digits = number.replaceAll(RegExp(r'\D'), '');
+  if (digits.isEmpty) return false;
   try {
     return await launchUrl(
-      whatsAppUri(number, language),
+      whatsAppUri(digits, language),
       mode: LaunchMode.externalApplication,
     );
   } catch (_) {
@@ -54,7 +58,8 @@ class WhatsAppOverlay extends StatelessWidget {
     return Stack(
       children: [
         Positioned.fill(child: child),
-        if (number.isNotEmpty && media.viewInsets.bottom == 0)
+        if (number.replaceAll(RegExp(r'\D'), '').isNotEmpty &&
+            media.viewInsets.bottom == 0)
           Positioned(
             right: 16,
             bottom: bottom + media.padding.bottom,
@@ -93,9 +98,9 @@ class _WhatsAppButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: () async {
               final messenger = ScaffoldMessenger.maybeOf(context);
-              if (!await openWhatsApp(number, language)) {
+              if (!await openWhatsApp(number, language) && context.mounted) {
                 messenger?.showSnackBar(
-                  SnackBar(content: Text('WhatsApp: +$number')),
+                  SnackBar(content: Text('WhatsApp: +${number.replaceAll(RegExp(r'\D'), '')}')),
                 );
               }
             },
