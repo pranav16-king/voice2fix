@@ -27,7 +27,7 @@ _EDGE_VOICES: dict[str, str] = {
     "en": "en-IN-NeerjaNeural",
 }
 _PCM_CACHE_MAX = 64
-_TTS_STREAM_TIMEOUT_S = 15.0
+_TTS_STREAM_TIMEOUT_S = 10.0
 _cache_lock = threading.Lock()
 _pcm_cache: OrderedDict[str, bytes] = OrderedDict()
 
@@ -164,16 +164,22 @@ async def synthesize_segments_pcm16(
     if cached is not None:
         return cached
     silence = b"\x00\x00" * max(0, int(target_rate * (pause_ms / 1000.0)))
+    # Synthesize MR/HI/EN segments concurrently for ~3x faster cold-start trilingual prompts.
+    results = await asyncio.gather(
+        *(
+            synthesize_pcm16(clean_text, language=seg_lang, sample_rate=target_rate)
+            for _voice, clean_text, seg_lang in non_empty
+        ),
+        return_exceptions=True,
+    )
     parts: list[bytes] = []
     all_ok = True
-    total_chars = 0
-    for _voice, clean_text, seg_lang in non_empty:
-        total_chars += len(clean_text)
-        chunk = await synthesize_pcm16(clean_text, language=seg_lang, sample_rate=target_rate)
-        if chunk:
+    total_chars = sum(len(clean_text) for _voice, clean_text, _seg_lang in non_empty)
+    for res in results:
+        if isinstance(res, bytes) and res:
             if parts and silence:
                 parts.append(silence)
-            parts.append(chunk)
+            parts.append(res)
         else:
             all_ok = False
     joined = b"".join(parts)

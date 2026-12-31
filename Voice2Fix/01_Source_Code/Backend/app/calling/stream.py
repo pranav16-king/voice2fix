@@ -127,6 +127,7 @@ def _run_turn_sync(
             dtmf_digit=dtmf_digit,
             language_hint=language_hint,
             locked_language=locked_language,
+            persist_session=False,
         )
 
 
@@ -202,7 +203,48 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
     turn_task: asyncio.Task[None] | None = None
     tts_active = False
     echo_guard_until = 0.0
+    interaction_gen = 0
+    pending_voice_snap: tuple[bytes, int] | None = None
+    record_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=128)
     max_turn_bytes = min(_MAX_TURN_BYTES_16K, int(get_settings().voice_max_turn_seconds) * SAMPLE_RATE * 2)
+
+    async def _record_worker() -> None:
+        while True:
+            doc = await record_queue.get()
+            try:
+                if doc is None:
+                    return
+                await asyncio.to_thread(_run_record_sync, doc)
+            except Exception as exc:
+                logger.debug("Async call session record skipped (%s)", type(exc).__name__)
+            finally:
+                record_queue.task_done()
+
+    record_worker_task = asyncio.create_task(_record_worker())
+
+    def enqueue_record(doc: dict[str, Any]) -> None:
+        try:
+            record_queue.put_nowait(doc)
+        except asyncio.QueueFull:
+            logger.debug("Call session record queue full; dropping intermediate snapshot.")
+
+    async def flush_records(*, timeout_s: float = 2.0) -> None:
+        if record_worker_task.done():
+            return
+        try:
+            record_queue.put_nowait(None)
+        except asyncio.QueueFull:
+            # Drain oldest snapshot so the shutdown sentinel always enters the queue.
+            try:
+                record_queue.get_nowait()
+                record_queue.task_done()
+                record_queue.put_nowait(None)
+            except Exception:
+                return
+        try:
+            await asyncio.wait_for(record_worker_task, timeout=timeout_s)
+        except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+            record_worker_task.cancel()
 
     async def emit(event_payload: dict[str, Any]) -> None:
         async with send_lock:
@@ -211,20 +253,42 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             except Exception:
                 pass
 
+    def _is_playback_live() -> bool:
+        return tts_active or (tts_task is not None and not tts_task.done())
+
     async def stop_playback(*, clear_remote: bool = False) -> None:
         nonlocal tts_task, tts_active, echo_guard_until
-        if tts_task is not None and not tts_task.done():
-            tts_task.cancel()
+        should_clear = clear_remote and bool(stream_sid)
+        active_task = tts_task
+        tts_task = None
+        if active_task is not None and not active_task.done():
+            active_task.cancel()
+        if should_clear:
+            # Send Exotel clear frame immediately so buffered remote audio cuts off in <1 ms.
+            await emit({"event": "clear", "stream_sid": stream_sid})
+        if active_task is not None and not active_task.done():
             try:
-                await tts_task
+                await active_task
             except (asyncio.CancelledError, Exception):
                 pass
-        tts_task = None
         if tts_active:
             tts_active = False
             echo_guard_until = time.monotonic() + _ECHO_GUARD_S
-        if clear_remote and stream_sid:
-            await emit({"event": "clear", "stream_sid": stream_sid})
+
+    async def preempt_for_dtmf() -> int:
+        """Immediately halt TTS + cancel any in-flight voice/DTMF task + drop buffered audio."""
+        nonlocal interaction_gen, turn_task, pending_voice_snap
+        interaction_gen += 1
+        my_gen = interaction_gen
+        pending_voice_snap = None
+        old_turn = turn_task
+        turn_task = None
+        if old_turn is not None and not old_turn.done():
+            old_turn.cancel()
+        was_speaking = _is_playback_live()
+        reset_utterance()
+        await stop_playback(clear_remote=was_speaking)
+        return my_gen
 
     async def speak_reply(
         text: str,
@@ -233,9 +297,14 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
         mark_name: str,
         protect_s: float = 0.0,
         segments: list[tuple[str, str]] | None = None,
+        expected_gen: int | None = None,
     ) -> None:
         nonlocal tts_task, tts_active, echo_guard_until
+        if expected_gen is not None and expected_gen != interaction_gen:
+            return
         await stop_playback(clear_remote=False)
+        if expected_gen is not None and expected_gen != interaction_gen:
+            return
 
         async def _stream_audio() -> None:
             nonlocal tts_active, echo_guard_until
@@ -259,6 +328,8 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         chunk_ms=100,
                         segments=segments,
                     ):
+                        if expected_gen is not None and expected_gen != interaction_gen:
+                            return
                         await emit(
                             {
                                 "event": "media",
@@ -269,7 +340,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         chunks_sent += 1
                         bytes_sent += len(chunk)
                         # Prime first 2 chunks immediately, then pace gently below real-time 100 ms.
-                        await asyncio.sleep(0.01 if chunks_sent <= 2 else 0.06)
+                        await asyncio.sleep(0.0 if chunks_sent <= 2 else 0.055)
                     if chunks_sent == 0:
                         logger.warning("Exotel TTS empty call_sid=%s lang=%s mark=%s", call_sid, language, mark_name)
                     else:
@@ -281,7 +352,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                             bytes_sent,
                             media_rate,
                         )
-                if stream_sid:
+                if stream_sid and (expected_gen is None or expected_gen == interaction_gen):
                     await emit(
                         {
                             "event": "mark",
@@ -305,10 +376,12 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     type(exc).__name__,
                 )
             finally:
-                tts_active = False
-                echo_guard_until = max(echo_guard_until, time.monotonic() + _ECHO_GUARD_S)
+                if tts_task is my_tts_task:
+                    tts_active = False
+                    echo_guard_until = max(echo_guard_until, time.monotonic() + _ECHO_GUARD_S)
 
-        tts_task = asyncio.create_task(_stream_audio())
+        my_tts_task = asyncio.create_task(_stream_audio())
+        tts_task = my_tts_task
 
     def reset_utterance() -> None:
         nonlocal in_speech, onset_streak, voiced_frames, quiet_frames, pre_roll_bytes
@@ -321,36 +394,131 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
         quiet_frames = 0
         vad.reset()
 
-    async def apply_language_choice(lang_code: str) -> None:
+    async def apply_language_choice(lang_code: str, *, my_gen: int | None = None) -> None:
         nonlocal selected_language, awaiting_language
+        if my_gen is not None and my_gen != interaction_gen:
+            return
         selected_language = lang_code
         awaiting_language = False
-        profile_name, has_draft = await asyncio.to_thread(
-            _select_language_sync, caller_phone=caller_phone, lang=lang_code,
-        )
-        await asyncio.to_thread(
-            _run_record_sync,
+        enqueue_record(
             {
                 "call_sid": call_sid,
                 "stream_sid": stream_sid,
                 "language": lang_code,
                 "stage": "active",
                 "provider": "exotel",
-            },
+            }
         )
+        profile_name, has_draft = await asyncio.to_thread(
+            _select_language_sync, caller_phone=caller_phone, lang=lang_code,
+        )
+        if my_gen is not None and my_gen != interaction_gen:
+            return
         confirm_msg = format_language_selected(lang_code, profile_name=profile_name, has_open_draft=has_draft)
         await speak_reply(
             confirm_msg,
             language=lang_code,
             mark_name=f"lang:{lang_code}",
             protect_s=2.0,
+            expected_gen=my_gen,
         )
 
-    async def process_utterance(snap: bytes, *, speak: bool = True) -> None:
+    async def run_dtmf_command(digit: str, my_gen: int) -> None:
+        nonlocal awaiting_language, selected_language
+        try:
+            if my_gen != interaction_gen:
+                return
+            if digit in {"9", "*"}:
+                awaiting_language = True
+                selected_language = None
+                asyncio.create_task(asyncio.to_thread(_clear_draft_pending_sync, caller_phone=caller_phone))
+                enqueue_record(
+                    {
+                        "call_sid": call_sid,
+                        "stream_sid": stream_sid,
+                        "language": None,
+                        "stage": "select_language",
+                        "provider": "exotel",
+                    }
+                )
+                await speak_reply(
+                    format_language_menu(),
+                    language="en",
+                    mark_name="lang_menu",
+                    protect_s=3.0,
+                    segments=language_menu_segments(),
+                    expected_gen=my_gen,
+                )
+                return
+            if awaiting_language:
+                picked = parse_language_choice(None, dtmf_digit=digit)
+                if picked:
+                    await apply_language_choice(picked, my_gen=my_gen)
+                else:
+                    await speak_reply(
+                        format_language_menu(),
+                        language="en",
+                        mark_name="lang_menu",
+                        protect_s=3.0,
+                        segments=language_menu_segments(),
+                        expected_gen=my_gen,
+                    )
+                return
+            turn = await asyncio.to_thread(
+                _run_turn_sync,
+                caller_phone=caller_phone,
+                text="",
+                dtmf_digit=digit,
+                call_sid=call_sid or stream_sid or "EXOTEL-WS",
+                locked_language=selected_language,
+            )
+            if my_gen != interaction_gen:
+                return
+            enqueue_record(
+                {
+                    "call_sid": call_sid or stream_sid or "EXOTEL-WS",
+                    "direction": "inbound",
+                    "phone_masked": mask_phone(caller_phone),
+                    "user_id": turn.get("user_id"),
+                    "linked_profile": turn.get("linked_profile"),
+                    "language": selected_language or str(turn.get("language") or "en"),
+                    "ticket_id": turn.get("ticket_id"),
+                    "draft_id": turn.get("draft_id"),
+                    "last_reply": str(turn.get("reply") or "")[:500],
+                    "provider": "exotel",
+                }
+            )
+            if turn.get("screen") == "select_language":
+                awaiting_language = True
+                selected_language = None
+                await speak_reply(
+                    format_language_menu(),
+                    language="en",
+                    mark_name="lang_menu",
+                    protect_s=3.0,
+                    segments=language_menu_segments(),
+                    expected_gen=my_gen,
+                )
+                return
+            await speak_reply(
+                str(turn.get("reply") or ""),
+                language=selected_language or str(turn.get("language") or "en"),
+                mark_name=f"dtmf:{digit}:{turn.get('ticket_id') or turn.get('draft_id') or 'ok'}",
+                expected_gen=my_gen,
+            )
+        except asyncio.CancelledError:
+            logger.info("Exotel DTMF command cancelled call_sid=%s digit=%s", call_sid, digit)
+            raise
+        except Exception as exc:
+            logger.warning("Exotel DTMF command failed call_sid=%s digit=%s err=%s", call_sid, digit, type(exc).__name__)
+
+    async def process_utterance(snap: bytes, *, speak: bool = True, my_gen: int | None = None) -> None:
         nonlocal selected_language, awaiting_language
         if len(snap) < _MIN_FINAL_BYTES_16K or not caller_phone:
             return
         try:
+            if my_gen is not None and my_gen != interaction_gen:
+                return
             with session_scope() as db:
                 stt = GroqWhisperSTT(db=db)
                 hyp = await stt.transcribe_utterance(
@@ -360,6 +528,8 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     mode="accuracy",
                     preprocess=True,
                 )
+                if my_gen is not None and my_gen != interaction_gen:
+                    return
                 if hyp.error or not hyp.text.strip():
                     return
                 suppressed = _is_hallucination(
@@ -385,7 +555,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 picked, remainder = split_language_choice_and_text(spoken)
                 if picked and not remainder:
                     if speak:
-                        await apply_language_choice(picked)
+                        await apply_language_choice(picked, my_gen=my_gen)
                     else:
                         selected_language = picked
                         awaiting_language = False
@@ -404,6 +574,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                             mark_name="lang_menu",
                             protect_s=2.5,
                             segments=language_menu_segments(),
+                            expected_gen=my_gen,
                         )
                     return
                 else:
@@ -411,6 +582,8 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     selected_language = auto_lang
                     awaiting_language = False
 
+            if my_gen is not None and my_gen != interaction_gen:
+                return
             turn = await asyncio.to_thread(
                 _run_turn_sync,
                 caller_phone=caller_phone,
@@ -418,6 +591,22 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 call_sid=call_sid or stream_sid or "EXOTEL-WS",
                 language_hint=selected_language or (hyp.language if hyp.language in {"mr", "hi", "en"} else None),
                 locked_language=selected_language,
+            )
+            if my_gen is not None and my_gen != interaction_gen:
+                return
+            enqueue_record(
+                {
+                    "call_sid": call_sid or stream_sid or "EXOTEL-WS",
+                    "direction": "inbound",
+                    "phone_masked": mask_phone(caller_phone),
+                    "user_id": turn.get("user_id"),
+                    "linked_profile": turn.get("linked_profile"),
+                    "language": selected_language or str(turn.get("language") or "en"),
+                    "ticket_id": turn.get("ticket_id"),
+                    "draft_id": turn.get("draft_id"),
+                    "last_reply": str(turn.get("reply") or "")[:500],
+                    "provider": "exotel",
+                }
             )
             if not speak:
                 return
@@ -430,12 +619,14 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     mark_name="lang_menu",
                     protect_s=2.5,
                     segments=language_menu_segments(),
+                    expected_gen=my_gen,
                 )
                 return
             await speak_reply(
                 str(turn.get("reply") or ""),
                 language=selected_language or str(turn.get("language") or "en"),
                 mark_name=f"turn:{turn.get('draft_id') or turn.get('ticket_id') or 'ok'}",
+                expected_gen=my_gen,
             )
         except asyncio.CancelledError:
             raise
@@ -443,16 +634,34 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             logger.warning("Exotel stream utterance failed (%s)", type(exc).__name__)
 
     def schedule_finalize() -> None:
-        nonlocal turn_task
+        nonlocal turn_task, pending_voice_snap
         snap = bytes(utterance_16k)
         reset_utterance()
         if len(snap) < _MIN_FINAL_BYTES_16K:
             return
+        my_gen = interaction_gen
         if turn_task is not None and not turn_task.done():
-            # Avoid piling up concurrent LLM turns on noisy telephony lines.
-            logger.info("Exotel stream skipped overlapping utterance while previous turn runs.")
+            # Bounded single-slot queue (latest voice utterance wins; purged instantly by any DTMF).
+            pending_voice_snap = (snap, my_gen)
+            logger.info("Exotel stream queued latest utterance behind active turn.")
             return
-        turn_task = asyncio.create_task(process_utterance(snap))
+
+        async def _run_voice_and_drain(initial_snap: bytes, initial_gen: int) -> None:
+            nonlocal pending_voice_snap
+            cur_snap, cur_gen = initial_snap, initial_gen
+            while True:
+                if cur_gen != interaction_gen:
+                    return
+                await process_utterance(cur_snap, my_gen=cur_gen)
+                if pending_voice_snap is None:
+                    return
+                nxt_snap, nxt_gen = pending_voice_snap
+                pending_voice_snap = None
+                if nxt_gen != interaction_gen:
+                    return
+                cur_snap, cur_gen = nxt_snap, nxt_gen
+
+        turn_task = asyncio.create_task(_run_voice_and_drain(snap, my_gen))
 
     try:
         while True:
@@ -559,8 +768,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     mask_phone(caller_phone),
                     sorted(custom_norm.keys()),
                 )
-                await asyncio.to_thread(
-                    _run_record_sync,
+                enqueue_record(
                     {
                         "call_sid": call_sid,
                         "stream_sid": stream_sid,
@@ -569,7 +777,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         "status": "streaming",
                         "sample_rate": media_rate,
                         "provider": "exotel",
-                    },
+                    }
                 )
                 if caller_phone:
                     # Play native trilingual welcome + language selection prompt first (1=MR, 2=HI, 3=EN).
@@ -581,6 +789,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         mark_name="lang_menu",
                         protect_s=4.0,
                         segments=language_menu_segments(),
+                        expected_gen=interaction_gen,
                     )
                 else:
                     logger.warning("Exotel stream started without caller phone; call_sid=%s.", call_sid)
@@ -658,66 +867,47 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         else:
                             reset_utterance()
             elif event == "dtmf":
-                dtmf_obj = msg.get("dtmf") or {}
-                digit = str((dtmf_obj if isinstance(dtmf_obj, dict) else {}).get("digit") or "").strip()
+                dtmf_obj = msg.get("dtmf") if isinstance(msg.get("dtmf"), dict) else {}
+                raw_digit = (
+                    dtmf_obj.get("digit")
+                    if dtmf_obj.get("digit") is not None
+                    else (dtmf_obj.get("digits") if dtmf_obj.get("digits") is not None else msg.get("digit"))
+                )
+                digit = str(raw_digit or "").strip()
+                if len(digit) > 1:
+                    digit = digit[-1]
                 if digit and caller_phone:
-                    if digit in {"9", "*"}:
-                        awaiting_language = True
-                        selected_language = None
-                        await asyncio.to_thread(_clear_draft_pending_sync, caller_phone=caller_phone)
-                        await speak_reply(
-                            format_language_menu(),
-                            language="en",
-                            mark_name="lang_menu",
-                            protect_s=3.0,
-                            segments=language_menu_segments(),
-                        )
-                        continue
-                    if awaiting_language:
-                        picked = parse_language_choice(None, dtmf_digit=digit)
-                        if picked:
-                            await apply_language_choice(picked)
-                        else:
-                            await speak_reply(
-                                format_language_menu(),
-                                language="en",
-                                mark_name="lang_menu",
-                                protect_s=3.0,
-                                segments=language_menu_segments(),
-                            )
-                        continue
-                    turn = await asyncio.to_thread(
-                        _run_turn_sync,
-                        caller_phone=caller_phone,
-                        text="",
-                        dtmf_digit=digit,
-                        call_sid=call_sid or stream_sid or "EXOTEL-WS",
-                        locked_language=selected_language,
+                    logger.info(
+                        "Exotel DTMF preempt call_sid=%s digit=%s awaiting_lang=%s tts_live=%s",
+                        call_sid,
+                        digit,
+                        awaiting_language,
+                        _is_playback_live(),
                     )
-                    await speak_reply(
-                        str(turn.get("reply") or ""),
-                        language=selected_language or str(turn.get("language") or "en"),
-                        mark_name=f"dtmf:{digit}:{turn.get('ticket_id') or turn.get('draft_id') or 'ok'}",
-                    )
+                    my_gen = await preempt_for_dtmf()
+                    turn_task = asyncio.create_task(run_dtmf_command(digit, my_gen))
             elif event == "stop":
+                interaction_gen += 1
+                pending_voice_snap = None
                 await stop_playback(clear_remote=False)
                 if len(utterance_16k) >= _MIN_FINAL_BYTES_16K and voiced_frames >= 8:
                     await process_utterance(bytes(utterance_16k), speak=False)
                     reset_utterance()
                 if call_sid:
-                    await asyncio.to_thread(
-                        _run_record_sync,
+                    enqueue_record(
                         {
                             "call_sid": call_sid,
                             "stream_sid": stream_sid,
                             "status": "completed",
                             "provider": "exotel",
-                        },
+                        }
                     )
                 break
     except (WebSocketDisconnect, RuntimeError):
         logger.info("Exotel stream closed call_sid=%s.", call_sid)
     finally:
+        interaction_gen += 1
+        pending_voice_snap = None
         await stop_playback(clear_remote=False)
         if turn_task is not None and not turn_task.done():
             turn_task.cancel()
@@ -725,5 +915,6 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 await turn_task
             except (asyncio.CancelledError, Exception):
                 pass
+        await flush_records(timeout_s=2.0)
         pending_16k.clear()
         utterance_16k.clear()

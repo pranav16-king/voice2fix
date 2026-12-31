@@ -285,6 +285,7 @@ def handle_calling_turn(
     language_hint: str | None = None,
     locked_language: str | None = None,
     sender_name: str | None = None,
+    persist_session: bool = True,
 ) -> dict[str, Any]:
     """Run one spoken or DTMF caller turn through the shared Voice2Fix grievance backend."""
     user, is_registered = resolve_or_create_whatsapp_user(
@@ -562,20 +563,21 @@ def handle_calling_turn(
         reply_text = f"{security_notice} {reply_text}".strip()
 
     _persist_turn(db, session=session, user_text=effective_text, bot_text=reply_text, call_sid=call_sid, meta=meta)
-    record_call_session(
-        {
-            "call_sid": call_sid,
-            "direction": "inbound",
-            "phone_masked": mask_phone(caller_phone),
-            "user_id": user.user_id,
-            "linked_profile": is_registered,
-            "language": lang,
-            "ticket_id": meta.get("ticket_id"),
-            "draft_id": meta.get("draft_id"),
-            "last_reply": reply_text[:500],
-            "provider": "exotel",
-        }
-    )
+    if persist_session:
+        record_call_session(
+            {
+                "call_sid": call_sid,
+                "direction": "inbound",
+                "phone_masked": mask_phone(caller_phone),
+                "user_id": user.user_id,
+                "linked_profile": is_registered,
+                "language": lang,
+                "ticket_id": meta.get("ticket_id"),
+                "draft_id": meta.get("draft_id"),
+                "last_reply": reply_text[:500],
+                "provider": "exotel",
+            }
+        )
     return {
         "ok": True,
         "call_sid": call_sid,

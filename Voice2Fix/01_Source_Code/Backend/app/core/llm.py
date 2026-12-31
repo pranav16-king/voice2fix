@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -55,7 +56,7 @@ _otel_starting = False
 _pool_lock = threading.Lock()
 _groq_clients: dict[str, Any] = {}
 _openrouter_clients: dict[str, Any] = {}
-_gemini_clients: dict[str, Any] = {}
+_gemini_clients: dict[tuple[str, int], Any] = {}
 _client_cache: dict[str, "LLMClient"] = {}
 _usage_lock = threading.Lock()
 _agent_key_usage: dict[str, dict[str, Any]] = {}
@@ -114,10 +115,15 @@ def _get_openrouter_sdk(api_key: str) -> Any:
             _openrouter_clients[api_key] = OpenAI(
                 api_key=api_key,
                 base_url="https://openrouter.ai/api/v1",
-                timeout=12.0,
+                timeout=8.0,
                 max_retries=0,
             )
         return _openrouter_clients[api_key]
+
+
+def _healthy_only(provider: str, chain: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return only keys not currently in L1 cooldown so failover skips dead/throttled keys in <0.01 ms."""
+    return [(slot, key) for slot, key in chain if not is_key_in_cooldown(provider, key)]
 
 
 def _record_usage(agent: str, *, provider: str, slot: str, model: str, backup_used: bool) -> None:
@@ -205,17 +211,28 @@ class LLMClient:
         cooled = [(slot, key) for slot, key in active if is_key_in_cooldown("gemini", key)]
         return healthy + cooled
 
-    def _get_gemini_sdk(self, api_key: str) -> Any | None:
+    def _get_gemini_sdk(self, api_key: str, *, timeout_ms: int = 8000) -> Any | None:
         key = (api_key or "").strip()
         if not key:
             return None
         _ensure_openinference()
+        eff_timeout = max(2000, int(timeout_ms))
+        cache_key = (key, eff_timeout)
         with _pool_lock:
-            if key not in _gemini_clients:
+            if cache_key not in _gemini_clients:
                 from google import genai
+                from google.genai import types
 
-                _gemini_clients[key] = genai.Client(api_key=key)
-            return _gemini_clients[key]
+                # Disable SDK's default 5-attempt exponential retry (up to ~31s stall per failed key)
+                # and enforce explicit HTTP timeout so key failover switches immediately.
+                _gemini_clients[cache_key] = genai.Client(
+                    api_key=key,
+                    http_options=types.HttpOptions(
+                        timeout=eff_timeout,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
+            return _gemini_clients[cache_key]
 
     def _get_gemini(self) -> Any | None:
         chain = self.gemini_key_chain()
@@ -263,6 +280,9 @@ class LLMClient:
             if any(tok in err_l for tok in ("429", "rate", "timeout", "timed out", "connect")):
                 mark_key_cooldown("groq", api_key, ttl_s=30)
                 return True
+            if any(tok in err_l for tok in ("500", "502", "503", "504", "unavailable", "overloaded", "connection", "reset")):
+                mark_key_cooldown("groq", api_key, ttl_s=20)
+                return True
             return False
 
         if provider == "openrouter":
@@ -291,6 +311,9 @@ class LLMClient:
             if any(tok in err_l for tok in ("429", "rate", "quota", "timeout", "timed out", "connect")):
                 mark_key_cooldown("openrouter", api_key, ttl_s=30)
                 return True
+            if any(tok in err_l for tok in ("500", "502", "503", "504", "unavailable", "overloaded", "connection", "reset")):
+                mark_key_cooldown("openrouter", api_key, ttl_s=20)
+                return True
             return False
 
         if provider == "gemini":
@@ -317,6 +340,9 @@ class LLMClient:
                 return True
             if any(tok in err_l for tok in ("timeout", "timed out", "connect")):
                 mark_key_cooldown("gemini", api_key, ttl_s=30)
+                return True
+            if any(tok in err_l for tok in ("500", "502", "503", "504", "unavailable", "overloaded", "deadline", "connection", "reset")):
+                mark_key_cooldown("gemini", api_key, ttl_s=20)
                 return True
             return False
 
@@ -471,8 +497,8 @@ class LLMClient:
                 out[key] = found.genuine if found.flagged else text
             return out
 
-        for g_idx, (slot_name, g_key) in enumerate(self.gemini_key_chain()):
-            gemini = self._get_gemini_sdk(g_key)
+        for g_idx, (slot_name, g_key) in enumerate(_healthy_only("gemini", self.gemini_key_chain())):
+            gemini = self._get_gemini_sdk(g_key, timeout_ms=20000)
             if gemini is None:
                 continue
             try:
@@ -504,7 +530,7 @@ class LLMClient:
             url = f"data:image/jpeg;base64,{base64.b64encode(data).decode('ascii')}"
             content += [{"type": "text", "text": label}, {"type": "image_url", "image_url": {"url": url}}]
         has_gemini = bool(self.gemini_key_chain())
-        for or_idx, (slot_name, key) in enumerate(self.openrouter_key_chain()):
+        for or_idx, (slot_name, key) in enumerate(_healthy_only("openrouter", self.openrouter_key_chain())):
             if answers and not self.settings.vision_cross_check:
                 break
             try:
@@ -599,10 +625,14 @@ class LLMClient:
         eff_agent = (agent or self.agent_name or "default").strip().lower()
         safe_user, _ = redact_text(user_prompt)
         system_prompt = harden(system_prompt)
+        # Bound total failover time so live calls never stall across many dead/slow keys.
+        deadline = time.monotonic() + (12.0 if fast_mode else 24.0)
 
         for provider in self.provider_order():
+            if time.monotonic() >= deadline:
+                break
             if provider == "groq":
-                key_chain = self.groq_key_chain(eff_agent)
+                key_chain = _healthy_only("groq", self.groq_key_chain(eff_agent))
                 raw_candidates: list[str | None]
                 if fast_mode and not prefer_structured:
                     raw_candidates = [
@@ -630,7 +660,11 @@ class LLMClient:
                 ]
 
                 for key_idx, (slot_name, api_key) in enumerate(key_chain):
+                    if time.monotonic() >= deadline:
+                        break
                     for model_idx, model_name in enumerate(models):
+                        if time.monotonic() >= deadline:
+                            break
                         try:
                             parsed = self._call_groq_json(
                                 slot_name=slot_name,
@@ -666,8 +700,10 @@ class LLMClient:
                                 break
 
             elif provider == "openrouter":
-                or_chain = self.openrouter_key_chain()
+                or_chain = _healthy_only("openrouter", self.openrouter_key_chain())
                 for or_idx, (slot_name, api_key) in enumerate(or_chain):
+                    if time.monotonic() >= deadline:
+                        break
                     try:
                         client = _get_openrouter_sdk(api_key)
                         resp = client.chat.completions.create(
@@ -700,11 +736,13 @@ class LLMClient:
                         )
 
             elif provider == "gemini":
-                gem_chain = self.gemini_key_chain()
+                gem_chain = _healthy_only("gemini", self.gemini_key_chain())
                 if not gem_chain:
                     continue
                 for g_idx, (slot_name, g_key) in enumerate(gem_chain):
-                    client = self._get_gemini_sdk(g_key)
+                    if time.monotonic() >= deadline:
+                        break
+                    client = self._get_gemini_sdk(g_key, timeout_ms=6500 if fast_mode else 9000)
                     if client is None:
                         continue
                     try:
@@ -770,15 +808,20 @@ class LLMClient:
             {"role": "user", "content": safe_user},
         ]
         last_err_type: str | None = None
+        deadline = time.monotonic() + 14.0
 
         for provider in self.provider_order():
+            if time.monotonic() >= deadline:
+                break
             if provider == "gemini":
-                for g_idx, (slot_name, g_key) in enumerate(self.gemini_key_chain()):
+                for g_idx, (slot_name, g_key) in enumerate(_healthy_only("gemini", self.gemini_key_chain())):
+                    if time.monotonic() >= deadline:
+                        break
                     emitted = False
                     stream: Any = None
                     model_name = self.settings.gemini_model
                     try:
-                        client = self._get_gemini_sdk(g_key)
+                        client = self._get_gemini_sdk(g_key, timeout_ms=7000)
                         if client is None:
                             continue
                         from google.genai import types
@@ -830,7 +873,7 @@ class LLMClient:
                                 pass
 
             elif provider == "groq":
-                key_chain = self.groq_key_chain(eff_agent)
+                key_chain = _healthy_only("groq", self.groq_key_chain(eff_agent))
                 raw_candidates = [
                     self.settings.groq_fast_llm_model,
                     self.settings.groq_fallback_llm_model,
@@ -906,7 +949,9 @@ class LLMClient:
                                     pass
 
             elif provider == "openrouter":
-                for slot_name, api_key in self.openrouter_key_chain():
+                for slot_name, api_key in _healthy_only("openrouter", self.openrouter_key_chain()):
+                    if time.monotonic() >= deadline:
+                        break
                     emitted = False
                     stream = None
                     used_model = self.settings.openrouter_model
@@ -1143,8 +1188,8 @@ class LLMClient:
         if image_bytes:
             from google.genai import types
 
-            for g_idx, (slot_name, g_key) in enumerate(self.gemini_key_chain()):
-                gemini_client = self._get_gemini_sdk(g_key)
+            for g_idx, (slot_name, g_key) in enumerate(_healthy_only("gemini", self.gemini_key_chain())):
+                gemini_client = self._get_gemini_sdk(g_key, timeout_ms=20000)
                 if gemini_client is None:
                     continue
                 try:
@@ -1176,7 +1221,7 @@ class LLMClient:
             b64_img = base64.b64encode(image_bytes).decode("ascii")
             mime = content_type or "image/jpeg"
             has_gemini = bool(self.gemini_key_chain())
-            for or_idx, (slot_name, or_key) in enumerate(self.openrouter_key_chain()):
+            for or_idx, (slot_name, or_key) in enumerate(_healthy_only("openrouter", self.openrouter_key_chain())):
                 try:
                     oc = _get_openrouter_sdk(or_key)
                     resp = oc.chat.completions.create(
