@@ -255,19 +255,85 @@ class ResetPasswordRequest(BaseModel):
         return normalize_email(v)
 
 
+def _is_unclaimed_stub_citizen(user_id: str, email: str, role: str) -> bool:
+    """Return True only for auto-created citizen stubs that still lack a real email."""
+    clean_email = str(email or "").strip().lower()
+    return (
+        str(role or "").strip().lower() == "citizen"
+        and clean_email.endswith(".voice2fix.local")
+    )
+
+
+def _clear_wa_user_cache() -> None:
+    try:
+        from app.whatsapp.agent import _wa_user_cache
+
+        _wa_user_cache.clear()
+    except Exception:
+        pass
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Register a new citizen account with strict validation and unique email/mobile checks."""
+    """Register a citizen account, attaching email/credentials onto an existing WhatsApp/Call stub if mobile matches."""
+    from app.whatsapp.config import phone_variants
+
     repo = get_mongo_auth_repo_or_none()
     pw_hash = hash_password(body.password)
     user_id = f"USR-{uuid.uuid4().hex[:12].upper()}"
     pseudonym = f"ANON-{uuid.uuid4().hex[:8].upper()}"
+    variants = list(dict.fromkeys([body.mobile_number, *phone_variants(body.mobile_number)]))
+    channels_default = {
+        "in_app": True,
+        "push": True,
+        "email": True,
+        "whatsapp": True,
+        "quiet_hours": {"enabled": False, "start": "22:00", "end": "07:00"},
+    }
 
     if repo is not None:
         if repo.find_by_email(body.email) is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
-        if repo.find_by_mobile(body.mobile_number) is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
+        existing_docs = repo.find_by_mobile_variants(variants)
+        stub_doc: dict[str, Any] | None = None
+        for cand in existing_docs:
+            if _is_unclaimed_stub_citizen(str(cand.get("user_id") or ""), str(cand.get("email") or ""), str(cand.get("role") or "")):
+                stub_doc = cand
+            else:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
+        if stub_doc is not None:
+            stub_id = str(stub_doc["user_id"])
+            updated_doc = repo.update_profile(
+                stub_id,
+                {
+                    "full_name": body.full_name,
+                    "email": body.email,
+                    "normalized_email": body.email,
+                    "mobile_number": body.mobile_number,
+                    "password_hash": pw_hash,
+                    "preferred_language": body.preferred_language,
+                    "channels_json": {**dict(stub_doc.get("channels_json") or {}), **channels_default},
+                    "email_verified": False,
+                    "token_version": int(stub_doc.get("token_version") or 0) + 1,
+                },
+            )
+            invalidate_user_cache(stub_id)
+            _clear_wa_user_cache()
+            user = MongoAuthRepository.doc_to_user_model(updated_doc or stub_doc)
+            log_human_audit(
+                db,
+                actor="CITIZEN",
+                actor_id=user.user_id,
+                action="USER_REGISTERED",
+                reasoning="Citizen linked email and credentials onto existing WhatsApp/Calling mobile account.",
+                output_ref=f"users/{user.user_id}",
+                commit=True,
+            )
+            return {
+                "access_token": _issue_user_token(user),
+                "token_type": "bearer",
+                "user": _serialize_user(user),
+            }
         try:
             doc = repo.create_user(
                 {
@@ -279,6 +345,7 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
                     "role": "citizen",
                     "pseudonym": pseudonym,
                     "preferred_language": body.preferred_language,
+                    "channels_json": channels_default,
                     "is_active": True,
                     "email_verified": False,
                     "token_version": 0,
@@ -289,6 +356,7 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Email or mobile number is already registered.",
             ) from exc
+        _clear_wa_user_cache()
         user = MongoAuthRepository.doc_to_user_model(doc)
         log_human_audit(
             db,
@@ -307,8 +375,41 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
 
     if db.query(User).filter(User.email == body.email).first() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
-    if db.query(User).filter(User.mobile_number == body.mobile_number).first() is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
+    existing_users = db.query(User).filter(User.mobile_number.in_(variants)).all()
+    stub_user: User | None = None
+    for cand in existing_users:
+        if _is_unclaimed_stub_citizen(cand.user_id, cand.email, cand.role):
+            stub_user = cand
+        else:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mobile number is already registered.")
+
+    if stub_user is not None:
+        stub_user.full_name = body.full_name
+        stub_user.email = body.email
+        stub_user.mobile_number = body.mobile_number
+        stub_user.password_hash = pw_hash
+        stub_user.preferred_language = body.preferred_language
+        stub_user.channels_json = {**dict(stub_user.channels_json or {}), **channels_default}
+        stub_user.email_verified = False
+        stub_user.token_version = int(getattr(stub_user, "token_version", 0) or 0) + 1
+        db.flush()
+        invalidate_user_cache(stub_user.user_id)
+        _clear_wa_user_cache()
+        log_human_audit(
+            db,
+            actor="CITIZEN",
+            actor_id=stub_user.user_id,
+            action="USER_REGISTERED",
+            reasoning="Citizen linked email and credentials onto existing WhatsApp/Calling mobile account.",
+            output_ref=f"users/{stub_user.user_id}",
+            commit=True,
+        )
+        db.refresh(stub_user)
+        return {
+            "access_token": _issue_user_token(stub_user),
+            "token_type": "bearer",
+            "user": _serialize_user(stub_user),
+        }
 
     user = User(
         user_id=user_id,
@@ -319,12 +420,14 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> dict[str, 
         role="citizen",
         pseudonym=pseudonym,
         preferred_language=body.preferred_language,
+        channels_json=channels_default,
         is_active=True,
         email_verified=False,
         token_version=0,
     )
     db.add(user)
     db.flush()
+    _clear_wa_user_cache()
 
     log_human_audit(
         db,

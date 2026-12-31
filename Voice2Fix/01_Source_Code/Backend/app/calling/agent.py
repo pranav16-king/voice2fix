@@ -27,17 +27,25 @@ from app.agents.intake.draft_commands import is_new_grievance_command
 from app.calling.client import ExotelClient
 from app.calling.config import mask_phone, normalize_phone_digits
 from app.calling.formatter import (
+    contains_scary_or_tech_jargon,
+    format_change_location_prompt,
+    format_edit_draft_prompt,
+    format_invalid_dtmf_prompt,
     format_language_menu,
     format_language_selected,
+    format_no_open_draft_prompt,
     format_voice_draft,
     format_voice_history,
+    format_voice_retry_prompt,
     format_voice_submission,
     format_voice_ticket,
     format_voice_welcome,
+    safe_spoken_text,
     sanitize_for_speech,
 )
 from app.calling.service import record_call_session
 from app.core.mongo import get_mongo_database
+from app.core.llm import calling_turn_budget
 from app.core.mongo_orm import DuplicateRecordError, Session
 from app.core.multilingual import detect_spoken_language
 from app.db.models import ChatSession, ChatSessionMessage, Draft, Ticket, TicketTimeline, User
@@ -275,6 +283,7 @@ def _pick_synced_draft(db: Session, user_id: str, call_session_id: str) -> tuple
     return draft, _draft_source_label(draft, call_session_id)
 
 
+@calling_turn_budget()
 def handle_calling_turn(
     db: Session,
     *,
@@ -338,6 +347,8 @@ def handle_calling_turn(
             meta["security_event_id"] = sec_res.get("event_id")
             meta["blocked_actions"] = list(sec_res.get("blocked_actions") or [])
             security_notice = sanitize_for_speech(sec_res.get("citizen_notice") or "")
+            if contains_scary_or_tech_jargon(security_notice):
+                security_notice = ""
             genuine = str(sec_res.get("genuine_grievance") or "").strip()
             if not genuine:
                 reply_text = (
@@ -381,7 +392,7 @@ def handle_calling_turn(
 
     if civic_reply is not None:
         c_text, c_meta = civic_reply
-        reply_text = sanitize_for_speech(c_text)
+        reply_text = safe_spoken_text(c_text, lang, fallback=format_voice_retry_prompt(lang))
         meta.update(c_meta)
     elif _CHANGE_LANG_RE.match(effective_text):
         if draft is not None and pending is not None:
@@ -392,21 +403,13 @@ def handle_calling_turn(
         p.match(effective_text)
         for p in (_MENU_RE, _HISTORY_RE, _SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE)
     ):
-        reply_text = {
-            "mr": "अवैध पर्याय. मसुदा सबमिटसाठी एक, बदलण्यासाठी दोन, ठिकाणासाठी तीन, सुधारणेसाठी चार, रद्द करण्यासाठी पाच, इतिहासासाठी शून्य किंवा भाषा बदलण्यासाठी नऊ दाबा.",
-            "hi": "अमान्य विकल्प। ड्राफ्ट सबमिट के लिए एक, संपादन के लिए दो, स्थान के लिए तीन, सुधारने के लिए चार, रद्द करने के लिए पाँच, इतिहास के लिए शून्य या भाषा बदलने के लिए नौ दबाएँ।",
-            "en": "That key is not recognized. Press 1 to submit, 2 to edit, 3 for location, 4 to polish, 5 to cancel, 0 for history, or 9 to change language.",
-        }[lang]
+        reply_text = format_invalid_dtmf_prompt(lang)
         meta["screen"] = "menu"
     elif not effective_text or _MENU_RE.match(effective_text):
         reply_text = format_voice_welcome(lang, profile_name=user.full_name, has_open_draft=draft is not None)
         meta["screen"] = "menu"
     elif draft is None and any(p.match(effective_text) for p in (_SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE)):
-        reply_text = {
-            "mr": "सध्या कोणताही सक्रिय मसुदा नाही. कृपया तुमची समस्या बोला, जुन्या तक्रारींसाठी शून्य दाबा, किंवा भाषा बदलण्यासाठी नऊ दाबा.",
-            "hi": "अभी कोई खुला ड्राफ्ट नहीं है। कृपया अपनी समस्या बोलें, पुरानी शिकायतों के लिए शून्य दबाएँ, या भाषा बदलने के लिए नौ दबाएँ।",
-            "en": "There is no open draft right now. Please describe your issue, press 0 for grievance history, or press 9 to change language.",
-        }[lang]
+        reply_text = format_no_open_draft_prompt(lang)
         meta["screen"] = "menu"
     elif _HISTORY_RE.match(effective_text):
         tickets = db.query(Ticket).filter(Ticket.user_id == user.user_id).order_by(Ticket.created_at.desc()).all()
@@ -415,7 +418,11 @@ def handle_calling_turn(
         meta["history_ticket_ids"] = [t.ticket_id for t in tickets[:10]]
     elif ticket_ref is not None:
         if ticket_match is None:
-            reply_text = f"I could not find grievance {ticket_ref} under your account."
+            reply_text = {
+                "mr": f"तुमच्या खात्यावर तक्रार क्रमांक {ticket_ref} सापडला नाही.",
+                "hi": f"आपके खाते में शिकायत संख्या {ticket_ref} नहीं मिली।",
+                "en": f"I could not find grievance {ticket_ref} under your account.",
+            }[lang]
         else:
             timeline = (
                 db.query(TicketTimeline)
@@ -454,7 +461,11 @@ def handle_calling_turn(
                 )
             tid = str(sub_res.get("ticket_id") or "").strip()
             if sub_res.get("already_submitted") and tid:
-                reply_text = f"Your grievance was already submitted. Tracking ID is {tid}."
+                reply_text = {
+                    "mr": f"तुमची तक्रार आधीच नोंदवली गेली आहे. तुमचा तक्रार क्रमांक {tid} आहे.",
+                    "hi": f"आपकी शिकायत पहले ही दर्ज की जा चुकी है। आपका शिकायत नंबर {tid} है।",
+                    "en": f"Your grievance was already submitted. Tracking ID is {tid}.",
+                }[lang]
             else:
                 reply_text = format_voice_submission(sub_res, lang)
             meta["ticket_id"] = tid
@@ -462,74 +473,130 @@ def handle_calling_turn(
             err_s = sanitize_for_speech(str(exc)).rstrip(".")
             if "location" in err_s.lower():
                 _set_pending_action(db, draft, "change_location")
-            reply_text = f"Cannot submit yet. {err_s}. {_spoken_draft(db, draft, lang, draft_source)}"
+                lead = {
+                    "mr": "सबमिट करण्यापूर्वी कृपया तक्रारीचे ठिकाण आणि तालुका सांगा.",
+                    "hi": "सबमिट करने से पहले कृपया शिकायत का स्थान और तालुका बताएं।",
+                    "en": "Before submitting, please tell me the locality and taluka for your grievance.",
+                }[lang]
+                reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
+            elif not err_s or contains_scary_or_tech_jargon(err_s):
+                lead = {
+                    "mr": "आता मसुदा सबमिट करता आला नाही. कृपया तपशील तपासून पुन्हा प्रयत्न करा.",
+                    "hi": "अभी ड्राफ्ट सबमिट नहीं हो पाया। कृपया विवरण जाँचकर फिर से प्रयास करें।",
+                    "en": "I could not submit your draft just now. Please review it and try again in a moment.",
+                }[lang]
+                reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
+            else:
+                lead = {
+                    "mr": f"सध्या सबमिट करता येत नाही. {err_s}.",
+                    "hi": f"अभी सबमिट नहीं किया जा सकता। {err_s}।",
+                    "en": f"Cannot submit yet. {err_s}.",
+                }[lang]
+                reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Calling draft submit failed call_sid=%s err=%s", call_sid, type(exc).__name__)
+            reply_text = {
+                "mr": "तक्रार नोंदवताना थोडा विलंब झाला. कृपया एक दाबून पुन्हा प्रयत्न करा किंवा थोड्या वेळाने बोला.",
+                "hi": "शिकायत दर्ज करने में थोड़ी परेशानी आई। कृपया एक दबाकर फिर से प्रयास करें।",
+                "en": "I could not complete the submission just now. Please press 1 to try again in a moment.",
+            }[lang]
     elif draft is not None and _EDIT_RE.match(effective_text):
         _set_pending_action(db, draft, "edit_draft")
-        reply_text = {
-            "mr": "कृपया मसुद्यात काय बदलायचे आहे ते बोला.",
-            "hi": "कृपया बताएं कि ड्राफ्ट में क्या बदलना है।",
-            "en": "Please tell me what you would like to update in your grievance draft.",
-        }[lang]
+        reply_text = format_edit_draft_prompt(lang)
     elif draft is not None and _LOCATION_RE.match(effective_text):
         _set_pending_action(db, draft, "change_location")
-        reply_text = {
-            "mr": "कृपया तक्रारीचे नवीन ठिकाण आणि तालुका सांगा.",
-            "hi": "कृपया शिकायत का नया स्थान और तालुका बताएं।",
-            "en": "Please say the updated locality, landmark, and taluka for your grievance.",
-        }[lang]
+        reply_text = format_change_location_prompt(lang)
     elif draft is not None and _POLISH_RE.match(effective_text):
-        _set_pending_action(db, draft, None)
-        polish_text_for_draft(db, user=user, draft=draft, apply_to_draft=True)
-        db.refresh(draft)
-        reply_text = f"Description polished. {_spoken_draft(db, draft, lang, draft_source)}"
+        try:
+            _set_pending_action(db, draft, None)
+            polish_text_for_draft(db, user=user, draft=draft, apply_to_draft=True)
+            db.refresh(draft)
+            lead = {
+                "mr": "वर्णन सुधारले आहे.",
+                "hi": "विवरण सुधार दिया गया है।",
+                "en": "Description polished.",
+            }[lang]
+            reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Calling draft polish failed call_sid=%s err=%s", call_sid, type(exc).__name__)
+            lead = {
+                "mr": "सध्या वर्णन सुधारता आले नाही, पण तुमचा मसुदा सुरक्षित आहे.",
+                "hi": "अभी विवरण सुधारा नहीं जा सका, लेकिन आपका ड्राफ्ट सुरक्षित है।",
+                "en": "I could not polish the description just now, but your draft is saved.",
+            }[lang]
+            reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
     elif draft is not None and _CANCEL_RE.match(effective_text):
-        _set_pending_action(db, draft, None)
-        cancel_draft(db, user=user, draft=draft)
-        reply_text = {
-            "mr": f"मसुदा {draft.draft_id} रद्द केला आहे. नवीन तक्रार सांगण्यासाठी बोला.",
-            "hi": f"ड्राफ्ट {draft.draft_id} रद्द कर दिया गया है। नई शिकायत बताने के लिए बोलें।",
-            "en": f"Draft {draft.draft_id} has been cancelled. You can describe a new grievance anytime.",
-        }[lang]
-        meta["screen"] = "menu"
+        try:
+            _set_pending_action(db, draft, None)
+            cancel_draft(db, user=user, draft=draft)
+            reply_text = {
+                "mr": f"मसुदा {draft.draft_id} काढून टाकला आहे. नवीन तक्रार सांगण्यासाठी बोला.",
+                "hi": f"ड्राफ्ट {draft.draft_id} हटा दिया गया है। नई शिकायत बताने के लिए बोलें।",
+                "en": f"Draft {draft.draft_id} has been removed. You can describe a new grievance anytime.",
+            }[lang]
+            meta["screen"] = "menu"
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Calling draft removal failed call_sid=%s err=%s", call_sid, type(exc).__name__)
+            reply_text = format_voice_retry_prompt(lang)
     elif draft is not None and pending in {"edit_draft", "change_location"}:
-        instruction = f"Update location to {effective_text}" if pending == "change_location" else effective_text
-        patch_draft_by_instruction(db, user=user, draft=draft, instruction=instruction)
-        db.refresh(draft)
-        _set_pending_action(db, draft, None)
-        lead = "Location updated." if pending == "change_location" else "Draft updated."
+        try:
+            instruction = f"Update location to {effective_text}" if pending == "change_location" else effective_text
+            patch_draft_by_instruction(db, user=user, draft=draft, instruction=instruction)
+            db.refresh(draft)
+            _set_pending_action(db, draft, None)
+            if pending == "change_location":
+                lead = {"mr": "ठिकाण अपडेट केले आहे.", "hi": "स्थान अपडेट कर दिया गया है।", "en": "Location updated."}[lang]
+            else:
+                lead = {"mr": "मसुदा अपडेट केला आहे.", "hi": "ड्राफ्ट अपडेट कर दिया गया है।", "en": "Draft updated."}[lang]
+            reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
+            meta["draft_id"] = draft.draft_id
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Calling draft update failed call_sid=%s err=%s", call_sid, type(exc).__name__)
+            reply_text = format_voice_retry_prompt(lang)
+    elif is_new_grievance_command(effective_text) and draft is not None:
+        lead = {
+            "mr": f"तुमचा मसुदा {draft.draft_id} आधीच तयार आहे. तो काढण्यासाठी पाच दाबा किंवा सबमिट करण्यासाठी एक दाबा.",
+            "hi": f"आपका ड्राफ्ट {draft.draft_id} पहले से खुला है। इसे हटाने के लिए पाँच दबाएँ या सबमिट करने के लिए एक दबाएँ।",
+            "en": f"You already have an open draft {draft.draft_id}. Press 5 to remove it, or press 1 to submit it.",
+        }[lang]
         reply_text = f"{lead} {_spoken_draft(db, draft, lang, draft_source)}"
         meta["draft_id"] = draft.draft_id
-    elif is_new_grievance_command(effective_text) and draft is not None:
-        reply_text = (
-            f"You already have an open draft {draft.draft_id}. "
-            f"Press 5 to cancel it, or press 1 to submit it. {_spoken_draft(db, draft, lang, draft_source)}"
-        )
-        meta["draft_id"] = draft.draft_id
     else:
-        multi_res = try_handle_multi_dept_message(
-            db, user=user, session=session, draft=draft, text=effective_text, lang=lang,
-        )
+        multi_res = None
+        try:
+            multi_res = try_handle_multi_dept_message(
+                db, user=user, session=session, draft=draft, text=effective_text, lang=lang,
+            )
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Calling multi-dept turn failed call_sid=%s err=%s", call_sid, type(exc).__name__)
         if multi_res is not None:
             m_reply, m_meta = multi_res
-            reply_text = sanitize_for_speech(m_reply)
+            reply_text = safe_spoken_text(m_reply, lang, fallback=format_voice_retry_prompt(lang))
             meta.update(m_meta)
             if sec_res and m_meta.get("ticket_id"):
                 link_security_event(db, sec_res.get("event_id"), ticket_id=m_meta["ticket_id"])
         else:
-            res = process_intake_message(
-                db,
-                user=user,
-                text=(
-                    f"[Respond strictly in {'Marathi' if locked == 'mr' else ('Hindi' if locked == 'hi' else 'English')}] {effective_text}"
-                    if locked
-                    else effective_text
-                ),
-                session_id=draft.session_id if draft is not None else session.session_id,
-                draft_id=draft.draft_id if draft else None,
-                language_hint=lang,
-                source_mode="VOICE",
-                security_checked=True,
-            )
+            try:
+                res = process_intake_message(
+                    db,
+                    user=user,
+                    text=effective_text,
+                    session_id=draft.session_id if draft is not None else session.session_id,
+                    draft_id=draft.draft_id if draft else None,
+                    language_hint=lang,
+                    response_language=locked or None,
+                    source_mode="VOICE",
+                    security_checked=True,
+                )
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Calling intake turn failed call_sid=%s err=%s", call_sid, type(exc).__name__)
+                res = {}
             res_draft = res.get("draft") if isinstance(res.get("draft"), dict) else None
             if sec_res and res_draft and res_draft.get("draft_id"):
                 link_security_event(db, sec_res.get("event_id"), draft_id=res_draft["draft_id"])
@@ -552,13 +619,18 @@ def handle_calling_turn(
                 )
                 meta["draft_id"] = res_draft.get("draft_id")
             else:
-                bot_msg = sanitize_for_speech(res.get("bot_message") or "")
-                reply_text = bot_msg or format_voice_welcome(
-                    lang,
-                    profile_name=user.full_name,
-                    has_open_draft=updated_draft is not None,
+                fallback_msg = (
+                    format_voice_retry_prompt(lang)
+                    if not res
+                    else format_voice_welcome(
+                        lang,
+                        profile_name=user.full_name,
+                        has_open_draft=updated_draft is not None,
+                    )
                 )
+                reply_text = safe_spoken_text(res.get("bot_message"), lang, fallback=fallback_msg)
 
+    reply_text = safe_spoken_text(reply_text, lang)
     if security_notice and security_notice not in reply_text:
         reply_text = f"{security_notice} {reply_text}".strip()
 
@@ -604,7 +676,7 @@ async def handle_exotel_recording(
 ) -> dict[str, Any]:
     """Download an Exotel recording, transcribe via Groq Whisper + Silero VAD, and run agent turn."""
     event_key = f"rec:{call_sid}:{recording_url}"
-    if not _mark_event_seen(event_key):
+    if not await asyncio.to_thread(_mark_event_seen, event_key):
         return {"handled": False, "reason": "duplicate_recording"}
 
     ex = client or ExotelClient()
@@ -646,7 +718,7 @@ async def handle_exotel_recording(
             "handled": True,
             "call_sid": call_sid,
             "transcript": "",
-            "reply": "Voice transcription is temporarily busy. Please try again shortly.",
+            "reply": "I'm sorry, I couldn't process your voice message right now. Please try again in a moment.",
         }
 
 
@@ -661,7 +733,8 @@ async def handle_exotel_webhook(
     caller = str(params.get("From") or params.get("CallFrom") or params.get("caller") or "").strip()
     to_num = str(params.get("To") or params.get("CallTo") or "").strip()
     status_val = str(params.get("Status") or params.get("CallStatus") or params.get("EventType") or "").strip().lower()
-    digits = str(params.get("digits") or params.get("Digits") or "").strip().strip('"')
+    digit_value = params.get("digits", params.get("Digits"))
+    digits = str(digit_value if digit_value is not None else "").strip().strip('"')
     recording_url = str(params.get("RecordingUrl") or params.get("recording_url") or "").strip()
     speech_text = str(params.get("SpeechResult") or params.get("text") or "").strip()
     direction = str(params.get("Direction") or "inbound").strip().lower()
@@ -679,8 +752,12 @@ async def handle_exotel_webhook(
         )
 
     speech_hash = hashlib.sha256(speech_text.encode("utf-8")).hexdigest()[:12] if speech_text else "-"
+    # The same command can be intentional on later turns. Prefer Exotel's unique event ID.
+    sequence = params.get("EventSid") or params.get("SequenceNumber")
     event_key = f"wh:{call_sid}:{status_val or 'passthru'}:{digits or '-'}:{speech_hash}"
-    if not _mark_event_seen(event_key):
+    if sequence is not None:
+        event_key = f"wh:{call_sid}:event:{sequence}"
+    if not await asyncio.to_thread(_mark_event_seen, event_key):
         return {"handled": False, "reason": "duplicate_event"}
 
     await asyncio.to_thread(

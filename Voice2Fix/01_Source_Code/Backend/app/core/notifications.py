@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import html
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.core.emailer import send_email
+from app.core.config import get_settings
+from app.core.emailer import post_brevo_email_http, send_email
 from app.core.mongo_orm import Session
 from app.core.redact import redact_text
-from app.db.models import Notification, NotificationLedger, Ticket, User
+from app.db.models import Notification, NotificationLedger, OutboxEvent, Ticket, User
 from app.services.events import publish_event
 
 _IST = timezone(timedelta(hours=5, minutes=30))
@@ -281,6 +283,14 @@ def build_structured_status_email(
     return subject, html_body, text_body
 
 
+def _is_stub_email(email: str | None) -> bool:
+    """Return True when email is absent or a synthetic WhatsApp/Calling placeholder."""
+    clean = str(email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return True
+    return clean.endswith(".voice2fix.local") or clean.endswith("@whatsapp.invalid")
+
+
 def dispatch_ticket_status_notifications(
     db: Session,
     *,
@@ -292,10 +302,11 @@ def dispatch_ticket_status_notifications(
     message: str | None = None,
     note: str | None = None,
     skip_external_email: bool = False,
+    skip_external_whatsapp: bool = False,
     idempotency_key: str | None = None,
     emit_sse: bool = True,
 ) -> dict[str, Any]:
-    """Deliver in-app, mobile push (SSE + OS local notification), and structured Brevo email on status changes."""
+    """Deliver in-app, mobile push (SSE + OS local notification), structured Brevo email, and WhatsApp."""
     now = datetime.now(timezone.utc)
     norm_status = (status_to or ticket.status or "UPDATED").strip().upper()
     norm_event = (event_type or f"STATUS_{norm_status}").strip().upper()
@@ -312,27 +323,20 @@ def dispatch_ticket_status_notifications(
         raw_text = message or f"Your grievance {ticket.ticket_id} is now {_human_status(norm_status)} ({ticket.department or ticket.department_id})."
         short_body = redact_text(str(raw_text).strip())[0]
 
-    # Deduplicate same transition in NotificationLedger / Notification so mobile
-    # push and in-app updates are never sent repeatedly for the same event.
+    # Fetch all ledger rows for this (ticket, event) in one round-trip instead of 3 separate queries.
     subject_line = f"{ticket.ticket_id} · {title}"
-    existing_in_app_ledger = (
+    event_ledgers = (
         db.query(NotificationLedger)
         .filter(
             NotificationLedger.ticket_id == ticket.ticket_id,
             NotificationLedger.event == norm_event,
-            NotificationLedger.channel == "IN_APP",
         )
-        .first()
+        .all()
     )
-    existing_push_ledger = (
-        db.query(NotificationLedger)
-        .filter(
-            NotificationLedger.ticket_id == ticket.ticket_id,
-            NotificationLedger.event == norm_event,
-            NotificationLedger.channel == "PUSH",
-        )
-        .first()
-    )
+    ledger_channels = {row.channel for row in event_ledgers}
+    has_in_app_ledger = "IN_APP" in ledger_channels
+    has_push_ledger = "PUSH" in ledger_channels
+    has_wa_ledger = "WHATSAPP" in ledger_channels
     existing_same_body = (
         db.query(Notification)
         .filter(
@@ -343,8 +347,8 @@ def dispatch_ticket_status_notifications(
         )
         .first()
     )
-    if (idempotency_key is not None and (existing_in_app_ledger is not None or existing_push_ledger is not None)) or (
-        existing_same_body is not None and existing_push_ledger is not None
+    if (idempotency_key is not None and (has_in_app_ledger or has_push_ledger)) or (
+        existing_same_body is not None and has_push_ledger
     ):
         return {"skipped_duplicate": True, "ticket_id": ticket.ticket_id, "event": norm_event}
 
@@ -386,7 +390,7 @@ def dispatch_ticket_status_notifications(
         results["channels"]["in_app"] = {"notification_id": notif_id, "status": "DELIVERED"}
 
     # 2. Mobile Push record + SSE real-time event (drives OS notification on mobile & live badge on web/mobile)
-    if channels.get("push", True) and not (existing_same_body is not None or (idempotency_key is not None and existing_push_ledger is not None)):
+    if channels.get("push", True) and not (existing_same_body is not None or (idempotency_key is not None and has_push_ledger)):
         push_ledger_id = f"NL-{uuid.uuid4().hex[:12].upper()}"
         db.add(
             NotificationLedger(
@@ -420,9 +424,31 @@ def dispatch_ticket_status_notifications(
             )
         results["channels"]["push"] = {"ledger_id": push_ledger_id, "status": "DELIVERED"}
 
-    # 3. Structured Brevo Email
-    if user and user.email and channels.get("email", True) and not skip_external_email:
-        subject, html_body, text_body = build_structured_status_email(
+    # 3 & 4. Prepare external Email (Brevo) and WhatsApp (Green API) delivery.
+    # Run HTTP calls concurrently with zero DB access in worker threads so status
+    # updates and submissions do not block sequentially on two remote APIs.
+    settings = get_settings()
+    want_email = bool(
+        user
+        and user.email
+        and not _is_stub_email(user.email)
+        and channels.get("email", True)
+        and not skip_external_email
+    )
+    want_wa = bool(
+        user
+        and user.mobile_number
+        and channels.get("whatsapp", True)
+        and not skip_external_whatsapp
+        and not has_wa_ledger
+    )
+
+    email_subject = email_html = email_text = ""
+    email_idem = f"email-{idem}"
+    precomputed_email: dict[str, Any] | None = None
+    needs_email_http = False
+    if want_email and user is not None:
+        email_subject, email_html, email_text = build_structured_status_email(
             ticket=ticket,
             status_to=norm_status,
             status_from=status_from,
@@ -433,21 +459,120 @@ def dispatch_ticket_status_notifications(
             restricted=restricted,
             updated_at=now,
         )
+        existing_email_outbox = (
+            db.query(OutboxEvent).filter(OutboxEvent.idempotency_key == email_idem).first()
+        )
+        needs_email_http = bool(
+            existing_email_outbox is None
+            and settings.brevo_configured
+            and not user.email.lower().endswith(".invalid")
+        )
+
+    def _run_email_http() -> dict[str, Any]:
+        assert user is not None
+        payload: dict[str, Any] = {
+            "sender": {
+                "name": settings.brevo_sender_name,
+                "email": settings.brevo_sender_email or "noreply@voice2fix.local",
+            },
+            "to": [{"email": user.email, **({} if restricted or not user.full_name else {"name": user.full_name})}],
+            "subject": email_subject,
+            "htmlContent": email_html,
+        }
+        if email_text:
+            payload["textContent"] = email_text
+        return post_brevo_email_http(payload, settings.brevo_api_key or "", user.email)
+
+    def _run_wa_http() -> dict[str, Any]:
+        try:
+            from app.whatsapp.service import send_whatsapp_ticket_update
+
+            return send_whatsapp_ticket_update(
+                ticket=ticket,
+                user=user,
+                status_to=norm_status,
+                message=short_body,
+                restricted=restricted,
+            )
+        except Exception as exc:
+            return {"status": "FAILED", "error": type(exc).__name__, "message_id": None}
+
+    wa_res: dict[str, Any] | None = None
+    if needs_email_http and want_wa:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_email = pool.submit(_run_email_http)
+            f_wa = pool.submit(_run_wa_http)
+            precomputed_email = f_email.result()
+            wa_res = f_wa.result()
+    else:
+        if needs_email_http:
+            precomputed_email = _run_email_http()
+        if want_wa:
+            wa_res = _run_wa_http()
+
+    if want_email and user is not None:
         email_res = send_email(
             db,
             to_email=user.email,
             to_name=None if restricted else user.full_name,
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
+            subject=email_subject,
+            html_body=email_html,
+            text_body=email_text,
             event_type=f"ticket.{norm_event.lower()}",
             ticket_id=ticket.ticket_id,
             incident_id=ticket.incident_id,
             user_id=user.user_id,
             restricted_redacted=restricted,
-            idempotency_key=f"email-{idem}",
+            idempotency_key=email_idem,
+            precomputed_delivery=precomputed_email,
             commit=False,
         )
         results["channels"]["email"] = email_res
+    elif user and _is_stub_email(user.email):
+        results["channels"]["email"] = {"status": "SKIPPED_NO_EMAIL", "reason": "no_registered_email"}
+
+    if want_wa and user is not None and wa_res is not None:
+        wa_status = str(wa_res.get("status") or "FAILED")
+        wa_ledger_id = f"NL-{uuid.uuid4().hex[:12].upper()}"
+        wa_notif_id = f"NTF-{uuid.uuid4().hex[:12].upper()}"
+        wa_recipient = str(user.mobile_number).strip()
+        masked_wa = wa_recipient[-4:].rjust(len(wa_recipient), "*") if len(wa_recipient) > 4 else wa_recipient
+        db.add(
+            NotificationLedger(
+                ledger_id=wa_ledger_id,
+                incident_id=ticket.incident_id,
+                event=norm_event,
+                ticket_id=ticket.ticket_id,
+                channel="WHATSAPP",
+                recipient=masked_wa,
+                status=wa_status,
+                attempts=1,
+                provider_id=wa_res.get("message_id"),
+                error_message=wa_res.get("error"),
+                delivered_at=now if wa_status == "DELIVERED" else None,
+            )
+        )
+        db.add(
+            Notification(
+                notification_id=wa_notif_id,
+                ticket_id=ticket.ticket_id,
+                incident_id=ticket.incident_id,
+                user_id=user.user_id,
+                channel="WHATSAPP",
+                recipient=masked_wa,
+                subject=subject_line,
+                body=short_body,
+                language=ticket.language or "en",
+                status=wa_status,
+                provider_id=wa_res.get("message_id"),
+                restricted_redacted=restricted,
+            )
+        )
+        results["channels"]["whatsapp"] = {
+            "ledger_id": wa_ledger_id,
+            "notification_id": wa_notif_id,
+            "status": wa_status,
+            "error": wa_res.get("error"),
+        }
 
     return results

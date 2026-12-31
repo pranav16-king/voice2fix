@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -16,6 +17,68 @@ from app.db.models import Notification, NotificationLedger, OutboxEvent
 logger = logging.getLogger(__name__)
 
 BREVO_SMTP_EMAIL_URL = "https://api.brevo.com/v3/smtp/email"
+
+_brevo_http_lock = threading.Lock()
+_brevo_http_client: httpx.Client | None = None
+
+
+def _get_brevo_http_client() -> httpx.Client:
+    """Reuse a keep-alive HTTP pool for Brevo API calls to avoid per-email TLS handshakes."""
+    global _brevo_http_client
+    client = _brevo_http_client
+    if client is not None and not client.is_closed:
+        return client
+    with _brevo_http_lock:
+        if _brevo_http_client is None or _brevo_http_client.is_closed:
+            _brevo_http_client = httpx.Client(
+                limits=httpx.Limits(max_connections=12, max_keepalive_connections=6, keepalive_expiry=60.0),
+                timeout=httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=2.0),
+            )
+        return _brevo_http_client
+
+
+def post_brevo_email_http(payload: dict[str, Any], api_key: str, to_email: str) -> dict[str, Any]:
+    """Perform the outbound Brevo HTTP request without touching DB state (safe in worker threads)."""
+    now = datetime.now(timezone.utc)
+    try:
+        resp = _get_brevo_http_client().post(
+            BREVO_SMTP_EMAIL_URL,
+            headers={
+                "api-key": api_key,
+                "Content-Type": "application/json",
+                "accept": "application/json",
+            },
+            json=payload,
+        )
+        http_status = resp.status_code
+        if 200 <= resp.status_code < 300:
+            data = resp.json() if resp.content else {}
+            return {
+                "status_val": "SENT",
+                "http_status": http_status,
+                "provider_id": str(data.get("messageId") or data.get("messageIds") or ""),
+                "error_msg": None,
+                "delivered_at": now,
+            }
+        error_msg = f"Brevo HTTP {resp.status_code}: {resp.text[:300]}"
+        logger.warning("Brevo email non-2xx for %s: %s", to_email, error_msg)
+        return {
+            "status_val": "SIMULATED_OFFLINE",
+            "http_status": http_status,
+            "provider_id": None,
+            "error_msg": error_msg,
+            "delivered_at": None,
+        }
+    except Exception as exc:
+        error_msg = f"Brevo network fallback: {type(exc).__name__}: {exc}"
+        logger.warning("Brevo email offline fallback for %s: %s", to_email, error_msg)
+        return {
+            "status_val": "SIMULATED_OFFLINE",
+            "http_status": None,
+            "provider_id": None,
+            "error_msg": error_msg,
+            "delivered_at": None,
+        }
 
 
 def send_email(
@@ -32,6 +95,7 @@ def send_email(
     to_name: str | None = None,
     restricted_redacted: bool = False,
     idempotency_key: str | None = None,
+    precomputed_delivery: dict[str, Any] | None = None,
     commit: bool = True,
 ) -> dict[str, Any]:
     """Send transactional email via Brevo API and record every outbound attempt in outbox + ledger."""
@@ -85,31 +149,14 @@ def send_email(
         error_msg = "Synthetic RFC2606 .invalid recipient logged locally without external delivery."
         delivered_at = now
     else:
-        try:
-            with httpx.Client(timeout=6.0) as client:
-                resp = client.post(
-                    BREVO_SMTP_EMAIL_URL,
-                    headers={
-                        "api-key": settings.brevo_api_key or "",
-                        "Content-Type": "application/json",
-                        "accept": "application/json",
-                    },
-                    json=payload,
-                )
-            http_status = resp.status_code
-            if 200 <= resp.status_code < 300:
-                status_val = "SENT"
-                data = resp.json() if resp.content else {}
-                provider_id = str(data.get("messageId") or data.get("messageIds") or "")
-                delivered_at = now
-            else:
-                status_val = "SIMULATED_OFFLINE"
-                error_msg = f"Brevo HTTP {resp.status_code}: {resp.text[:300]}"
-                logger.warning("Brevo email non-2xx for %s: %s", to_email, error_msg)
-        except Exception as exc:
-            status_val = "SIMULATED_OFFLINE"
-            error_msg = f"Brevo network fallback: {type(exc).__name__}: {exc}"
-            logger.warning("Brevo email offline fallback for %s: %s", to_email, error_msg)
+        delivery = precomputed_delivery or post_brevo_email_http(
+            payload, settings.brevo_api_key or "", to_email
+        )
+        status_val = str(delivery["status_val"])
+        http_status = delivery.get("http_status")
+        provider_id = delivery.get("provider_id")
+        error_msg = delivery.get("error_msg")
+        delivered_at = delivery.get("delivered_at")
 
     # Store sanitized summary in outbox (never storing API key)
     outbox_row = OutboxEvent(

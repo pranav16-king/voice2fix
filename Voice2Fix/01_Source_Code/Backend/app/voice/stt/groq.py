@@ -21,8 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import get_settings
-from app.core.llm import _get_groq_sdk, get_llm_client
+from app.core.llm import (
+    _disabled_keys, _get_groq_sdk, _get_latency_ms, _pool_lock, _record_latency, get_llm_client,
+)
 from app.core.mongo_orm import Session
+from app.core.redis_cache import is_key_in_cooldown, mark_key_cooldown
 from app.voice.stt.base import Hypothesis
 from app.voice.stt.lexicon import (
     assess_transcript_quality,
@@ -471,6 +474,29 @@ def _select_models(mode: str | None) -> tuple[str, ...]:
     return GROQ_MODELS
 
 
+def _record_groq_stt_error(api_key: str, exc: Exception, model: str) -> bool:
+    """Disable invalid keys and cool down throttled/failing keys for immediate STT failover."""
+    status_code = getattr(exc, "status_code", None)
+    err_type = type(exc).__name__
+    if status_code in (401, 403) or err_type in ("AuthenticationError", "PermissionDeniedError"):
+        with _pool_lock:
+            _disabled_keys.add(api_key)
+        mark_key_cooldown("groq", api_key, ttl_s=300)
+        return True
+    if status_code == 429 or err_type == "RateLimitError" or "429" in str(exc):
+        mark_key_cooldown(f"groq_stt:{model}", api_key, ttl_s=30)
+        return False  # The other Whisper model may have quota on this key.
+    if err_type in ("APITimeoutError", "TimeoutError") or isinstance(exc, TimeoutError):
+        mark_key_cooldown("groq_stt", api_key, ttl_s=30)
+        return True
+    if err_type in ("APIConnectionError", "InternalServerError") or (
+        isinstance(status_code, int) and status_code >= 500
+    ):
+        mark_key_cooldown("groq_stt", api_key, ttl_s=20)
+        return True
+    return False
+
+
 def _sync_groq_transcribe(
     *,
     audio_bytes: bytes,
@@ -557,10 +583,26 @@ def _sync_groq_transcribe(
             audio_rescue_used=rescue_used,
         )
 
+    with _pool_lock:
+        disabled = set(_disabled_keys)
+    active_chain = [(slot, key) for slot, key in key_chain if key not in disabled]
+    failed_keys: set[str] = set()
+
     for model_name in models:
-        for slot_name, api_key in key_chain:
-            if time.perf_counter() - t0 >= 15:
+        effective_chain = sorted(
+            active_chain, key=lambda entry: _get_latency_ms("groq_stt", entry[1], model_name) or float("inf")
+        )
+        for idx, (slot_name, api_key) in enumerate(effective_chain):
+            if (
+                api_key in failed_keys or is_key_in_cooldown("groq_stt", api_key)
+                or is_key_in_cooldown(f"groq_stt:{model_name}", api_key)
+            ):
+                continue
+            remaining = 15.0 - (time.perf_counter() - t0)
+            if remaining <= 0:
                 raise TimeoutError("Transcription deadline exceeded.")
+            attempt_timeout = min(3.0 if (duration_s or 0) <= 25 else 8.0, remaining)
+            started = time.perf_counter()
             try:
                 client = _get_groq_sdk(api_key)
                 kwargs: dict[str, Any] = {
@@ -569,11 +611,12 @@ def _sync_groq_transcribe(
                     "prompt": prompt,
                     "response_format": "verbose_json",
                     "temperature": 0.0,
-                    "timeout": max(0.1, 15.0 - (time.perf_counter() - t0)),
+                    "timeout": max(0.1, attempt_timeout),
                 }
                 if lang_param:
                     kwargs["language"] = lang_param
                 result = client.audio.transcriptions.create(**kwargs)
+                _record_latency("groq_stt", api_key, model_name, (time.perf_counter() - started) * 1000, slot=slot_name)
                 raw_text = str(getattr(result, "text", "") or "").strip()
                 reported_lang = getattr(result, "language", None)
                 return _finalize(
@@ -582,26 +625,28 @@ def _sync_groq_transcribe(
                     conf=_estimate_confidence(result),
                     model_name=model_name,
                     slot_name=slot_name,
-                    fallback_used=(model_name != models[0]),
+                    fallback_used=(model_name != models[0] or idx > 0),
                     silent=_provider_silence(result),
                 )
             except Exception as exc:
                 last_err = exc
                 err_type = type(exc).__name__
+                if _record_groq_stt_error(api_key, exc, model_name):
+                    failed_keys.add(api_key)
                 logger.warning(
                     "Groq Whisper STT failed (model=%s, slot=%s, err_type=%s)",
                     model_name,
                     slot_name,
                     err_type,
                 )
-                if err_type == "BadRequestError" and time.perf_counter() - t0 < 15:
+                if api_key not in failed_keys and err_type == "BadRequestError" and time.perf_counter() - t0 < 15:
                     try:
                         retry_res = client.audio.transcriptions.create(
                             file=(filename, audio_bytes, mime_type),
                             model=model_name,
                             response_format="verbose_json",
                             temperature=0.0,
-                            timeout=max(0.1, 15.0 - (time.perf_counter() - t0)),
+                            timeout=max(0.1, min(attempt_timeout, 15.0 - (time.perf_counter() - t0))),
                         )
                         raw_text = str(getattr(retry_res, "text", "") or "").strip()
                         reported_lang = getattr(retry_res, "language", None)
@@ -615,6 +660,11 @@ def _sync_groq_transcribe(
                             silent=_provider_silence(retry_res),
                         )
                     except Exception as retry_exc:
+                        last_err = retry_exc
+                        if type(retry_exc).__name__ != "BadRequestError":
+                            if _record_groq_stt_error(api_key, retry_exc, model_name):
+                                failed_keys.add(api_key)
+                            continue
                         logger.warning(
                             "Groq Whisper STT prompt-less retry failed (model=%s, slot=%s, err_type=%s)",
                             model_name,

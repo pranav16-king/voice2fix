@@ -13,6 +13,18 @@ from app.db.models import Ticket, TicketTimeline
 _MD_NOISE_RE = re.compile(r"[*_`#•━]+")
 _URL_RE = re.compile(r"https?://\S+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_SCARY_OR_TECH_RE = re.compile(
+    r"\b(?:"
+    r"groq|gemini|openrouter|traceback|stack\s*trace|rate[\s-]*limit(?:ed)?|"
+    r"api[\s-]*(?:key|error|limit|timeout|quota)|"
+    r"internal\s+server\s+error|service\s+unavailable|network\s+error|system\s+error|unknown\s+error|http\s+error|"
+    r"http\s*[45]\d\d|status\s*code\s*[45]\d\d|"
+    r"timed?\s*out|timeout|cancell?ed(?:error)?|cancellation(?:error)?|"
+    r"exception|jsondecodeerror|keyerror|valueerror|runtimeerror|typeerror|nonetype|"
+    r"mongodb|redis|qdrant"
+    r")\b|error:\s",
+    re.IGNORECASE,
+)
 _EMOJI_RE = re.compile(
     "["
     "\U0001F300-\U0001FAFF"
@@ -240,3 +252,109 @@ def format_voice_status_notification(
     if lk == "hi":
         return f"शिकायत {ticket.ticket_id} की स्थिति अब {clean_st} है। {clean_msg}"
     return f"Update on grievance {ticket.ticket_id}: status is now {clean_st}. {clean_msg}"
+
+
+def format_missing_caller_id() -> str:
+    return (
+        "We could not detect your phone number for this call. "
+        "Please call again with caller ID enabled or use the Voice2Fix mobile app or WhatsApp helpline."
+    )
+
+
+def format_progress_prompt(lang: str | None = "en") -> str:
+    return {
+        "mr": "मी तपासत आहे. कृपया थोडा वेळ थांबा.",
+        "hi": "मैं जाँच कर रही हूँ। कृपया थोड़ा इंतज़ार करें।",
+        "en": "I'm checking that for you. Please stay on the line.",
+    }[_norm_lang(lang)]
+
+
+def format_voice_retry_prompt(lang: str | None = "en") -> str:
+    return {
+        "mr": "माफ करा, मला तुमचे बोलणे नीट समजले नाही. कृपया तुमची समस्या पुन्हा एकदा हळू सांगा.",
+        "hi": "माफ़ कीजिए, मैं आपकी बात ठीक से समझ नहीं पाई। कृपया अपनी समस्या एक बार फिर धीरे से बताएं।",
+        "en": "I'm sorry, I didn't catch that clearly. Please repeat your issue once more.",
+    }[_norm_lang(lang)]
+
+
+def format_invalid_dtmf_prompt(lang: str | None = "en") -> str:
+    return {
+        "mr": "अवैध पर्याय. मसुदा सबमिटसाठी एक, बदलण्यासाठी दोन, ठिकाणासाठी तीन, सुधारणेसाठी चार, रद्द करण्यासाठी पाच, इतिहासासाठी शून्य किंवा भाषा बदलण्यासाठी नऊ दाबा.",
+        "hi": "अमान्य विकल्प। ड्राफ्ट सबमिट के लिए एक, संपादन के लिए दो, स्थान के लिए तीन, सुधारने के लिए चार, रद्द करने के लिए पाँच, इतिहास के लिए शून्य या भाषा बदलने के लिए नौ दबाएँ।",
+        "en": "That key is not recognized. Press 1 to submit, 2 to edit, 3 for location, 4 to polish, 5 to cancel, 0 for history, or 9 to change language.",
+    }[_norm_lang(lang)]
+
+
+def format_no_open_draft_prompt(lang: str | None = "en") -> str:
+    return {
+        "mr": "सध्या कोणताही सक्रिय मसुदा नाही. कृपया तुमची समस्या बोला, जुन्या तक्रारींसाठी शून्य दाबा, किंवा भाषा बदलण्यासाठी नऊ दाबा.",
+        "hi": "अभी कोई खुला ड्राफ्ट नहीं है। कृपया अपनी समस्या बोलें, पुरानी शिकायतों के लिए शून्य दबाएँ, या भाषा बदलने के लिए नौ दबाएँ।",
+        "en": "There is no open draft right now. Please describe your issue, press 0 for grievance history, or press 9 to change language.",
+    }[_norm_lang(lang)]
+
+
+def format_edit_draft_prompt(lang: str | None = "en") -> str:
+    return {
+        "mr": "कृपया मसुद्यात काय बदलायचे आहे ते बोला.",
+        "hi": "कृपया बताएं कि ड्राफ्ट में क्या बदलना है।",
+        "en": "Please tell me what you would like to update in your grievance draft.",
+    }[_norm_lang(lang)]
+
+
+def format_change_location_prompt(lang: str | None = "en") -> str:
+    return {
+        "mr": "कृपया तक्रारीचे नवीन ठिकाण आणि तालुका सांगा.",
+        "hi": "कृपया शिकायत का नया स्थान और तालुका बताएं।",
+        "en": "Please say the updated locality, landmark, and taluka for your grievance.",
+    }[_norm_lang(lang)]
+
+
+def contains_scary_or_tech_jargon(text: str | None) -> bool:
+    """Return True when text contains provider names, errors, timeouts, or cancellation jargon."""
+    return bool(_SCARY_OR_TECH_RE.search(str(text or "")))
+
+
+def safe_spoken_text(
+    text: str | None,
+    lang: str | None = "en",
+    *,
+    fallback: str | None = None,
+) -> str:
+    """Sanitize speech text and swap in a calm conversational prompt if technical jargon appears."""
+    clean = sanitize_for_speech(text)
+    if clean and not contains_scary_or_tech_jargon(clean):
+        return clean
+    return sanitize_for_speech(fallback) if fallback else format_voice_retry_prompt(lang)
+
+
+_STATIC_CACHEABLE_PROMPTS: frozenset[str] = frozenset(
+    sanitize_for_speech(p)
+    for p in (
+        format_language_menu(),
+        *(text for _, text in language_menu_segments()),
+        format_missing_caller_id(),
+        *(
+            prompt
+            for lang in ("en", "hi", "mr")
+            for prompt in (
+                format_language_selected(lang),
+                format_language_selected(lang, has_open_draft=True),
+                format_voice_welcome(lang, has_open_draft=True),
+                format_progress_prompt(lang),
+                format_voice_welcome(lang),
+                format_invalid_dtmf_prompt(lang),
+                format_no_open_draft_prompt(lang),
+                format_voice_history([], lang),
+                format_voice_retry_prompt(lang),
+                format_edit_draft_prompt(lang),
+                format_change_location_prompt(lang),
+            )
+        ),
+    )
+)
+
+
+def is_static_cacheable_prompt(text: str | None) -> bool:
+    """Return True only for exact known static, non-PII calling prompts safe for shared Redis L2."""
+    clean = sanitize_for_speech(text)
+    return bool(clean) and clean in _STATIC_CACHEABLE_PROMPTS

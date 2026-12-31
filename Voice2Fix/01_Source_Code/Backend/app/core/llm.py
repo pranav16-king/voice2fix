@@ -11,10 +11,13 @@ import base64
 import io
 import json
 import logging
+import math
 import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from PIL import Image, ImageStat
@@ -22,7 +25,10 @@ from PIL import Image, ImageStat
 from app.core.config import Settings, get_settings
 from app.core.ai_guard import SECURITY_PREAMBLE, harden, leaks, scan, screen_output
 from app.core.redact import redact_text
-from app.core.redis_cache import is_key_in_cooldown, mark_key_cooldown
+from app.core.redis_cache import (
+    cache_get_many_json, cache_set_json, hash_value, is_key_in_cooldown, mark_key_cooldown,
+    refresh_key_cooldowns,
+)
 from app.core.tracing import get_langfuse_client, observe_agent
 
 logger = logging.getLogger(__name__)
@@ -62,6 +68,98 @@ _usage_lock = threading.Lock()
 _agent_key_usage: dict[str, dict[str, Any]] = {}
 _unavailable_models: set[str] = set()
 _disabled_keys: set[str] = set()
+_latency_lock = threading.Lock()
+# Keyed by (provider, sha256_fingerprint, model) -> rolling EMA latency in ms (never stores raw keys).
+_latency_ema: dict[tuple[str, str, str], float] = {}
+_latency_meta: dict[tuple[str, str, str], tuple[str, str, str, int]] = {}
+_LATENCY_EMA_ALPHA = 0.35
+
+
+_call_deadline: ContextVar[float | None] = ContextVar("call_deadline", default=None)
+
+
+@contextmanager
+def calling_turn_budget():
+    """Share the provider budget across all serial agent steps of one phone turn."""
+    token = _call_deadline.set(time.monotonic() + 12.0)
+    try:
+        yield
+    finally:
+        _call_deadline.reset(token)
+
+
+def _latency_fingerprint(provider: str, api_key: str) -> str:
+    return hash_value(f"{provider}:{api_key}")[:24]
+
+
+def _record_latency(provider: str, api_key: str, model: str, ms: float, *, slot: str = "") -> None:
+    """Update rolling EMA latency in memory and fire-and-forget sync to Redis L2 (no raw keys)."""
+    if not api_key or not model or not math.isfinite(ms) or ms < 0:
+        return
+    fp = _latency_fingerprint(provider, api_key)
+    k = (provider, fp, model)
+    val = float(ms)
+    with _latency_lock:
+        prev = _latency_ema.get(k)
+        ema = val if prev is None else (_LATENCY_EMA_ALPHA * val + (1.0 - _LATENCY_EMA_ALPHA) * prev)
+        ema_rounded = round(ema, 1)
+        _latency_ema[k] = ema_rounded
+        prev_meta = _latency_meta.get(k)
+        eff_slot = slot or (prev_meta[1] if prev_meta else "unknown")
+        samples = (prev_meta[3] if prev_meta else 0) + 1
+        _latency_meta[k] = (provider, eff_slot, model, samples)
+    cache_set_json(
+        "llm_perf",
+        f"{provider}:{fp}:{hash_value(model)[:12]}",
+        {
+            "provider": provider,
+            "slot": eff_slot,
+            "model": model,
+            "avg_ms": ema_rounded,
+            "samples": samples,
+        },
+        ttl_s=3600,
+        async_l2=True,
+    )
+
+
+def _get_latency_ms(provider: str, api_key: str, model: str) -> float | None:
+    """Read rolling EMA latency from L1 memory only (zero Redis RTT overhead)."""
+    if not api_key or not model:
+        return None
+    fp = _latency_fingerprint(provider, api_key)
+    with _latency_lock:
+        return _latency_ema.get((provider, fp, model))
+
+
+def refresh_call_routes() -> None:
+    """Prime local routing from other workers without sending credentials to Redis."""
+    client = get_llm_client("intake")
+    cfg = client.settings
+    routes = {}
+    fingerprints = set()
+    for provider, chain, models in (
+        ("groq", client.groq_key_chain(), (cfg.groq_fast_llm_model, cfg.groq_llm_model, cfg.groq_fallback_llm_model)),
+        ("groq_stt", client.groq_key_chain(), ("whisper-large-v3", "whisper-large-v3-turbo")),
+        ("gemini", client.gemini_key_chain(), (cfg.gemini_model,)),
+        ("openrouter", client.openrouter_key_chain(), (cfg.openrouter_model,)),
+    ):
+        for slot, key in chain:
+            fp = _latency_fingerprint(provider, key)
+            fingerprints.add(fp)
+            for model in models:
+                fingerprints.add(_latency_fingerprint(f"{provider}:{model}", key))
+                routes[f"{provider}:{fp}:{hash_value(model)[:12]}"] = (provider, fp, model, slot)
+    refresh_key_cooldowns(fingerprints)
+    for name, data in cache_get_many_json("llm_perf", routes).items():
+        if not isinstance(data, dict):
+            continue
+        provider, fp, model, slot = routes[name]
+        ms = data.get("avg_ms")
+        if isinstance(ms, (float, int)) and 0 < ms < 60000:
+            with _latency_lock:
+                _latency_ema.setdefault((provider, fp, model), ms)
+                _latency_meta.setdefault((provider, fp, model), (provider, slot, model, 1))
 
 
 def _run_openinference_init() -> None:
@@ -211,12 +309,13 @@ class LLMClient:
         cooled = [(slot, key) for slot, key in active if is_key_in_cooldown("gemini", key)]
         return healthy + cooled
 
-    def _get_gemini_sdk(self, api_key: str, *, timeout_ms: int = 8000) -> Any | None:
+    def _get_gemini_sdk(self, api_key: str, *, timeout_ms: int = 10000) -> Any | None:
         key = (api_key or "").strip()
         if not key:
             return None
         _ensure_openinference()
-        eff_timeout = max(2000, int(timeout_ms))
+        # Gemini API rejects HttpOptions(timeout=...) < 10000 ms with 400 INVALID_ARGUMENT.
+        eff_timeout = max(10000, int(timeout_ms))
         cache_key = (key, eff_timeout)
         with _pool_lock:
             if cache_key not in _gemini_clients:
@@ -348,6 +447,20 @@ class LLMClient:
 
         return False
 
+    def _json_attempt_failed(self, provider: str, key: str, model: str, exc: Exception, *, calling: bool) -> bool:
+        status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+        if calling and (status == 429 or "429" in str(exc)):
+            # Most inference limits are per model. A busy text model must not disable Whisper.
+            mark_key_cooldown(f"{provider}:{model}", key, ttl_s=30)
+            return False
+        if self._handle_provider_key_error(provider, key, exc):
+            return True
+        if calling:
+            # Empty/malformed JSON or transport errors must not keep winning on old timings.
+            mark_key_cooldown(f"{provider}:{model}", key, ttl_s=15)
+            return isinstance(exc, (TimeoutError, ConnectionError)) or "timeout" in type(exc).__name__.lower()
+        return False
+
     def health(self) -> dict[str, Any]:
         with _pool_lock:
             disabled = set(_disabled_keys)
@@ -383,6 +496,19 @@ class LLMClient:
         has_live = bool(unique_groq or or_keys or gem_keys)
         with _usage_lock:
             usage_snapshot = {k: dict(v) for k, v in _agent_key_usage.items()}
+        with _latency_lock:
+            latency_snapshot = [
+                {
+                    "provider": prov,
+                    "slot": slot,
+                    "model": model,
+                    "avg_ms": round(_latency_ema[k], 1),
+                    "samples": samples,
+                }
+                for k, (prov, slot, model, samples) in _latency_meta.items()
+                if k in _latency_ema
+            ]
+        latency_snapshot.sort(key=lambda item: item["avg_ms"])
         return {
             "primary_provider": self.settings.llm_provider,
             "effective_order": self.provider_order(),
@@ -399,6 +525,7 @@ class LLMClient:
             "gemini_model": self.settings.gemini_model,
             "agent_key_routing": routing,
             "agent_usage_stats": usage_snapshot,
+            "provider_latency_ms": latency_snapshot,
             "mode": "live" if has_live else "deterministic_fallback",
         }
 
@@ -574,6 +701,7 @@ class LLMClient:
         temperature: float,
         max_tokens: int = 1200,
         fast_mode: bool = False,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         client = _get_groq_sdk(api_key)
         messages = [
@@ -592,6 +720,8 @@ class LLMClient:
                     "max_tokens": effective_max_tokens,
                     "messages": messages,
                 }
+                if timeout is not None:
+                    kwargs["timeout"] = timeout
                 if is_gpt_oss:
                     kwargs["reasoning_effort"] = "low"
                 if use_rf:
@@ -601,7 +731,7 @@ class LLMClient:
                 return extract_json_object(content)
             except Exception as exc:
                 err_txt = str(exc)
-                if use_rf and ("400" in err_txt or "Failed to validate JSON" in err_txt or "response_format" in err_txt or "reasoning_effort" in err_txt):
+                if timeout is None and use_rf and ("400" in err_txt or "Failed to validate JSON" in err_txt or "response_format" in err_txt or "reasoning_effort" in err_txt):
                     logger.debug("Retrying %s (%s) without strict response_format/reasoning_effort.", model_name, slot_name)
                     continue
                 raise
@@ -621,159 +751,209 @@ class LLMClient:
         fallback_fn: Callable[[], dict[str, Any]] | None = None,
         fallback_model_name: str = "deterministic-nlp-fallback",
     ) -> tuple[dict[str, Any], str]:
-        """Call subagent's dedicated LLM key with automatic backup rotation across all keys."""
+        """Call subagent's dedicated LLM key with latency-aware fastest-first failover."""
         eff_agent = (agent or self.agent_name or "default").strip().lower()
         safe_user, _ = redact_text(user_prompt)
         system_prompt = harden(system_prompt)
-        # Bound total failover time so live calls never stall across many dead/slow keys.
-        deadline = time.monotonic() + (12.0 if fast_mode else 24.0)
+        # Bound total failover time: fast_mode grants Gemini its minimum 10s deadline + 6s fallback headroom.
+        deadline = time.monotonic() + (16.0 if fast_mode else 28.0)
 
-        for provider in self.provider_order():
+        call_deadline = _call_deadline.get()
+        calling = call_deadline is not None
+        order = self.provider_order()
+        if calling:
+            deadline = min(deadline, call_deadline, time.monotonic() + 8.0)
+            if (self.settings.llm_provider or "auto").strip().lower() == "auto":
+                order = ["groq", "gemini", "openrouter"]
+        primary_provider = order[0] if order else ""
+        with _pool_lock:
+            unavailable = set(_unavailable_models)
+
+        if calling:
+            raw_groq_candidates = [
+                self.settings.groq_fast_llm_model,
+                self.settings.groq_llm_model,
+                self.settings.groq_fallback_llm_model,
+            ]
+        elif fast_mode and not prefer_structured:
+            raw_groq_candidates: list[str | None] = [
+                self.settings.groq_fast_llm_model,
+                self.settings.groq_fallback_llm_model,
+                self.settings.groq_llm_model,
+            ]
+        elif fast_mode and prefer_structured:
+            raw_groq_candidates = [
+                self.settings.groq_fallback_llm_model,
+                self.settings.groq_fast_llm_model,
+                self.settings.groq_llm_model,
+            ]
+        else:
+            raw_groq_candidates = [
+                self.settings.groq_llm_model,
+                self.settings.groq_fallback_llm_model,
+                self.settings.groq_fast_llm_model,
+            ]
+        groq_models = [
+            m for m in dict.fromkeys(m for m in raw_groq_candidates if m)
+            if f"groq:{m}" not in unavailable
+        ]
+        gem_model = (self.settings.gemini_model or "").strip()
+        or_model = (self.settings.openrouter_model or "").strip()
+
+        candidates: list[tuple[int, int, int, str, str, str, str]] = []
+        for provider_rank, provider in enumerate(order):
+            if provider == "groq":
+                for key_idx, (slot_name, api_key) in enumerate(_healthy_only("groq", self.groq_key_chain(eff_agent))):
+                    for model_idx, model_name in enumerate(groq_models):
+                        candidates.append((provider_rank, key_idx, model_idx, "groq", slot_name, api_key, model_name))
+            elif provider == "openrouter" and or_model:
+                for or_idx, (slot_name, api_key) in enumerate(_healthy_only("openrouter", self.openrouter_key_chain())):
+                    candidates.append((provider_rank, or_idx, 0, "openrouter", slot_name, api_key, or_model))
+            elif provider == "gemini" and gem_model:
+                for g_idx, (slot_name, api_key) in enumerate(_healthy_only("gemini", self.gemini_key_chain())):
+                    candidates.append((provider_rank, g_idx, 0, "gemini", slot_name, api_key, gem_model))
+
+        if calling:
+            # Try each credential once before alternate models on the same key.
+            # Prefer the lowest measured latency within each provider on warm calls.
+            candidates.sort(key=lambda c: (
+                c[0], _get_latency_ms(c[3], c[5], c[6]) or float("inf"), c[2], c[1]
+            ))
+            seen = set()
+            first, alternates = [], []
+            for candidate in candidates:
+                _, _, _, provider, _, key, model = candidate
+                if is_key_in_cooldown(f"{provider}:{model}", key):
+                    continue
+                (alternates if (provider, key) in seen else first).append(candidate)
+                seen.add((provider, key))
+            candidates = first + alternates
+        elif fast_mode:
+            measured_map = {
+                (provider, api_key, model_name): _get_latency_ms(provider, api_key, model_name)
+                for _, _, _, provider, _, api_key, model_name in candidates
+            }
+            if any(v is not None for v in measured_map.values()):
+                candidates.sort(
+                    key=lambda c: (
+                        0 if measured_map[(c[3], c[5], c[6])] is not None else 1,
+                        measured_map[(c[3], c[5], c[6])] or 0.0,
+                        c[0],
+                        c[1],
+                        c[2],
+                    )
+                )
+        else:
+            key_best_lat: dict[tuple[str, str], float] = {}
+            for _, _, _, provider, _, api_key, model_name in candidates:
+                lat = _get_latency_ms(provider, api_key, model_name)
+                if lat is not None:
+                    kk = (provider, api_key)
+                    if kk not in key_best_lat or lat < key_best_lat[kk]:
+                        key_best_lat[kk] = lat
+            if key_best_lat:
+                candidates.sort(
+                    key=lambda c: (
+                        c[0],
+                        0 if (c[3], c[5]) in key_best_lat else 1,
+                        key_best_lat.get((c[3], c[5]), 0.0),
+                        c[1],
+                        c[2],
+                    )
+                )
+
+        failed_keys: set[tuple[str, str]] = set()
+        timed_out_providers: set[str] = set()
+        failed_models: set[str] = set()
+
+        for attempt_idx, (_p_rank, key_idx, model_idx, provider, slot_name, api_key, model_name) in enumerate(candidates):
             if time.monotonic() >= deadline:
                 break
-            if provider == "groq":
-                key_chain = _healthy_only("groq", self.groq_key_chain(eff_agent))
-                raw_candidates: list[str | None]
-                if fast_mode and not prefer_structured:
-                    raw_candidates = [
-                        self.settings.groq_fast_llm_model,
-                        self.settings.groq_fallback_llm_model,
-                        self.settings.groq_llm_model,
-                    ]
-                elif fast_mode and prefer_structured:
-                    raw_candidates = [
-                        self.settings.groq_fallback_llm_model,
-                        self.settings.groq_fast_llm_model,
-                        self.settings.groq_llm_model,
-                    ]
+            if (provider, api_key) in failed_keys or f"{provider}:{model_name}" in failed_models:
+                continue
+            if is_key_in_cooldown(provider, api_key) or provider in timed_out_providers:
+                continue
+
+            remaining = deadline - time.monotonic()
+            if remaining < 0.1:
+                break
+            attempt_s = min(remaining, {"groq": 2.0, "gemini": 3.0, "openrouter": 4.0}[provider])
+            t_req = time.perf_counter()
+            used_model = model_name
+            try:
+                if provider == "groq":
+                    parsed = self._call_groq_json(
+                        slot_name=slot_name,
+                        api_key=api_key,
+                        model_name=model_name,
+                        system_prompt=system_prompt,
+                        user_prompt=safe_user,
+                        temperature=temperature,
+                        max_tokens=max_tokens or (400 if fast_mode else 1200),
+                        fast_mode=fast_mode,
+                        timeout=attempt_s if calling else None,
+                    )
+                elif provider == "openrouter":
+                    client = _get_openrouter_sdk(api_key)
+                    resp = client.chat.completions.create(
+                        model=model_name,
+                        temperature=temperature,
+                        max_tokens=max_tokens or (650 if fast_mode else 1024),
+                        **({"timeout": attempt_s} if calling else {}),
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": safe_user},
+                        ],
+                    )
+                    content = resp.choices[0].message.content or ""
+                    used_model = getattr(resp, "model", None) or model_name
+                    parsed = extract_json_object(content)
                 else:
-                    raw_candidates = [
-                        self.settings.groq_llm_model,
-                        self.settings.groq_fallback_llm_model,
-                        self.settings.groq_fast_llm_model,
-                    ]
-                with _pool_lock:
-                    unavailable = set(_unavailable_models)
-                models = [
-                    m for m in dict.fromkeys(m for m in raw_candidates if m)
-                    if f"groq:{m}" not in unavailable
-                ]
-
-                for key_idx, (slot_name, api_key) in enumerate(key_chain):
-                    if time.monotonic() >= deadline:
-                        break
-                    for model_idx, model_name in enumerate(models):
-                        if time.monotonic() >= deadline:
-                            break
-                        try:
-                            parsed = self._call_groq_json(
-                                slot_name=slot_name,
-                                api_key=api_key,
-                                model_name=model_name,
-                                system_prompt=system_prompt,
-                                user_prompt=safe_user,
-                                temperature=temperature,
-                                max_tokens=max_tokens or (400 if fast_mode else 1200),
-                                fast_mode=fast_mode,
-                            )
-                            _record_usage(
-                                eff_agent,
-                                provider="groq",
-                                slot=slot_name,
-                                model=model_name,
-                                backup_used=(key_idx > 0 or model_idx > 0),
-                            )
-                            return parsed, model_name
-                        except Exception as exc:
-                            err_l = str(exc).lower()
-                            logger.warning(
-                                "Groq JSON failed for agent=%s slot=%s model=%s (%s); failing over.",
-                                eff_agent,
-                                slot_name,
-                                model_name,
-                                exc,
-                            )
-                            if "model_not_found" in err_l or "does not exist" in err_l:
-                                with _pool_lock:
-                                    _unavailable_models.add(f"groq:{model_name}")
-                            if self._handle_provider_key_error("groq", api_key, exc):
-                                break
-
-            elif provider == "openrouter":
-                or_chain = _healthy_only("openrouter", self.openrouter_key_chain())
-                for or_idx, (slot_name, api_key) in enumerate(or_chain):
-                    if time.monotonic() >= deadline:
-                        break
-                    try:
-                        client = _get_openrouter_sdk(api_key)
-                        resp = client.chat.completions.create(
-                            model=self.settings.openrouter_model,
-                            temperature=temperature,
-                            max_tokens=max_tokens or (650 if fast_mode else 1024),
-                            messages=[
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": safe_user},
-                            ],
-                        )
-                        content = resp.choices[0].message.content or ""
-                        used_model = getattr(resp, "model", None) or self.settings.openrouter_model
-                        parsed = extract_json_object(content)
-                        _record_usage(
-                            eff_agent,
-                            provider="openrouter",
-                            slot=slot_name,
-                            model=used_model,
-                            backup_used=True,
-                        )
-                        return parsed, used_model
-                    except Exception as exc:
-                        self._handle_provider_key_error("openrouter", api_key, exc)
-                        logger.warning(
-                            "OpenRouter backup %s failed for agent=%s (%s); continuing.",
-                            slot_name,
-                            eff_agent,
-                            exc,
-                        )
-
-            elif provider == "gemini":
-                gem_chain = _healthy_only("gemini", self.gemini_key_chain())
-                if not gem_chain:
-                    continue
-                for g_idx, (slot_name, g_key) in enumerate(gem_chain):
-                    if time.monotonic() >= deadline:
-                        break
-                    client = self._get_gemini_sdk(g_key, timeout_ms=6500 if fast_mode else 9000)
+                    client = self._get_gemini_sdk(api_key, timeout_ms=10000 if fast_mode else 12000)
                     if client is None:
                         continue
-                    try:
-                        from google.genai import types
+                    from google.genai import types
 
-                        resp = client.models.generate_content(
-                            model=self.settings.gemini_model,
-                            contents=safe_user,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
-                                response_mime_type="application/json",
-                                temperature=temperature,
-                            ),
-                        )
-                        parsed = extract_json_object(resp.text or "")
-                        _record_usage(
-                            eff_agent,
-                            provider="gemini",
-                            slot=slot_name,
-                            model=self.settings.gemini_model,
-                            backup_used=(self.provider_order()[0] != "gemini" or g_idx > 0),
-                        )
-                        return parsed, self.settings.gemini_model
-                    except Exception as exc:
-                        self._handle_provider_key_error("gemini", g_key, exc)
-                        logger.warning(
-                            "Gemini JSON failed for agent=%s slot=%s (%s); failing over.",
-                            eff_agent,
-                            slot_name,
-                            exc,
-                        )
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=safe_user,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_prompt,
+                            response_mime_type="application/json",
+                            # Gemini requires a server budget >=10 s. Limit the local wait independently.
+                            http_options=types.HttpOptions(
+                                timeout=int(attempt_s * 1000), headers={"X-Server-Timeout": "10"},
+                            ) if calling else None,
+                            temperature=temperature,
+                        ),
+                    )
+                    parsed = extract_json_object(resp.text or "")
+                if calling and not parsed:
+                    raise ValueError("Empty provider response")
+            except Exception as exc:
+                logger.warning(
+                    "JSON failover provider=%s agent=%s slot=%s model=%s error=%s",
+                    provider, eff_agent, slot_name, model_name, type(exc).__name__,
+                )
+                err_l = str(exc).lower()
+                if provider == "groq" and ("model_not_found" in err_l or "does not exist" in err_l):
+                    with _pool_lock:
+                        _unavailable_models.add(f"groq:{model_name}")
+                    failed_models.add(f"groq:{model_name}")
+                if calling and (isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower()):
+                    # A second stalled request to the same endpoint must not exhaust the turn.
+                    if any(item[3] != provider for item in candidates[attempt_idx + 1:]):
+                        timed_out_providers.add(provider)
+                if self._json_attempt_failed(provider, api_key, model_name, exc, calling=calling):
+                    failed_keys.add((provider, api_key))
+                continue
+
+            _record_latency(provider, api_key, model_name, (time.perf_counter() - t_req) * 1000, slot=slot_name)
+            _record_usage(
+                eff_agent, provider=provider, slot=slot_name, model=used_model,
+                backup_used=attempt_idx > 0 or provider != primary_provider or key_idx > 0 or model_idx > 0,
+            )
+            return parsed, used_model
 
         if fallback_fn is not None:
             _record_usage(
@@ -808,7 +988,7 @@ class LLMClient:
             {"role": "user", "content": safe_user},
         ]
         last_err_type: str | None = None
-        deadline = time.monotonic() + 14.0
+        deadline = time.monotonic() + 18.0
 
         for provider in self.provider_order():
             if time.monotonic() >= deadline:
@@ -821,7 +1001,7 @@ class LLMClient:
                     stream: Any = None
                     model_name = self.settings.gemini_model
                     try:
-                        client = self._get_gemini_sdk(g_key, timeout_ms=7000)
+                        client = self._get_gemini_sdk(g_key, timeout_ms=10000)
                         if client is None:
                             continue
                         from google.genai import types
@@ -1302,13 +1482,14 @@ class LLMClient:
 def get_llm_client(agent: str | None = None) -> LLMClient:
     """Return cached LLMClient bound cleanly to the requested subagent's primary key & backups."""
     eff = (agent or "default").strip().lower()
-    if eff not in _client_cache:
-        _client_cache[eff] = LLMClient(agent_name=eff)
+    settings = get_settings()
+    if eff not in _client_cache or _client_cache[eff].settings is not settings:
+        _client_cache[eff] = LLMClient(agent_name=eff, settings=settings)
     return _client_cache[eff]
 
 
 def reset_llm_client_for_tests() -> None:
-    """Clear cached SDK pools and per-agent LLM clients for isolated test runs."""
+    """Clear cached SDK pools, latency EMA cache, and per-agent LLM clients for isolated test runs."""
     with _pool_lock:
         _client_cache.clear()
         _groq_clients.clear()
@@ -1318,3 +1499,6 @@ def reset_llm_client_for_tests() -> None:
         _disabled_keys.clear()
     with _usage_lock:
         _agent_key_usage.clear()
+    with _latency_lock:
+        _latency_ema.clear()
+        _latency_meta.clear()

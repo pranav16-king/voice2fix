@@ -21,6 +21,7 @@ import {
   type RecurringHotspot,
 } from '../../api/hotspots';
 import { getApiErrorMessage } from '../../api/client';
+import { useAuthStore } from '../../store/auth';
 import { Tr } from '../../i18n/TranslatorProvider';
 import { formatIstShort } from '../../utils/formatters';
 import { EmptyState, ErrorBanner } from './CommandPrimitives';
@@ -83,6 +84,8 @@ const DECISIONS: Record<Decision, { title: string; confirm: string; note: string
 
 export const RecurringHotspotsPanel: React.FC = () => {
   const queryClient = useQueryClient();
+  const userRole = useAuthStore((s) => s.user?.role);
+  const canOpenCmdCase = ['admin', 'officer', 'sensitive_cell', 'supervisor'].includes(userRole ?? '');
   const [searchParams, setSearchParams] = useSearchParams();
   const urlLookback = Number(searchParams.get('lookback'));
   const lookbackDays = LOOKBACK_OPTIONS.includes(urlLookback as (typeof LOOKBACK_OPTIONS)[number])
@@ -603,7 +606,7 @@ export const RecurringHotspotsPanel: React.FC = () => {
                                 className="border-b border-line/60 text-ink"
                               >
                                 <td className="py-1.5 pr-3 font-mono whitespace-nowrap">
-                                  {ep.source === 'LIVE_DATABASE' ? (
+                                  {ep.source === 'LIVE_DATABASE' && canOpenCmdCase ? (
                                     <Link
                                       to={`/cmd/cases/${encodeURIComponent(ep.primary_case_id)}`}
                                       className="text-accent hover:underline"

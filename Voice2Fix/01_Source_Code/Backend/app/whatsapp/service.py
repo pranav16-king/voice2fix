@@ -37,7 +37,7 @@ def send_whatsapp_ticket_update(
     settings = get_settings()
     if settings.app_env == "test":
         return {"status": "SIMULATED", "error": None, "message_id": None}
-    client = GreenApiClient()
+    client = GreenApiClient(timeout_s=8.0)
     if not client.is_configured:
         return {"status": "SIMULATED", "error": None, "message_id": None}
     if user is None or not user.mobile_number:

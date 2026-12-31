@@ -329,8 +329,28 @@ def mark_key_cooldown(provider: str, secret_key: str, *, ttl_s: int = 30) -> Non
         _enqueue("setex", fk, ttl_s, "1")
 
 
+def refresh_key_cooldowns(fingerprints: Iterable[str]) -> None:
+    """Fetch remaining TTLs in one background round trip. Never block the request path."""
+    client = get_redis_client()
+    keys = list(dict.fromkeys(fingerprints))
+    if client is None or not keys:
+        return
+    start = time.monotonic()
+    try:
+        pipe = client.pipeline(transaction=False)
+        for fp in keys:
+            pipe.pttl(full_key("cooldown", fp))
+        remaining = pipe.execute()
+        with _LOCK:
+            for fp, ms in zip(keys, remaining):
+                if ms > 0:
+                    _L1_COOLDOWNS[fp] = max(_L1_COOLDOWNS.get(fp, 0), start + ms / 1000)
+    except Exception:
+        _inc("errors")
+
+
 def is_key_in_cooldown(provider: str, secret_key: str) -> bool:
-    """Check L1 cooldown instantaneously; checks L2 only on process-cold lookup."""
+    """Check local cooldowns, including those refreshed from Redis."""
     if not secret_key:
         return False
     fp = hash_value(f"{provider}:{secret_key}")[:24]

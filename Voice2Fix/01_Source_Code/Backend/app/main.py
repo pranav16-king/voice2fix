@@ -293,6 +293,19 @@ async def lifespan(_app: FastAPI):
             pass
 
     threading.Thread(target=_warm_telemetry, daemon=True, name="ai-warmup").start()
+    if settings.exotel_calling_enabled:
+        def _warm_calling() -> None:
+            import asyncio
+            from app.calling.tts import warm_call_prompts
+            from app.core.llm import refresh_call_routes
+
+            try:
+                refresh_call_routes()
+                asyncio.run(warm_call_prompts())
+            except Exception as exc:
+                logger.warning("Calling warm-up skipped (%s)", type(exc).__name__)
+
+        threading.Thread(target=_warm_calling, daemon=True, name="calling-warmup").start()
     try:
         yield
     finally:

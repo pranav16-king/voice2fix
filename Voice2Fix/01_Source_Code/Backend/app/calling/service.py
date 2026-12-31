@@ -18,11 +18,15 @@ from app.calling.formatter import format_voice_status_notification
 from app.calling.tts import calling_tts_available, calling_tts_provider
 from app.core.config import get_settings
 from app.core.mongo import get_mongo_database
+from app.core.redis_cache import cache_get_json, cache_set_json, health as redis_health
 from app.db.models import Ticket, User
 
 logger = logging.getLogger("voice2fix.calling.service")
 
 CALL_SESSIONS_COLLECTION = "call_sessions"
+_LIVE_CHECK_CACHE_NS = "call_status"
+_LIVE_CHECK_CACHE_KEY = "exotel_live_check"
+_LIVE_CHECK_CACHE_TTL_S = 60
 
 
 def record_call_session(doc: dict[str, Any]) -> None:
@@ -91,12 +95,17 @@ def exotel_status(*, verify_live: bool = False) -> dict[str, Any]:
         "stt_engine": s.voice_stt_engine,
         "tts_provider": calling_tts_provider(),
         "server_tts_ready": calling_tts_available(),
+        "tts_cache_mode": redis_health(ping=False)["mode"],
         "public_url_https": bool((s.public_base_url or "").strip().lower().startswith("https://")),
         "ws_endpoint": "/api/calling/exotel/stream",
         "webhook_endpoint": "/api/calling/exotel/webhook",
         "recording_endpoint": "/api/calling/exotel/recording",
     }
     if verify_live and configured:
+        cached_live = cache_get_json(_LIVE_CHECK_CACHE_NS, _LIVE_CHECK_CACHE_KEY)
+        if isinstance(cached_live, dict):
+            out["live_check"] = cached_live
+            return out
         client = ExotelClient()
         acc = client.get_account()
         nums = client.list_incoming_numbers() if acc.get("ok") else {"ok": False, "numbers": []}
@@ -107,7 +116,7 @@ def exotel_status(*, verify_live: bool = False) -> dict[str, Any]:
             if nd and caller_digits and (nd == caller_digits or nd[-10:] == caller_digits[-10:]):
                 caller_match = True
                 break
-        out["live_check"] = {
+        live_check = {
             "auth_ok": bool(acc.get("ok")),
             "account_status": acc.get("status"),
             "account_type": acc.get("type"),
@@ -115,6 +124,9 @@ def exotel_status(*, verify_live: bool = False) -> dict[str, Any]:
             "caller_id_matches": caller_match,
             "error": acc.get("error"),
         }
+        out["live_check"] = live_check
+        if live_check["auth_ok"]:
+            cache_set_json(_LIVE_CHECK_CACHE_NS, _LIVE_CHECK_CACHE_KEY, live_check, ttl_s=_LIVE_CHECK_CACHE_TTL_S)
     return out
 
 

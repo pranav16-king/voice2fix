@@ -1,6 +1,7 @@
 import '../../theme/workspace.css';
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Check,
@@ -25,6 +26,7 @@ const AccountSecurityModal = lazy(() =>
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const sseState = useAuthStore((s) => s.sseState);
@@ -100,6 +102,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   }, [themeMenuOpen]);
 
   const handleLogout = () => {
+    queryClient.clear();
     logout();
     navigate('/login', { replace: true });
   };

@@ -1752,6 +1752,32 @@ def create_or_get_orchestrated_grievance(
         )
     db.commit()
 
+    if created_ticket:
+        try:
+            from app.core.notifications import dispatch_ticket_status_notifications
+
+            is_restricted_ticket = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
+            sub_msg = (
+                f"Your confidential grievance {ticket.ticket_id} has been received."
+                if is_restricted_ticket
+                else f"Your grievance {ticket.ticket_id} has been registered across {len(all_dept_ids)} department(s)."
+            )
+            dispatch_ticket_status_notifications(
+                db,
+                ticket=ticket,
+                status_to=ticket.status or "RECEIVED",
+                status_from=None,
+                event_type="GRIEVANCE_SUBMITTED",
+                actor="AI_SYSTEM",
+                message=sub_msg,
+                idempotency_key=f"submit-{ticket.ticket_id}",
+                emit_sse=True,
+            )
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Orchestration submission notification skipped for %s (%s)", ticket.ticket_id, type(exc).__name__)
+
     bundle = get_orchestration_bundle(db, ticket, actor_role=actor_role or "admin", actor_dept_id=actor_dept)
     bundle["created"] = created_ticket
     bundle["idempotent_replay"] = not mutated

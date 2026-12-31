@@ -3332,6 +3332,32 @@ def _confirm_draft_locked(
         db.commit()
         db.refresh(ticket)
 
+        # Deliver all 3 citizen channels on submission (Mobile Push/In-App + Email if linked + WhatsApp if mobile exists).
+        try:
+            from app.core.notifications import dispatch_ticket_status_notifications
+
+            is_restricted_ticket = bool(ticket.restricted or ticket.sensitive or ticket.identity_hiding)
+            sub_msg = (
+                f"Your confidential grievance {ticket.ticket_id} has been received."
+                if is_restricted_ticket
+                else f"Your grievance {ticket.ticket_id} has been registered and assigned to {ticket.department or ticket.department_id}."
+            )
+            dispatch_ticket_status_notifications(
+                db,
+                ticket=ticket,
+                status_to=ticket.status or "RECEIVED",
+                status_from=None,
+                event_type="GRIEVANCE_SUBMITTED",
+                actor="AI_SYSTEM",
+                message=sub_msg,
+                idempotency_key=f"submit-{ticket.ticket_id}",
+                emit_sse=True,
+            )
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Submission notification dispatch skipped for %s (%s)", ticket.ticket_id, type(exc).__name__)
+
         serialized_ticket = _serialize_ticket_for_caller(ticket, user.role, user.user_id, db=db)
         serialized_draft = serialize_draft(db, draft)
         mirror_memory_to_atlas(memory)

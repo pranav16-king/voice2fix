@@ -67,6 +67,21 @@ class MongoAuthRepository:
             doc = self.users.find_one({"mobile_number": norm})
         return doc
 
+    def find_by_mobile_variants(self, variants: list[str]) -> list[dict[str, Any]]:
+        clean = [str(v).strip() for v in variants if str(v).strip()]
+        if not clean:
+            return []
+        return list(
+            self.users.find(
+                {
+                    "$or": [
+                        {"normalized_mobile": {"$in": clean}},
+                        {"mobile_number": {"$in": clean}},
+                    ]
+                }
+            )
+        )
+
     def find_department_user(self, department_id: str | None) -> dict[str, Any] | None:
         norm = (department_id or "").strip().upper()
         if not norm:
