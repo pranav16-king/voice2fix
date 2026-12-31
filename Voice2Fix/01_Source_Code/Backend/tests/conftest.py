@@ -10,6 +10,8 @@ import pytest
 
 from app.core.mongo import reset_mongo_for_tests, set_mongo_database_for_tests
 
+pytest_plugins = ["tests.test_agents_pipeline"]
+
 
 @pytest.fixture(autouse=True)
 def _isolate_mongomock_db(monkeypatch: pytest.MonkeyPatch):

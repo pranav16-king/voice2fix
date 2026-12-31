@@ -361,6 +361,22 @@ def _persist_turn(
     meta: dict[str, Any] | None = None,
 ) -> None:
     try:
+        latest = (
+            db.query(ChatSessionMessage)
+            .filter(ChatSessionMessage.session_id == session.session_id)
+            .order_by(ChatSessionMessage.created_at.desc())
+            .first()
+        )
+        message_at = datetime.now(timezone.utc)
+        message_at = message_at.replace(microsecond=(message_at.microsecond // 1000) * 1000)
+        if latest is not None and latest.created_at is not None:
+            latest_at = latest.created_at
+            if latest_at.tzinfo is None:
+                latest_at = latest_at.replace(tzinfo=timezone.utc)
+            else:
+                latest_at = latest_at.astimezone(timezone.utc)
+            if message_at <= latest_at:
+                message_at = latest_at + timedelta(milliseconds=1)
         db.add(ChatSessionMessage(
             message_id=f"MSG-{uuid.uuid4().hex}",
             session_id=session.session_id,
@@ -368,6 +384,7 @@ def _persist_turn(
             kind="text",
             content=user_text[:4000],
             metadata_json={"channel": "whatsapp", "source_mode": source_mode},
+            created_at=message_at,
         ))
         db.add(ChatSessionMessage(
             message_id=f"MSG-{uuid.uuid4().hex}",
@@ -376,6 +393,7 @@ def _persist_turn(
             kind="text",
             content=bot_text[:4000],
             metadata_json={"channel": "whatsapp", **(meta or {})},
+            created_at=message_at + timedelta(milliseconds=1),
         ))
         session.updated_at = datetime.now(timezone.utc)
         db.commit()

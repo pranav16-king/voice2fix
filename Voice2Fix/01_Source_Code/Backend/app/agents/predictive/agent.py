@@ -448,6 +448,7 @@ def assess_ticket_risk(
                     TraceSpanRecord.trace_id == (resolved_trace or ""),
                     TraceSpanRecord.agent == "predictive",
                     TraceSpanRecord.name == "predictive_assess_ticket",
+                    TraceSpanRecord.created_at <= cur_now,
                 )
                 .order_by(TraceSpanRecord.created_at.desc())
                 .first()
@@ -483,6 +484,7 @@ def assess_ticket_risk(
                     ticket_id=ticket.ticket_id,
                     incident_id=ticket.incident_id,
                     duration_ms=int((time.perf_counter() - t0) * 1000),
+                    created_at=cur_now,
                 )
         _lf_span.update(
             output={

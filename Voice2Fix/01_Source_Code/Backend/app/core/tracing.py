@@ -7,6 +7,7 @@ import logging
 import threading
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from app.core.config import get_settings
@@ -158,6 +159,7 @@ def record_local_span(
     ticket_id: str | None = None,
     incident_id: str | None = None,
     duration_ms: int | None = None,
+    created_at: datetime | None = None,
     commit: bool = False,
 ) -> None:
     """Persist a sanitized local span node so /api/traces renders full pipeline trees even offline."""
@@ -181,6 +183,7 @@ def record_local_span(
             rule_applied=rule_applied,
             reasoning=scrubbed_reason,
             duration_ms=duration_ms,
+            created_at=created_at or datetime.now(timezone.utc),
         )
         db.add(span_row)
         if commit:

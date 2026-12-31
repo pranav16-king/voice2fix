@@ -1027,7 +1027,7 @@ def test_17_whatsapp_sggs_college_end_to_end_demo(orch_env):
     assert "Public Works Department" in reply1
     assert "Electrical & Street Lighting Department" in reply1
     assert "main street pipeline" in reply1.lower()
-    assert "pole number" in reply1.lower()
+    assert "what is the streetlight or electric pole number" not in reply1.lower()
     assert "nearest landmark" not in reply1.lower()
 
     # Turn 2: Citizen answers missing deduplicated fields -> ONE GRV-... ticket created

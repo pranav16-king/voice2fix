@@ -136,7 +136,7 @@ def _next_action_snapshot(db: Session, ticket: Ticket, work_order: WorkOrder | N
     elif not eligible_owner:
         action, reason, next_authority = (
             "Assign an accountable officer or claim the triage item",
-            "No named officer is assigned; the department queue is the monitored fallback.",
+            "No eligible named officer is assigned; the department queue is the monitored fallback.",
             "Department officer",
         )
     elif status_value in {"RECEIVED", "TRIAGED", "PENDING_REVIEW", "HUMAN_REVIEW"}:

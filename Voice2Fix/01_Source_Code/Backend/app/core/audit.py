@@ -62,6 +62,15 @@ def compute_input_hash(payload: Any) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
+def _storage_timestamp(value: datetime) -> datetime:
+    """Normalize timestamps to MongoDB's UTC millisecond precision before hashing."""
+    if value.tzinfo is None:
+        aware = value.replace(tzinfo=timezone.utc)
+    else:
+        aware = value.astimezone(timezone.utc)
+    return aware.replace(microsecond=(aware.microsecond // 1000) * 1000)
+
+
 def _generate_audit_id() -> str:
     return f"AUD-{uuid.uuid4().hex[:12].upper()}"
 
@@ -110,16 +119,12 @@ def verify_audit_chain(db: Session) -> dict[str, Any]:
                 "first_invalid_audit_id": current.audit_id, "reason": "cycle_detected",
             }
         seen.add(current.audit_id)
-        timestamp = current.timestamp
-        if timestamp is None:
+        if current.timestamp is None:
             return {
                 "status": "INVALID", "valid": False, "checked_count": checked,
                 "first_invalid_audit_id": current.audit_id, "reason": "missing_timestamp",
             }
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=timezone.utc)
-        else:
-            timestamp = timestamp.astimezone(timezone.utc)
+        timestamp = _storage_timestamp(current.timestamp)
         canonical = json.dumps(
             {
                 "audit_id": current.audit_id,
@@ -177,29 +182,31 @@ def record_audit(
 
     scrubbed_reasoning, _ = redact_text(validated.reasoning)
     audit_id = _generate_audit_id()
-    ts = validated.timestamp
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    else:
-        ts = ts.astimezone(timezone.utc)
-    # BSON stores millisecond precision; normalize before hashing so Atlas/mongomock round-trips match.
-    ts = ts.replace(microsecond=(ts.microsecond // 1000) * 1000)
+    ts = _storage_timestamp(validated.timestamp)
 
     with _audit_chain_lock:
         latest = db.query(AuditLog).order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).first()
-        prev_hash = latest.entry_hash if latest and latest.entry_hash else "GENESIS"
-        created_ts = datetime.now(timezone.utc)
-        created_ts = created_ts.replace(microsecond=(created_ts.microsecond // 1000) * 1000)
+        if latest is not None and (not latest.entry_hash or not latest.prev_hash):
+            raise RuntimeError("Cannot append to an audit chain with missing hash fields.")
         if latest is not None and latest.created_at is not None:
-            latest_created = latest.created_at
-            if latest_created.tzinfo is None:
-                latest_created = latest_created.replace(tzinfo=timezone.utc)
-            else:
-                latest_created = latest_created.astimezone(timezone.utc)
-            latest_created = latest_created.replace(microsecond=(latest_created.microsecond // 1000) * 1000)
-            # Prevent same-millisecond random audit_id ties from forking the hash chain.
-            if created_ts <= latest_created:
-                created_ts = latest_created + timedelta(milliseconds=1)
+            same_time = db.query(AuditLog).filter(AuditLog.created_at == latest.created_at).all()
+            if len(same_time) > 1:
+                if any(not row.entry_hash or not row.prev_hash for row in same_time):
+                    raise RuntimeError("Cannot append to an audit chain with missing hash fields.")
+                candidate_hashes = {row.entry_hash for row in same_time if row.entry_hash}
+                children = db.query(AuditLog).filter(AuditLog.prev_hash.in_(candidate_hashes)).all()
+                parent_hashes = {row.prev_hash for row in children}
+                chain_heads = [row for row in same_time if row.entry_hash not in parent_hashes]
+                if len(chain_heads) != 1:
+                    raise RuntimeError("Cannot append to an audit chain without one unambiguous head.")
+                latest = chain_heads[0]
+
+        prev_hash = latest.entry_hash if latest is not None else "GENESIS"
+        created_at = _storage_timestamp(datetime.now(timezone.utc))
+        if latest is not None and latest.created_at is not None:
+            latest_created_at = _storage_timestamp(latest.created_at)
+            if created_at <= latest_created_at:
+                created_at = latest_created_at + timedelta(milliseconds=1)
 
         canonical = json.dumps(
             {
@@ -244,7 +251,7 @@ def record_audit(
             trace_id=validated.trace_id,
             prev_hash=prev_hash,
             entry_hash=entry_hash,
-            created_at=created_ts,
+            created_at=created_at,
         )
         db.add(row)
         if commit:
@@ -253,7 +260,6 @@ def record_audit(
         else:
             db.flush()
     return row
-
 
 def log_ai_audit(
     db: Session,

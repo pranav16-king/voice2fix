@@ -12,8 +12,6 @@ from app.db.intake import Message, Publication, RoutingEvent
 from app.db.models import Ticket
 from tests.test_agents_pipeline import _auth_headers
 
-pytest_plugins = ["tests.test_agents_pipeline"]
-
 
 @pytest.mark.parametrize(
     "query,clean,valid",

@@ -201,6 +201,7 @@ def try_handle_multi_dept_message(
             reply = f"This detail is required by the active policy. Reply with it or type *cancel* to stop.\n{question}"
             return reply, {_PENDING_KEY: pending}
 
+        # Ask one question at a time while retaining any other details the citizen volunteers.
         combined_text = f"{base_text}\n{clean}".strip()
         if len(prev_missing) == 1 and awaiting and awaiting in prev_missing:
             definition = definitions.get(awaiting)
@@ -215,7 +216,7 @@ def try_handle_multi_dept_message(
             else:
                 provided_fields[awaiting] = clean[:160]
         elif awaiting and awaiting in definitions:
-            # Validate policy-defined single field when citizen replies specifically to it.
+            # Validate the policy field if the reply did not extract another required field.
             definition = definitions[awaiting]
             extracted_multi = combine_required_fields(
                 issues, rules, existing_fields=provided_fields, text=combined_text,
@@ -230,7 +231,6 @@ def try_handle_multi_dept_message(
                         _PENDING_KEY: pending
                     }
                 provided_fields[awaiting] = answer
-
         refreshed = combine_required_fields(
             issues, rules, existing_fields=provided_fields, text=combined_text,
             field_definitions=policy.get("field_definitions") or [],
