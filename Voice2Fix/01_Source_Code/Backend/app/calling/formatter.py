@@ -155,7 +155,7 @@ def format_voice_draft(
         return f"I noted your {cat} complaint{loc_part}.{sync_note} Please tell me: {need}."
     return (
         f"Your {cat} grievance draft{loc_part} is ready.{sync_note} "
-        "Press 1 to submit, 2 to edit, 3 to change location, 4 to polish, or 5 to cancel."
+        "Press 1 or say yes to submit, press 2 to edit, 3 to change location, 4 to polish, or 5 to remove."
     )
 
 
@@ -165,10 +165,19 @@ def format_voice_submission(sub_res: dict[str, Any], lang: str | None = "en") ->
     dept = sanitize_for_speech(sub_res.get("department") or "the concerned department")
     spoken_tid = " ".join(tid) if tid else ""
     if lk == "mr":
-        return f"तुमची तक्रार यशस्वीरित्या नोंदवली गेली आहे. तुमचा तक्रार क्रमांक {tid} आहे. संबंधित विभाग {dept}."
+        return (
+            f"तुमची तक्रार यशस्वीरित्या नोंदवली गेली आहे. तुमचा तक्रार क्रमांक {tid} आहे. संबंधित विभाग {dept}. "
+            "तुम्ही आता कॉल कट करू शकता, नवीन तक्रारीसाठी बोला, किंवा इतिहासासाठी शून्य दाबा."
+        )
     if lk == "hi":
-        return f"आपकी शिकायत दर्ज हो गई है। आपका शिकायत नंबर {tid} है। संबंधित विभाग {dept}।"
-    return f"Your grievance has been submitted successfully. Your tracking ID is {tid or spoken_tid}, routed to {dept}."
+        return (
+            f"आपकी शिकायत दर्ज हो गई है। आपका शिकायत नंबर {tid} है। संबंधित विभाग {dept}। "
+            "आप अब कॉल काट सकते हैं, नई शिकायत बोल सकते हैं, या इतिहास के लिए शून्य दबाएँ।"
+        )
+    return (
+        f"Your grievance has been submitted successfully. Your tracking ID is {tid or spoken_tid}, routed to {dept}. "
+        "You may hang up now, say bye to end the call, press 0 for history, or describe a new grievance."
+    )
 
 
 def format_voice_history(tickets: list[Ticket], lang: str | None = "en") -> str:

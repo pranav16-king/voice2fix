@@ -806,7 +806,11 @@ export const ReviewQueuePage: React.FC = () => {
           cell: (info) => {
             const item = info.row.original;
             if (isDone(item)) {
-              return <StatusChip label="Completed" tone="success" />;
+              return item.status === 'RESOLVED_PENDING_CITIZEN' ? (
+                <StatusChip label="Awaiting citizen" tone="warning" />
+              ) : (
+                <StatusChip label="Completed" tone="success" />
+              );
             }
             if (item.sla_paused) {
               return <StatusChip label="Paused" tone="neutral" />;
@@ -1229,7 +1233,11 @@ export const ReviewQueuePage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-line tabular-nums">
                   <StatusChip label={rt.shortText} tone={rt.tone} />
                   {isDone(item) ? (
-                    <StatusChip label="Completed" tone="success" />
+                    item.status === 'RESOLVED_PENDING_CITIZEN' ? (
+                      <StatusChip label="Awaiting citizen" tone="warning" />
+                    ) : (
+                      <StatusChip label="Completed" tone="success" />
+                    )
                   ) : item.sla_paused ? (
                     <StatusChip label="Paused" tone="neutral" />
                   ) : (

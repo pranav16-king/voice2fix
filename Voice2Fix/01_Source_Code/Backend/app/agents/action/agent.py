@@ -1320,11 +1320,26 @@ def execute_policy_plan(
 
         if decision == "AUTO_RESOLVE":
             precedents = (rag_evidence or {}).get("precedents") or []
-            fallback_res_text = (
-                f"Automated resolution guidance based on {len(precedents)} similar resolved cases "
-                f"(AI-generated, unverified): {precedents[0].get('resolution_text') if precedents else 'Scheduled per SLA'}. "
-                "Please Confirm or Dispute in the app."
-            )
+            _bare_noise = {"submit", "ok", "okay", "yes", "done", "closed", "resolved", "test", "n/a", "none"}
+            clean_precedents = [
+                str(p.get("resolution_text") or "").strip()
+                for p in precedents
+                if isinstance(p, dict)
+                and len(str(p.get("resolution_text") or "").strip()) >= 12
+                and str(p.get("resolution_text") or "").strip().lower().rstrip(".!?") not in _bare_noise
+            ]
+            if clean_precedents:
+                fallback_res_text = (
+                    f"Automated resolution guidance based on {len(precedents)} similar resolved cases "
+                    f"(AI-generated, unverified): {clean_precedents[0]}. "
+                    "Please Confirm or Dispute in the app."
+                )
+            else:
+                fallback_res_text = (
+                    f"Automated resolution guidance based on {len(precedents)} similar resolved cases "
+                    "(AI-generated, unverified): Scheduled for verification and action per department SLA. "
+                    "Please Confirm or Dispute in the app."
+                )
 
             def _fallback_action_summary() -> dict[str, Any]:
                 return {"resolution_text": fallback_res_text}
@@ -1335,7 +1350,7 @@ def execute_policy_plan(
                 "from the provided grievance and precedent resolution ONLY. Never make legal claims or invent facts. "
                 'Return JSON: {"resolution_text": "..."}',
                 f"Ticket: {ticket.ticket_id} | Language: {ticket.language} | Category: {ticket.category} > {ticket.subcategory}\n"
-                f"Location: {ticket.location} | Precedents: {[p.get('resolution_text') for p in precedents[:3] if isinstance(p, dict)]}",
+                f"Location: {ticket.location} | Precedents: {clean_precedents[:3]}",
                 temperature=0.15,
                 fast_mode=True,
                 prefer_structured=True,
@@ -1345,8 +1360,10 @@ def execute_policy_plan(
             res_text = str(action_json.get("resolution_text") or fallback_res_text).strip() or fallback_res_text
             if scan(res_text).flagged:
                 res_text = fallback_res_text
-            if "unverified" not in res_text.lower() and "confirm" not in res_text.lower():
-                res_text = f"{res_text} (AI-generated, unverified — please Confirm or Dispute in the app.)"
+            if "unverified" not in res_text.lower():
+                res_text = f"{res_text} (AI-generated, unverified.)"
+            if "confirm" not in res_text.lower():
+                res_text = f"{res_text} Please Confirm or Dispute in the app."
             model = action_model or model
             st_res = execute_tool(
                 db,

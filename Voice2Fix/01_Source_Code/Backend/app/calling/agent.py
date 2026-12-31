@@ -74,6 +74,19 @@ _dedupe_indexed_clients: set[int] = set()
 _MENU_RE = re.compile(r"^(9|\*|menu|help|start|main\s+menu|namaskar|namaste|hi|hello|नमस्कार|नमस्ते|मेनू|मदत|मदद)[!.?\s]*$", re.IGNORECASE)
 _HISTORY_RE = re.compile(r"^(0|history|my\s+(grievances?|complaints?|tickets?)|इतिहास|माझी\s+तक्रार|मेरी\s+शिकायत)[!.?\s]*$", re.IGNORECASE)
 _SUBMIT_RE = re.compile(r"^(1|submit|confirm(\s+and\s+submit)?|yes\s+submit|सबमिट|पुष्टी|दर्ज)[!.?\s]*$", re.IGNORECASE)
+_SPOKEN_CONFIRM_RE = re.compile(
+    r"^(?:yes|yeah|yep|yup|ok|okay|sure|confirm|go\s+ahead|proceed|submit\s+it|please\s+submit|"
+    r"haan|ha|han|theek\s+hai|thik\s+hai|bhejo|send\s+it|ho|hoy|pathva|"
+    r"हाँ|हा|ठीक\s+है|दर्ज\s+करो|दर्ज\s+करें|हो|होय|पाठवा|नोंदवा|हो\s+सबमिट)[!.?,\s]*$",
+    re.IGNORECASE,
+)
+_GOODBYE_RE = re.compile(
+    r"^(?:bye|goodbye|good\s+bye|thank\s+you|thanks|thank\s+you\s+so\s+much|done|that'?s\s+all|"
+    r"no\s+thanks|no\s+thank\s+you|nothing\s+else|end\s+call|hang\s+up|cut\s+the\s+call|bas|"
+    r"dhanyawad|dhanyavad|alvida|nahi|shukriya|"
+    r"धन्यवाद|आभार|बस|नाही|नहीं|अलविदा|बाय|शुक्रिया|ठीक\s+आहे\s+धन्यवाद)[!.?,\s]*$",
+    re.IGNORECASE,
+)
 _EDIT_RE = re.compile(r"^(2|edit(\s+draft)?|modify(\s+draft)?|संपादित|बदल)[!.?\s]*$", re.IGNORECASE)
 _LOCATION_RE = re.compile(r"^(3|(change|update)\s+location|स्थान\s*बदला|ठिकाण\s*बदला|जगह\s*बदलें)[!.?\s]*$", re.IGNORECASE)
 _POLISH_RE = re.compile(r"^(4|polish(\s+description)?|improve|सुधारणा|पॉलिश)[!.?\s]*$", re.IGNORECASE)
@@ -324,9 +337,25 @@ def handle_calling_turn(
     sec_res = None
     security_notice = ""
 
-    is_nav = bool(effective_text) and pending is None and any(
-        pat.match(effective_text)
-        for pat in (_MENU_RE, _HISTORY_RE, _SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE)
+    draft_ready_for_confirm = (
+        draft is not None
+        and pending is None
+        and str(draft.status or "").upper() == "DRAFT_READY"
+    )
+    is_spoken_submit = draft_ready_for_confirm and bool(_SPOKEN_CONFIRM_RE.match(effective_text))
+    is_goodbye = (
+        draft is None
+        and pending is None
+        and not dtmf_digit
+        and bool(_GOODBYE_RE.match(effective_text))
+    )
+    is_nav = bool(effective_text) and pending is None and (
+        is_spoken_submit
+        or is_goodbye
+        or any(
+            pat.match(effective_text)
+            for pat in (_MENU_RE, _HISTORY_RE, _SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE)
+        )
     )
     if effective_text and not is_nav and not dtmf_digit:
         sec_res = analyze_and_guard_input(
@@ -368,12 +397,13 @@ def handle_calling_turn(
             effective_text = genuine
 
     reply_text = ""
-    draft_control = draft is not None and any(
-        p.match(effective_text) for p in (_SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE)
+    draft_control = draft is not None and (
+        is_spoken_submit
+        or any(p.match(effective_text) for p in (_SUBMIT_RE, _EDIT_RE, _LOCATION_RE, _POLISH_RE, _CANCEL_RE))
     )
     ticket_match, ticket_ref = (
         _resolve_ticket_lookup(db, user_id=user.user_id, session_id=session.session_id, text=effective_text)
-        if (effective_text and pending is None and not draft_control and not _MENU_RE.match(effective_text) and not _HISTORY_RE.match(effective_text) and not dtmf_digit)
+        if (effective_text and pending is None and not draft_control and not is_goodbye and not _MENU_RE.match(effective_text) and not _HISTORY_RE.match(effective_text) and not dtmf_digit)
         else (None, None)
     )
     civic_reply = None
@@ -382,6 +412,7 @@ def handle_calling_turn(
         and not dtmf_digit
         and pending is None
         and not draft_control
+        and not is_goodbye
         and not _CHANGE_LANG_RE.match(effective_text)
         and not _MENU_RE.match(effective_text)
         and not _HISTORY_RE.match(effective_text)
@@ -389,7 +420,14 @@ def handle_calling_turn(
     ):
         civic_reply = handle_civic_dialogue(db, user, session, _normalize_grv_mentions(effective_text), lang)
 
-    if civic_reply is not None:
+    if is_goodbye:
+        reply_text = {
+            "mr": "Voice2Fix वापरल्याबद्दल धन्यवाद. तुम्ही आता कॉल कट करू शकता. नमस्कार.",
+            "hi": "Voice2Fix का उपयोग करने के लिए धन्यवाद। आप अब कॉल काट सकते हैं। नमस्ते।",
+            "en": "Thank you for calling Voice2Fix. Your session is complete and you may hang up now. Goodbye.",
+        }[lang]
+        meta["screen"] = "goodbye"
+    elif civic_reply is not None:
         c_text, c_meta = civic_reply
         reply_text = safe_spoken_text(c_text, lang, fallback=format_voice_retry_prompt(lang))
         meta.update(c_meta)
@@ -436,7 +474,7 @@ def handle_calling_turn(
             )
             reply_text = format_voice_ticket(ticket_match, timeline, lang, multi_dept_bundle=bundle)
             meta["ticket_id"] = ticket_match.ticket_id
-    elif draft is not None and _SUBMIT_RE.match(effective_text):
+    elif draft is not None and (_SUBMIT_RE.match(effective_text) or is_spoken_submit):
         try:
             _set_pending_action(db, draft, None)
             idem_key = f"call-submit-{draft.draft_id}-v{draft.version}"
@@ -462,6 +500,7 @@ def handle_calling_turn(
             else:
                 reply_text = format_voice_submission(sub_res, lang)
             meta["ticket_id"] = tid
+            meta["screen"] = "submitted"
         except ValueError as exc:
             err_s = sanitize_for_speech(str(exc)).rstrip(".")
             if "location" in err_s.lower():
@@ -611,6 +650,8 @@ def handle_calling_turn(
                     ),
                 )
                 meta["draft_id"] = res_draft.get("draft_id")
+                if str(res_draft.get("status") or "").upper() == "DRAFT_READY":
+                    meta["screen"] = "draft_ready"
             else:
                 fallback_msg = (
                     format_voice_retry_prompt(lang)

@@ -208,6 +208,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
     media_rate = 8000
     selected_language: str | None = None
     awaiting_language = True
+    just_submitted_at = 0.0
     vad = await asyncio.to_thread(SileroVADSession, sample_rate=SAMPLE_RATE)
     audio = CallAudioProcessor(vad)
     pending_16k = bytearray()
@@ -506,7 +507,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
         )
 
     async def run_dtmf_command(digit: str) -> None:
-        nonlocal awaiting_language, selected_language
+        nonlocal awaiting_language, selected_language, just_submitted_at
         try:
             if digit in {"9", "*"}:
                 awaiting_language = True
@@ -576,6 +577,8 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     cache_l2=True,
                 )
                 return
+            if turn.get("screen") == "submitted":
+                just_submitted_at = time.monotonic()
             reply_str = str(turn.get("reply") or "")
             await speak_reply(
                 reply_str,
@@ -590,7 +593,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             await speak_reply(format_voice_retry_prompt(lang), language=lang, mark_name="retry_prompt")
 
     async def process_utterance(snap: bytes, *, speak: bool = True) -> None:
-        nonlocal selected_language, awaiting_language, last_lang_selected_at
+        nonlocal selected_language, awaiting_language, last_lang_selected_at, just_submitted_at, stopping
         if len(snap) < _MIN_FINAL_BYTES_16K or not caller_phone:
             return
         try:
@@ -640,6 +643,15 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 if suppressed:
                     return
             spoken = hyp.text.strip()
+            # Ignore tiny stray echo/noise fragments right after a ticket is submitted so the call does not loop.
+            if (
+                not awaiting_language
+                and (time.monotonic() - just_submitted_at) < 6.0
+                and len(spoken.split()) <= 3
+                and spoken.lower().strip(" .,!?") not in {"bye", "goodbye", "thanks", "thank you", "done", "0", "9", "history", "bas", "nahi", "dhanyawad", "dhanyavad"}
+            ):
+                logger.info("Exotel ignored post-submit trailing fragment call_sid=%s chars=%d", call_sid, len(spoken))
+                return
             effective_spoken = spoken
             if awaiting_language:
                 picked, remainder = split_language_choice_and_text(spoken)
@@ -710,6 +722,28 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     segments=language_menu_segments(),
                     cache_l2=True,
                 )
+                return
+            if turn.get("screen") == "submitted":
+                just_submitted_at = time.monotonic()
+            if turn.get("screen") == "goodbye":
+                reply_str = str(turn.get("reply") or "")
+                await speak_reply(
+                    reply_str,
+                    language=selected_language or str(turn.get("language") or "en"),
+                    mark_name="goodbye",
+                    cache_l2=is_static_cacheable_prompt(reply_str),
+                    force=True,
+                )
+                if tts_task is not None:
+                    try:
+                        await asyncio.wait_for(tts_task, timeout=12.0)
+                    except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                        pass
+                stopping = True
+                try:
+                    await websocket.close(code=1000)
+                except Exception:
+                    pass
                 return
             reply_str = str(turn.get("reply") or "")
             await speak_reply(
@@ -885,6 +919,8 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     }
                 )
                 if caller_phone:
+                    # Clear any leftover edit/location state from a prior call so the first words aren't misapplied.
+                    _spawn_bg(_safe_clear_draft_pending())
                     # Play native trilingual welcome + language selection prompt first (1=MR, 2=HI, 3=EN).
                     awaiting_language = True
                     selected_language = None
