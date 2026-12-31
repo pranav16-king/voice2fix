@@ -3442,6 +3442,15 @@ def apply_orchestration_policy(
         wos = db.query(WorkOrder).filter(WorkOrder.ticket_id == tid).all()
         if len({w.department_id for w in wos if w.department_id}) >= 2:
             t.grievance_type = "MULTI_DEPARTMENT"
+        elif len(wos) == 1 and str(t.grievance_type or "").upper() != "MULTI_DEPARTMENT":
+            only_wo = wos[0]
+            if only_wo.department_id:
+                t.department_id = only_wo.department_id
+                t.department = only_wo.department
+            if only_wo.due_at is not None:
+                t.sla_deadline = only_wo.due_at
+            if only_wo.sla_hours is not None:
+                t.sla_days = max(1, -(-int(only_wo.sla_hours) // 24))
         t.policy_version = plan["next_version"]
         _sync_parent_status(t, wos)
         t.updated_at = now
