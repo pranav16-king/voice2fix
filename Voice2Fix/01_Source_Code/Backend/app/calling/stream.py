@@ -62,7 +62,7 @@ _BARGE_IN_ONSET_FRAMES = 14  # ~448 ms sustained strong voice to interrupt bot T
 _IDLE_PROB_THRESHOLD = 0.45
 _SPEECH_HOLD_THRESHOLD = 0.35
 _BARGE_IN_PROB_THRESHOLD = 0.78
-_ECHO_GUARD_S = 0.16
+_ECHO_GUARD_S = 0.45
 _DTMF_DEBOUNCE_S = 0.50
 _LANG_SELECT_DUPLICATE_DEBOUNCE_S = 0.65
 _STT_TIMEOUT_S = 16.0
@@ -91,6 +91,8 @@ def _is_hallucination(
     vad_has_speech: bool | None = None,
 ) -> bool:
     clean = (text or "").strip()
+    if clean in {"1", "2", "3"}:
+        return False
     if len(clean) < 2 or not re.search(r"[\w\u0900-\u097F]", clean):
         return True
     if _ALWAYS_HALLUCINATION_RE.match(clean):
@@ -223,7 +225,9 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
     stopping = False
     started = False
     last_retry_at = float("-inf")
-    last_sequence: int | None = None
+    last_media_sequence: int | None = None
+    last_dtmf_sequence: int | None = None
+    out_sequence = 0
     last_dtmf_digit = ""
     last_dtmf_at = 0.0
     last_lang_selected_at = 0.0
@@ -270,9 +274,14 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             record_worker_task.cancel()
 
     async def emit(event_payload: dict[str, Any]) -> None:
+        nonlocal out_sequence
+        payload = event_payload
+        if event_payload.get("event") in {"media", "mark"} and "sequence_number" not in event_payload:
+            out_sequence += 1
+            payload = {**event_payload, "sequence_number": str(out_sequence)}
         async with send_lock:
             try:
-                await websocket.send_text(json.dumps(event_payload))
+                await websocket.send_text(json.dumps(payload))
             except Exception:
                 pass
 
@@ -338,9 +347,10 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
         mark_name: str,
         segments: list[tuple[str, str]] | None = None,
         cache_l2: bool | None = None,
+        force: bool = False,
     ) -> None:
         nonlocal tts_task, tts_owner, tts_active, echo_guard_until, last_retry_at
-        if stopping or in_speech or not pending_turns.empty():
+        if stopping or (not force and (in_speech or not pending_turns.empty())):
             return
         await stop_playback(clear_remote=False)
         spoken_text = text if segments else safe_spoken_text(text, language, fallback=format_voice_retry_prompt(language))
@@ -386,7 +396,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         if tts_task is not my_tts_task:
                             return
                         if not chunks_sent:
-                            if in_speech or stopping or not pending_turns.empty():
+                            if stopping or (not force and (in_speech or not pending_turns.empty())):
                                 return
                             tts_active = True
                             echo_guard_until = time.monotonic() + _ECHO_GUARD_S
@@ -489,6 +499,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
             language=lang_code,
             mark_name=f"lang:{lang_code}",
             cache_l2=is_static_cacheable_prompt(confirm_msg),
+            force=True,
         )
 
     async def run_dtmf_command(digit: str) -> None:
@@ -513,6 +524,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     mark_name="lang_menu",
                     segments=language_menu_segments(),
                     cache_l2=True,
+                    force=True,
                 )
                 return
             if awaiting_language:
@@ -526,6 +538,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         mark_name="lang_menu",
                         segments=language_menu_segments(),
                         cache_l2=True,
+                        force=True,
                     )
                 return
             turn = await run_backend_turn(
@@ -566,6 +579,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 language=selected_language or str(turn.get("language") or "en"),
                 mark_name=f"dtmf:{digit}:{turn.get('ticket_id') or turn.get('draft_id') or 'ok'}",
                 cache_l2=is_static_cacheable_prompt(reply_str),
+                force=True,
             )
         except Exception as exc:
             logger.warning("Exotel DTMF failed call_sid=%s digit=%s err=%s", call_sid, digit, type(exc).__name__)
@@ -592,7 +606,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 if hyp.error:
                     err_kind = "audio_rejected" if hyp.error == "audio_rejected_fallback_to_live_stt" else "stt_error"
                     logger.warning("Exotel STT skipped call_sid=%s kind=%s", call_sid, err_kind)
-                    if speak and err_kind == "stt_error" and hyp.vad_has_speech is not False:
+                    if speak and hyp.vad_has_speech is not False:
                         await speak_reply(
                             format_voice_retry_prompt(selected_language or "en"),
                             language=selected_language or "en",
@@ -712,6 +726,14 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     await process_utterance(item, speak=not stopping)
                 else:
                     await run_dtmf_command(item)
+            except asyncio.CancelledError:
+                # A provider may cancel its own future. Only end the consumer when
+                # the stream itself is shutting down or its owner cancelled us.
+                if asyncio.current_task().cancelling():
+                    raise
+                logger.info("Exotel turn interrupted upstream call_sid=%s", call_sid)
+                lang = selected_language or "en"
+                await speak_reply(format_voice_retry_prompt(lang), language=lang, mark_name="retry_prompt")
             finally:
                 pending_turns.task_done()
 
@@ -746,9 +768,14 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     continue
                 seq = _parse_int(msg.get("sequence_number", msg.get("sequenceNumber")), -1)
                 if seq >= 0:
-                    if last_sequence is not None and seq <= last_sequence:
-                        continue
-                    last_sequence = seq
+                    if event == "media":
+                        if last_media_sequence is not None and seq <= last_media_sequence:
+                            continue
+                        last_media_sequence = seq
+                    else:
+                        if last_dtmf_sequence is not None and seq <= last_dtmf_sequence:
+                            continue
+                        last_dtmf_sequence = seq
             if event == "connected":
                 logger.info("Exotel stream connected (pre_auth=%s).", authenticated)
             elif event == "start":
@@ -861,6 +888,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         mark_name="lang_menu",
                         segments=language_menu_segments(),
                         cache_l2=True,
+                        force=True,
                     )
                 else:
                     logger.warning("Exotel stream started without caller phone; call_sid=%s.", call_sid)
@@ -869,6 +897,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         language="en",
                         mark_name="missing_caller_id",
                         cache_l2=True,
+                        force=True,
                     )
             elif not authenticated:
                 continue
@@ -954,10 +983,14 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                 if digit == last_dtmf_digit and now_mono - last_dtmf_at < dup_window:
                     continue
                 last_dtmf_digit, last_dtmf_at = digit, now_mono
-                if in_speech and voiced_frames >= 8:
+                # Never queue stale voice noise ahead of language-selection / menu DTMF keys.
+                if awaiting_language or digit in {"9", "*"}:
+                    reset_utterance()
+                elif in_speech and voiced_frames >= 8:
                     await schedule_finalize()
                 else:
                     reset_utterance()
+                echo_guard_until = 0.0
                 await stop_playback(clear_remote=tts_active)
                 await pending_turns.put(digit)
             elif event == "stop":

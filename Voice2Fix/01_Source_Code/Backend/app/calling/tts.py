@@ -279,15 +279,16 @@ async def synthesize_segments_pcm16(
 
 
 async def warm_call_prompts() -> None:
-    """Warm common IVR audio at the default Exotel rate outside the request path."""
+    """Warm common IVR audio at both 8 kHz and 16 kHz Exotel rates outside the request path."""
     if not calling_tts_available():
         return
-    await synthesize_segments_pcm16(language_menu_segments(), cache_l2=True)
-    for formatter in (format_language_selected, format_progress_prompt, format_voice_retry_prompt):
-        await asyncio.gather(*(
-            synthesize_pcm16(formatter(lang), language=lang, cache_l2=True)
-            for lang in ("mr", "hi", "en")
-        ))
+    for rate in (16000, 8000):
+        await synthesize_segments_pcm16(language_menu_segments(), sample_rate=rate, cache_l2=True)
+        for formatter in (format_language_selected, format_progress_prompt, format_voice_retry_prompt):
+            await asyncio.gather(*(
+                synthesize_pcm16(formatter(lang), language=lang, sample_rate=rate, cache_l2=True)
+                for lang in ("mr", "hi", "en")
+            ))
 
 
 async def iter_pcm16_chunks(
@@ -313,9 +314,13 @@ async def iter_pcm16_chunks(
     if not pcm:
         return
     bytes_per_chunk = max(320, int(sample_rate * 2 * (max(20, min(500, chunk_ms)) / 1000.0)))
-    # Ensure even sample-aligned chunk size
-    bytes_per_chunk -= bytes_per_chunk % 2
+    # Ensure exact multiple of 320 bytes (Exotel Voicebot requirement for raw PCM s16le chunks).
+    bytes_per_chunk -= bytes_per_chunk % 320
     for offset in range(0, len(pcm), bytes_per_chunk):
         piece = pcm[offset : offset + bytes_per_chunk]
-        if piece:
-            yield piece
+        if not piece:
+            continue
+        rem = len(piece) % 320
+        if rem:
+            piece = piece + (b"\x00" * (320 - rem))
+        yield piece

@@ -88,6 +88,9 @@ from app.services.grievance_index import IndexWorker
 from app.services.vector import get_vector_store
 
 logger = logging.getLogger("voice2fix.main")
+# Prevent httpx/httpcore INFO logs from printing secret tokens embedded in URLs (e.g. Green API).
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 _HOSTED_FRONTEND_ORIGINS = [
     "https://voice2fix.vercel.app",
