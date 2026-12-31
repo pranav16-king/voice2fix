@@ -554,9 +554,15 @@ def analyze_recurring_hotspots(
     for c in cases:
         by_loc[c["normalized_locality"]].append(c)
 
+    all_inspection_rows = (
+        db.query(PreventiveInspection)
+        .order_by(desc(PreventiveInspection.created_at))
+        .all()
+    )
+    all_inspections = [_serialize_inspection(r) for r in all_inspection_rows]
     inspections_by_hotspot: dict[str, dict[str, Any]] = {}
-    for row in db.query(PreventiveInspection).order_by(desc(PreventiveInspection.created_at)).all():
-        inspections_by_hotspot.setdefault(row.hotspot_id, _serialize_inspection(row))
+    for insp in all_inspections:
+        inspections_by_hotspot.setdefault(insp["hotspot_id"], insp)
 
     hotspots: list[dict[str, Any]] = []
     single_bursts: list[dict[str, Any]] = []
@@ -689,12 +695,28 @@ def analyze_recurring_hotspots(
     )
     single_bursts.sort(key=lambda b: b["total_reports"], reverse=True)
 
-    all_inspections = [_serialize_inspection(r) for r in db.query(PreventiveInspection).order_by(desc(PreventiveInspection.created_at)).all()]
+    has_any_archive = any(c["source"] != "LIVE_DATABASE" for c in cases)
+    has_any_live = any(c["source"] == "LIVE_DATABASE" for c in cases)
+    top_provenance = (
+        "SYNTHETIC_ARCHIVE + LIVE_DATABASE"
+        if (has_any_archive and has_any_live)
+        else ("LIVE_DATABASE" if has_any_live else ("SYNTHETIC_ARCHIVE" if has_any_archive else "NO_DATA"))
+    )
+
+    burst_sample = single_bursts[0] if single_bursts else None
+    recurring_sample = hotspots[0] if hotspots else None
+    compare_reasons: list[str] = []
+    if burst_sample and recurring_sample:
+        compare_reasons = [
+            f"Single-incident burst ({burst_sample['locality']}): {burst_sample['total_reports']} report(s) collapsed into {burst_sample['independent_incidents']} episode spanning {burst_sample['span_days']} day(s) — citizen volume for one issue.",
+            f"Recurring hotspot ({recurring_sample['locality']}): {recurring_sample['independent_incidents']} independent episode(s) spanning {recurring_sample['span_days']} day(s) with {recurring_sample['post_repair_returns']} post-repair return(s) — suggests a recurring underlying defect.",
+            "Only the second pattern triggers a preventive inspection proposal for officer review.",
+        ]
 
     return {
         "lookback_days": lookback_days,
         "reference_end_date": ref_end.isoformat(),
-        "data_provenance": "SYNTHETIC_ARCHIVE + LIVE_DATABASE",
+        "data_provenance": top_provenance,
         "burst_window_days": _windows()[0],
         "distinct_gap_days": _windows()[1],
         "summary": {
@@ -704,10 +726,19 @@ def analyze_recurring_hotspots(
             "single_incident_bursts_excluded": len(single_bursts),
             "pending_inspections": sum(1 for i in all_inspections if i["status"] == "PENDING_REVIEW"),
             "approved_inspections": sum(1 for i in all_inspections if i["status"] == "APPROVED"),
+            "completed_inspections": sum(1 for i in all_inspections if i["status"] == "COMPLETED"),
         },
-        "hotspots": hotspots[:30],
-        "single_incident_bursts": single_bursts[:15],
+        "hotspots": hotspots,
+        "single_incident_bursts": single_bursts,
         "inspections": all_inspections[:50],
+        "comparison": {
+            "data_provenance": top_provenance,
+            "burst_window_days": _windows()[0],
+            "distinct_gap_days": _windows()[1],
+            "single_incident_burst": burst_sample,
+            "recurring_hotspot": recurring_sample,
+            "why_only_recurring_counts": compare_reasons,
+        },
     }
 
 
@@ -793,6 +824,8 @@ def review_hotspot_inspection(
     )
     now = datetime.now(timezone.utc)
     target_status = statuses[action]
+    if existing is not None and existing.status == "COMPLETED":
+        raise ValueError("Completed inspections are locked and cannot be overwritten.")
     if action == "COMPLETE" and (existing is None or existing.status != "APPROVED"):
         raise ValueError("Only an approved inspection can be completed.")
     cited_ids = sorted(

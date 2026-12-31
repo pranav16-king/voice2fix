@@ -264,7 +264,9 @@ export function Queue({ rows, now, privileged }: PanelProps & { privileged: bool
   const [page, go] = useState(0);
   const [liveNow, setLiveNow] = useState(now);
   useEffect(() => {
-    const id = window.setInterval(() => setLiveNow(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (!document.hidden) setLiveNow(Date.now());
+    }, 30_000);
     return () => window.clearInterval(id);
   }, []);
   const categories = distribution(rows).map((group) => group.name);

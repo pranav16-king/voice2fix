@@ -26,6 +26,7 @@ from app.core.rbac import (
     require_staff,
 )
 from app.db.models import (
+    DelayAttribution,
     Department,
     DepartmentScoreSnapshot,
     GrievanceImpactAssessment,
@@ -272,7 +273,7 @@ def _compute_ticket_metrics_by_dept(db: Session) -> dict[str, dict[str, int]]:
         )
         b["tickets_total"] += 1
         st = str(t.status or "").strip().upper()
-        is_closed = st in {"CLOSED", "RESOLVED"}
+        is_closed = st in {"CLOSED", "CLOSED_AUTO", "RESOLVED", "COMPLETED", "AUTO_RESOLVED"}
         is_pending_citizen = st == "RESOLVED_PENDING_CITIZEN"
         if not is_closed:
             b["open_grievances"] += 1
@@ -395,6 +396,59 @@ def get_summary(
     if data_sources_count == 0:
         missing_sources.append("Authorized population/economic data sources")
 
+    scoped_tickets = [
+        t for t in db.query(Ticket).all()
+        if not dept_scope or str(t.department_id or "").strip() == dept_scope
+    ]
+    non_suppressed_assessments = {
+        r.ticket_id: r
+        for r in db.query(GrievanceImpactAssessment).all()
+        if not r.double_count_suppressed
+    }
+    pending_impact_count = sum(
+        1
+        for t in scoped_tickets
+        if (
+            t.ticket_id not in non_suppressed_assessments
+            or str(non_suppressed_assessments[t.ticket_id].verification_status or "").upper()
+            in {"INSUFFICIENT_DATA", "PENDING"}
+        )
+    )
+
+    scoped_attributions = [
+        a for a in db.query(DelayAttribution).all()
+        if not dept_scope or str(a.primary_department_id or "").strip() == dept_scope
+    ]
+    verified_delay_seconds = (
+        sum(int(a.attributable_delay_seconds or 0) for a in scoped_attributions)
+        if scoped_attributions
+        else None
+    )
+
+    reconciled_ts = [
+        coerce_utc_datetime(s.reconciled_at)
+        for s in snaps
+        if coerce_utc_datetime(s.reconciled_at) is not None
+    ]
+    last_reconciled_dt = max(reconciled_ts) if reconciled_ts else None
+    monitor_ts = [
+        dt
+        for dt in (
+            *[coerce_utc_datetime(s.updated_at) for s in snaps],
+            *[coerce_utc_datetime(getattr(a, "updated_at", None) or getattr(a, "created_at", None)) for a in scoped_attributions],
+            *[coerce_utc_datetime(getattr(r, "updated_at", None) or getattr(r, "created_at", None)) for r in non_suppressed_assessments.values() if not dept_scope or r.ticket_id in {t.ticket_id for t in scoped_tickets}],
+        )
+        if dt is not None
+    ]
+    last_monitor_dt = max(monitor_ts) if monitor_ts else last_reconciled_dt
+
+    recon = svc.reconcile_department_ledger(db, period_id=period.period_id)
+    if dept_scope:
+        recon_mismatches = [m for m in recon.get("mismatches", []) if m.get("department_id") == dept_scope]
+        reconciliation_ok: bool | None = len(recon_mismatches) == 0
+    else:
+        reconciliation_ok = bool(recon.get("ok"))
+
     return {
         "period": _adapt_period(period),
         "configuration_required": policy is None,
@@ -417,17 +471,18 @@ def get_summary(
         "reopened_grievances": ticket_totals["reopened_grievances"],
         "resolved_within_sla": ticket_totals["resolved_within_sla"],
         "sla_breaches": ticket_totals["sla_breaches"],
-        "affected_population_confirmed": impact.get("verified_affected_population"),
-        "affected_population_estimated": impact.get("estimated_affected_population"),
-        "households_affected": impact.get("affected_households"),
-        "financial_impact_confirmed_paise": impact.get("confirmed_financial_losses_paise"),
-        "financial_impact_estimated_paise": impact.get("estimated_economic_impact_paise"),
-        "overdue_impact_paise": impact.get("additional_overdue_impact_paise"),
-        "pending_impact_assessments": impact.get("pending_impact_assessments"),
-        "verified_attributable_delay_seconds": impact.get("verified_attributable_delay_seconds"),
+        "affected_population_confirmed": impact.get("population_confirmed"),
+        "affected_population_estimated": impact.get("population_estimated"),
+        "households_affected": impact.get("households_affected"),
+        "financial_impact_confirmed_paise": impact.get("confirmed_loss_paise"),
+        "financial_impact_estimated_paise": impact.get("estimated_impact_paise"),
+        "overdue_impact_paise": impact.get("post_sla_impact_paise"),
+        "pending_impact_assessments": pending_impact_count,
+        "verified_attributable_delay_seconds": verified_delay_seconds,
         "missing_data_sources": missing_sources,
-        "last_reconciled_at": evaluated_snaps[0].reconciled_at.isoformat() if (evaluated_snaps and evaluated_snaps[0].reconciled_at) else None,
-        "reconciliation_ok": None,
+        "last_monitor_run_at": last_monitor_dt.isoformat() if last_monitor_dt else None,
+        "last_reconciled_at": last_reconciled_dt.isoformat() if last_reconciled_dt else None,
+        "reconciliation_ok": reconciliation_ok,
     }
 
 

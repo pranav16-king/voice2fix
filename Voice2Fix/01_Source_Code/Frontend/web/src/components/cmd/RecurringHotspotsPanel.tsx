@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   GitCompareArrows,
   Info,
@@ -19,6 +22,7 @@ import {
 } from '../../api/hotspots';
 import { getApiErrorMessage } from '../../api/client';
 import { Tr } from '../../i18n/TranslatorProvider';
+import { formatIstShort } from '../../utils/formatters';
 import { EmptyState, ErrorBanner } from './CommandPrimitives';
 import {
   Button,
@@ -30,7 +34,10 @@ import {
   Textarea,
 } from '../ui/Primitives';
 
-const PATTERN_META: Record<string, { label: string; tone: 'neutral' | 'warning' | 'danger' | 'success' }> = {
+const PATTERN_META: Record<
+  string,
+  { label: string; tone: 'neutral' | 'warning' | 'danger' | 'success' }
+> = {
   CROSS_CATEGORY_SIGNAL: { label: 'Cross-category root cause', tone: 'danger' },
   CHRONIC_POST_REPAIR: { label: 'Post-repair return', tone: 'danger' },
   RECURRING_MULTI_INCIDENT: { label: 'Recurring incidents', tone: 'warning' },
@@ -46,20 +53,50 @@ const INSPECTION_TONE: Record<string, 'neutral' | 'success' | 'warning' | 'dange
   COMPLETED: 'success',
 };
 
+const LOOKBACK_OPTIONS = [90, 180, 365, 730] as const;
+const PAGE_SIZE = 10;
+
 type Decision = 'APPROVE' | 'REJECT' | 'DISMISS' | 'COMPLETE';
 
 const DECISIONS: Record<Decision, { title: string; confirm: string; note: string }> = {
-  APPROVE: { title: 'Approve preventive inspection', confirm: 'Confirm Approval', note: 'Officer review note (optional)' },
-  REJECT: { title: 'Reject the hypothesis', confirm: 'Confirm Rejection', note: 'Why the finding is wrong (required)' },
-  DISMISS: { title: 'Dismiss preventive inspection', confirm: 'Confirm Dismissal', note: 'Reason for dismissal (required)' },
-  COMPLETE: { title: 'Record the inspection', confirm: 'Save Findings', note: 'What the inspection found (required)' },
+  APPROVE: {
+    title: 'Approve preventive inspection',
+    confirm: 'Confirm Approval',
+    note: 'Officer review note (optional)',
+  },
+  REJECT: {
+    title: 'Reject the hypothesis',
+    confirm: 'Confirm Rejection',
+    note: 'Why the finding is wrong (required)',
+  },
+  DISMISS: {
+    title: 'Dismiss preventive inspection',
+    confirm: 'Confirm Dismissal',
+    note: 'Reason for dismissal (required)',
+  },
+  COMPLETE: {
+    title: 'Record the inspection',
+    confirm: 'Save Findings',
+    note: 'What the inspection found (required)',
+  },
 };
 
 export const RecurringHotspotsPanel: React.FC = () => {
   const queryClient = useQueryClient();
-  const [lookbackDays, setLookbackDays] = useState<number>(365);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlLookback = Number(searchParams.get('lookback'));
+  const lookbackDays = LOOKBACK_OPTIONS.includes(urlLookback as (typeof LOOKBACK_OPTIONS)[number])
+    ? urlLookback
+    : 365;
+  const setLookbackDays = (next: number) =>
+    setSearchParams((prev) => {
+      prev.set('lookback', String(next));
+      return prev;
+    });
+
   const [patternFilter, setPatternFilter] = useState<string>('ALL');
   const [query, setQuery] = useState<string>('');
+  const [pageIndex, setPageIndex] = useState<number>(0);
   const [expandedId, setExpandedId] = useState<string>('');
   const [reviewTarget, setReviewTarget] = useState<{
     hotspot: RecurringHotspot;
@@ -70,14 +107,17 @@ export const RecurringHotspotsPanel: React.FC = () => {
   const hotspotsQuery = useQuery({
     queryKey: ['cmd', 'hotspots', 'recurring', lookbackDays],
     queryFn: () => fetchRecurringHotspots({ lookback_days: lookbackDays }),
-    staleTime: 25_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
+  // Fallback to POST /hotspots/compare only when talking to an older backend without embedded comparison.
+  const hasEmbeddedComparison = Boolean(hotspotsQuery.data && 'comparison' in hotspotsQuery.data);
   const compareQuery = useQuery({
     queryKey: ['cmd', 'hotspots', 'compare', lookbackDays],
     queryFn: () => compareBurstVsRecurring({ lookback_days: lookbackDays }),
-    staleTime: 25_000,
+    enabled: Boolean(hotspotsQuery.data) && !hasEmbeddedComparison,
+    staleTime: 60_000,
     retry: 1,
   });
 
@@ -100,12 +140,14 @@ export const RecurringHotspotsPanel: React.FC = () => {
     onError: (err) => toast.error(getApiErrorMessage(err, 'Unable to update preventive inspection')),
   });
 
+  const allHotspots = hotspotsQuery.data?.hotspots ?? [];
   const filteredHotspots = useMemo(() => {
-    const list = hotspotsQuery.data?.hotspots ?? [];
     const term = query.trim().toLowerCase();
-    return list.filter((h) => {
+    return allHotspots.filter((h) => {
       if (patternFilter === 'CROSS_CATEGORY' && !h.is_cross_category) return false;
       if (patternFilter === 'POST_REPAIR' && h.post_repair_returns === 0) return false;
+      if (patternFilter === 'APPROVED' && h.existing_inspection?.status !== 'APPROVED') return false;
+      if (patternFilter === 'COMPLETED' && h.existing_inspection?.status !== 'COMPLETED') return false;
       if (term) {
         const hay = [
           h.locality,
@@ -120,10 +162,33 @@ export const RecurringHotspotsPanel: React.FC = () => {
       }
       return true;
     });
-  }, [hotspotsQuery.data, patternFilter, query]);
+  }, [allHotspots, patternFilter, query]);
+
+  const filteredBursts = useMemo(() => {
+    const bursts = hotspotsQuery.data?.single_incident_bursts ?? [];
+    const term = query.trim().toLowerCase();
+    if (!term) return bursts;
+    return bursts.filter((b) =>
+      [b.locality, b.taluka, b.hotspot_id, ...b.cited_cases.map((c) => c.primary_case_id)]
+        .join(' ')
+        .toLowerCase()
+        .includes(term),
+    );
+  }, [hotspotsQuery.data?.single_incident_bursts, query]);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [lookbackDays, patternFilter, query]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredHotspots.length / PAGE_SIZE));
+  const safePageIndex = Math.min(pageIndex, pageCount - 1);
+  const visibleHotspots = useMemo(
+    () => filteredHotspots.slice(safePageIndex * PAGE_SIZE, safePageIndex * PAGE_SIZE + PAGE_SIZE),
+    [filteredHotspots, safePageIndex],
+  );
 
   const summary = hotspotsQuery.data?.summary;
-  const compare = compareQuery.data;
+  const compare = hotspotsQuery.data?.comparison ?? compareQuery.data;
 
   return (
     <div className="flex flex-col gap-5">
@@ -131,23 +196,28 @@ export const RecurringHotspotsPanel: React.FC = () => {
       <div className="rounded-[10px] border border-ask/30 bg-ask-bg px-4 py-3 text-[12.5px] text-ink flex items-start gap-2.5">
         <Info className="w-4 h-4 text-ask shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
         <div>
-          <strong className="font-semibold"><Tr text="Unverified hypotheses · Officer review required" /></strong>
+          <strong className="font-semibold">
+            <Tr text="Unverified hypotheses · Officer review required" />
+          </strong>
           {' — '}
           <Tr text="Derived from recorded database grievances and historical archive cases. Separate incidents over time are distinguished from duplicate report bursts; no work order is dispatched automatically." />
         </div>
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         {[
           { label: 'Recurring hotspots', value: summary?.recurring_hotspots ?? '—' },
           { label: 'Post-repair returns', value: summary?.post_repair_hotspots ?? '—' },
           { label: 'Cross-category signals', value: summary?.cross_category_signals ?? '—' },
           { label: 'Bursts excluded', value: summary?.single_incident_bursts_excluded ?? '—' },
           { label: 'Approved inspections', value: summary?.approved_inspections ?? '—' },
+          { label: 'Completed inspections', value: summary?.completed_inspections ?? '—' },
         ].map((kpi) => (
           <Card key={kpi.label} padding="sm">
-            <div className="text-[11.5px] text-muted font-medium"><Tr text={kpi.label} /></div>
+            <div className="text-[11.5px] text-muted font-medium">
+              <Tr text={kpi.label} />
+            </div>
             <div className="text-[22px] font-bold text-ink mt-1">{kpi.value}</div>
           </Card>
         ))}
@@ -175,10 +245,15 @@ export const RecurringHotspotsPanel: React.FC = () => {
             <option value="ALL">All recurring patterns</option>
             <option value="CROSS_CATEGORY">Cross-category root causes</option>
             <option value="POST_REPAIR">Returned after earlier repair</option>
+            <option value="APPROVED">Approved inspections</option>
+            <option value="COMPLETED">Completed inspections</option>
           </Select>
 
           <div className="relative">
-            <Search className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <Search
+              className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2"
+              aria-hidden="true"
+            />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -214,11 +289,14 @@ export const RecurringHotspotsPanel: React.FC = () => {
             <Tr text="Single-incident burst vs recurring problem" />
           </h3>
         </div>
-        {compareQuery.isLoading ? (
+        {hotspotsQuery.isLoading || (!hasEmbeddedComparison && compareQuery.isLoading) ? (
           <SkeletonCard lines={3} />
-        ) : compareQuery.error ? (
+        ) : compareQuery.error && !hasEmbeddedComparison ? (
           <ErrorBanner
-            message={getApiErrorMessage(compareQuery.error, 'Unable to load burst vs recurring comparison')}
+            message={getApiErrorMessage(
+              compareQuery.error,
+              'Unable to load burst vs recurring comparison',
+            )}
             onRetry={() => void compareQuery.refetch()}
           />
         ) : compare?.single_incident_burst && compare?.recurring_hotspot ? (
@@ -231,11 +309,19 @@ export const RecurringHotspotsPanel: React.FC = () => {
                   </span>
                   <StatusChip label="NOT recurring" tone="success" />
                 </div>
-                <p className="text-[12px] text-muted mb-2">{compare.single_incident_burst.explanation}</p>
+                <p className="text-[12px] text-muted mb-2">
+                  {compare.single_incident_burst.explanation}
+                </p>
                 <div className="text-[12px] text-ink flex flex-wrap gap-3">
-                  <span><strong>{compare.single_incident_burst.total_reports}</strong> reports</span>
-                  <span><strong>{compare.single_incident_burst.independent_incidents}</strong> incident</span>
-                  <span><strong>{compare.single_incident_burst.span_days}d</strong> span</span>
+                  <span>
+                    <strong>{compare.single_incident_burst.total_reports}</strong> reports
+                  </span>
+                  <span>
+                    <strong>{compare.single_incident_burst.independent_incidents}</strong> incident
+                  </span>
+                  <span>
+                    <strong>{compare.single_incident_burst.span_days}d</strong> span
+                  </span>
                 </div>
               </div>
 
@@ -246,12 +332,22 @@ export const RecurringHotspotsPanel: React.FC = () => {
                   </span>
                   <StatusChip label="Recurring problem" tone="danger" />
                 </div>
-                <p className="text-[12px] text-muted mb-2">{compare.recurring_hotspot.explanation}</p>
+                <p className="text-[12px] text-muted mb-2">
+                  {compare.recurring_hotspot.explanation}
+                </p>
                 <div className="text-[12px] text-ink flex flex-wrap gap-3">
-                  <span><strong>{compare.recurring_hotspot.total_reports}</strong> reports</span>
-                  <span><strong>{compare.recurring_hotspot.independent_incidents}</strong> episodes</span>
-                  <span><strong>{compare.recurring_hotspot.post_repair_returns}</strong> post-repair</span>
-                  <span><strong>{compare.recurring_hotspot.span_days}d</strong> span</span>
+                  <span>
+                    <strong>{compare.recurring_hotspot.total_reports}</strong> reports
+                  </span>
+                  <span>
+                    <strong>{compare.recurring_hotspot.independent_incidents}</strong> episodes
+                  </span>
+                  <span>
+                    <strong>{compare.recurring_hotspot.post_repair_returns}</strong> post-repair
+                  </span>
+                  <span>
+                    <strong>{compare.recurring_hotspot.span_days}d</strong> span
+                  </span>
                 </div>
               </div>
             </div>
@@ -271,9 +367,46 @@ export const RecurringHotspotsPanel: React.FC = () => {
       </Card>
 
       {/* Recurring Hotspots List */}
+      {!hotspotsQuery.isLoading && allHotspots.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
+          <span>
+            Showing <strong className="text-ink">{filteredHotspots.length}</strong> of{' '}
+            <strong className="text-ink">{allHotspots.length}</strong> recurring hotspots
+            {hotspotsQuery.data?.reference_end_date
+              ? ` · through ${hotspotsQuery.data.reference_end_date}`
+              : ''}
+          </span>
+          {pageCount > 1 ? (
+            <div className="inline-flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={safePageIndex === 0}
+                icon={<ChevronLeft className="w-3.5 h-3.5" />}
+                onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+              >
+                Prev
+              </Button>
+              <span className="tabular-nums">
+                Page {safePageIndex + 1} / {pageCount}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={safePageIndex >= pageCount - 1}
+                icon={<ChevronRight className="w-3.5 h-3.5" />}
+                onClick={() => setPageIndex((p) => Math.min(pageCount - 1, p + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {hotspotsQuery.isLoading ? (
         <SkeletonCard lines={5} />
-      ) : filteredHotspots.length === 0 ? (
+      ) : visibleHotspots.length === 0 ? (
         <EmptyState
           icon={<CheckCircle2 className="w-5 h-5" strokeWidth={1.75} />}
           title="No recurring hotspots found"
@@ -281,17 +414,26 @@ export const RecurringHotspotsPanel: React.FC = () => {
         />
       ) : (
         <div className="flex flex-col gap-3">
-          {filteredHotspots.map((h) => {
-            const meta = PATTERN_META[h.pattern_type] ?? { label: h.pattern_type, tone: 'warning' as const };
+          {visibleHotspots.map((h) => {
+            const meta = PATTERN_META[h.pattern_type] ?? {
+              label: h.pattern_type,
+              tone: 'warning' as const,
+            };
             const isOpen = expandedId === h.hotspot_id;
             const insp = h.existing_inspection;
+            const status = insp?.status ?? null;
+            const isCompleted = status === 'COMPLETED';
+            const isApproved = status === 'APPROVED';
+            const isClosedDecision = status === 'REJECTED' || status === 'DISMISSED';
+
             return (
               <Card key={h.hotspot_id} padding="md">
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 mb-1.5">
                       <h4 className="text-[15px] font-semibold text-ink">
-                        {h.locality}{h.taluka ? ` · ${h.taluka}` : ''}
+                        {h.locality}
+                        {h.taluka ? ` · ${h.taluka}` : ''}
                       </h4>
                       <StatusChip label={meta.label} tone={meta.tone} />
                       <StatusChip label={`Confidence: ${h.confidence_level}`} tone="neutral" />
@@ -302,14 +444,29 @@ export const RecurringHotspotsPanel: React.FC = () => {
                         />
                       ) : null}
                     </div>
-                    <p className="text-[13px] font-medium text-ink">{h.root_cause_title} <span className="text-muted font-normal">(unverified hypothesis)</span></p>
+                    <p className="text-[13px] font-medium text-ink">
+                      {h.root_cause_title}{' '}
+                      <span className="text-muted font-normal">(unverified hypothesis)</span>
+                    </p>
                     <p className="text-[12.5px] text-muted mt-1">{h.root_cause_hypothesis}</p>
                     <div className="flex flex-wrap gap-4 mt-2.5 text-[12px] text-muted">
-                      <span><strong className="text-ink">{h.independent_incidents}</strong> separate episodes</span>
-                      <span><strong className="text-ink">{h.total_reports}</strong> total reports</span>
-                      <span><strong className="text-ink">{h.post_repair_returns}</strong> post-repair return(s)</span>
-                      <span><strong className="text-ink">{h.span_days}d</strong> time span</span>
-                      <span>Source: <strong className="text-ink">{h.data_provenance}</strong></span>
+                      <span>
+                        <strong className="text-ink">{h.independent_incidents}</strong> separate
+                        episodes
+                      </span>
+                      <span>
+                        <strong className="text-ink">{h.total_reports}</strong> total reports
+                      </span>
+                      <span>
+                        <strong className="text-ink">{h.post_repair_returns}</strong> post-repair
+                        return(s)
+                      </span>
+                      <span>
+                        <strong className="text-ink">{h.span_days}d</strong> time span
+                      </span>
+                      <span>
+                        Source: <strong className="text-ink">{h.data_provenance}</strong>
+                      </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -320,20 +477,22 @@ export const RecurringHotspotsPanel: React.FC = () => {
                     >
                       {isOpen ? 'Hide evidence' : 'Inspect evidence'}
                     </Button>
-                    <Button
-                      size="sm"
-                      icon={<ClipboardCheck className="w-4 h-4" strokeWidth={1.75} />}
-                      onClick={() => {
-                        setReviewTarget({ hotspot: h, decision: 'APPROVE' });
-                        setReviewNote(insp?.review_note ?? '');
-                      }}
-                    >
-                      <Tr text="Approve inspection" />
-                    </Button>
-                    {insp?.status === 'APPROVED' && (
+                    {!isCompleted && !isApproved && !isClosedDecision ? (
                       <Button
-                        variant="secondary"
                         size="sm"
+                        icon={<ClipboardCheck className="w-4 h-4" strokeWidth={1.75} />}
+                        onClick={() => {
+                          setReviewTarget({ hotspot: h, decision: 'APPROVE' });
+                          setReviewNote(insp?.review_note ?? '');
+                        }}
+                      >
+                        <Tr text="Approve inspection" />
+                      </Button>
+                    ) : null}
+                    {isApproved ? (
+                      <Button
+                        size="sm"
+                        icon={<ClipboardCheck className="w-4 h-4" strokeWidth={1.75} />}
                         onClick={() => {
                           setReviewTarget({ hotspot: h, decision: 'COMPLETE' });
                           setReviewNote('');
@@ -341,33 +500,83 @@ export const RecurringHotspotsPanel: React.FC = () => {
                       >
                         <Tr text="Record inspection" />
                       </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setReviewTarget({ hotspot: h, decision: 'REJECT' });
-                        setReviewNote('');
-                      }}
-                    >
-                      <Tr text="Reject" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<XCircle className="w-4 h-4" strokeWidth={1.75} />}
-                      onClick={() => {
-                        setReviewTarget({ hotspot: h, decision: 'DISMISS' });
-                        setReviewNote('');
-                      }}
-                    >
-                      <Tr text="Dismiss" />
-                    </Button>
+                    ) : null}
+                    {isClosedDecision ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setReviewTarget({ hotspot: h, decision: 'APPROVE' });
+                          setReviewNote('');
+                        }}
+                      >
+                        <Tr text="Reopen for approval" />
+                      </Button>
+                    ) : null}
+                    {!isCompleted && !isClosedDecision ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setReviewTarget({ hotspot: h, decision: 'REJECT' });
+                            setReviewNote('');
+                          }}
+                        >
+                          <Tr text="Reject" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<XCircle className="w-4 h-4" strokeWidth={1.75} />}
+                          onClick={() => {
+                            setReviewTarget({ hotspot: h, decision: 'DISMISS' });
+                            setReviewNote('');
+                          }}
+                        >
+                          <Tr text="Dismiss" />
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
 
                 {isOpen ? (
                   <div className="mt-4 pt-4 border-t border-line flex flex-col gap-4">
+                    {/* Recorded inspection outcome & audit trail */}
+                    {insp ? (
+                      <div className="rounded-[8px] border border-line bg-raised/50 p-3 text-[12px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                          <span className="font-semibold text-ink">
+                            Inspection {insp.inspection_id} · {insp.status.replace('_', ' ')}
+                          </span>
+                          {insp.reviewed_at ? (
+                            <span className="text-muted">
+                              Updated {formatIstShort(insp.reviewed_at)}
+                              {insp.reviewed_by ? ` by ${insp.reviewed_by}` : ''}
+                            </span>
+                          ) : null}
+                        </div>
+                        {insp.review_note ? (
+                          <p className="text-ink mt-1">Note / findings: {insp.review_note}</p>
+                        ) : null}
+                        {insp.history && insp.history.length > 0 ? (
+                          <ul className="mt-2 space-y-1 text-muted list-disc pl-4">
+                            {insp.history.map((entry, idx) => (
+                              <li key={`${insp.inspection_id}-h-${idx}`}>
+                                <strong className="text-ink">
+                                  {entry.status.replace('_', ' ')}
+                                </strong>
+                                {entry.by ? ` · ${entry.by}` : ''}
+                                {entry.at ? ` · ${formatIstShort(entry.at)}` : ''}
+                                {entry.note ? ` — ${entry.note}` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    ) : null}
+
                     {/* Cited cases table */}
                     <div>
                       <h5 className="text-[12.5px] font-semibold text-ink mb-2">
@@ -389,12 +598,32 @@ export const RecurringHotspotsPanel: React.FC = () => {
                           </thead>
                           <tbody>
                             {h.cited_cases.map((ep) => (
-                              <tr key={`${h.hotspot_id}-${ep.primary_case_id}`} className="border-b border-line/60 text-ink">
-                                <td className="py-1.5 pr-3 font-mono whitespace-nowrap">{ep.primary_case_id}</td>
-                                <td className="py-1.5 pr-3">{ep.category} · {ep.subcategory}</td>
+                              <tr
+                                key={`${h.hotspot_id}-${ep.primary_case_id}`}
+                                className="border-b border-line/60 text-ink"
+                              >
+                                <td className="py-1.5 pr-3 font-mono whitespace-nowrap">
+                                  {ep.source === 'LIVE_DATABASE' ? (
+                                    <Link
+                                      to={`/cmd/cases/${encodeURIComponent(ep.primary_case_id)}`}
+                                      className="text-accent hover:underline"
+                                    >
+                                      {ep.primary_case_id}
+                                    </Link>
+                                  ) : (
+                                    ep.primary_case_id
+                                  )}
+                                </td>
+                                <td className="py-1.5 pr-3">
+                                  {ep.category} · {ep.subcategory}
+                                </td>
                                 <td className="py-1.5 pr-3 whitespace-nowrap">{ep.locality}</td>
-                                <td className="py-1.5 pr-3 whitespace-nowrap">{ep.submitted_date}</td>
-                                <td className="py-1.5 pr-3 whitespace-nowrap">{ep.resolved_date ?? 'Unresolved'}</td>
+                                <td className="py-1.5 pr-3 whitespace-nowrap">
+                                  {ep.submitted_date}
+                                </td>
+                                <td className="py-1.5 pr-3 whitespace-nowrap">
+                                  {ep.resolved_date ?? 'Unresolved'}
+                                </td>
                                 <td className="py-1.5 pr-3 whitespace-nowrap">
                                   {ep.gap_days_from_previous !== null
                                     ? `${ep.gap_days_from_previous}d${ep.post_repair_return ? ' (post-repair)' : ''}`
@@ -417,7 +646,9 @@ export const RecurringHotspotsPanel: React.FC = () => {
                           <Tr text="Uncertainty & limitations" />
                         </div>
                         <ul className="text-[12px] text-muted list-disc pl-4 space-y-1">
-                          {h.uncertainty_factors.map((u, idx) => <li key={idx}>{u}</li>)}
+                          {h.uncertainty_factors.map((u, idx) => (
+                            <li key={idx}>{u}</li>
+                          ))}
                         </ul>
                       </div>
                       <div className="rounded-[8px] border border-line bg-surface p-3">
@@ -426,10 +657,13 @@ export const RecurringHotspotsPanel: React.FC = () => {
                           {h.proposed_inspection.title}
                         </div>
                         <p className="text-[11.5px] text-muted mb-1.5">
-                          Departments: {h.proposed_inspection.departments.join(', ') || 'Pending assignment'}
+                          Departments:{' '}
+                          {h.proposed_inspection.departments.join(', ') || 'Pending assignment'}
                         </p>
                         <ul className="text-[12px] text-ink list-disc pl-4 space-y-1">
-                          {h.proposed_inspection.checklist.map((step, idx) => <li key={idx}>{step}</li>)}
+                          {h.proposed_inspection.checklist.map((step, idx) => (
+                            <li key={idx}>{step}</li>
+                          ))}
                         </ul>
                       </div>
                     </div>
@@ -442,14 +676,17 @@ export const RecurringHotspotsPanel: React.FC = () => {
       )}
 
       {/* Excluded single-incident bursts */}
-      {(hotspotsQuery.data?.single_incident_bursts ?? []).length > 0 ? (
+      {filteredBursts.length > 0 ? (
         <Card padding="sm">
           <h4 className="text-[13.5px] font-semibold text-ink mb-2">
-            <Tr text="Single-incident bursts (excluded from recurrence)" />
+            <Tr text="Single-incident bursts (excluded from recurrence)" /> ({filteredBursts.length})
           </h4>
           <div className="flex flex-col gap-2">
-            {hotspotsQuery.data!.single_incident_bursts.map((b) => (
-              <div key={b.hotspot_id} className="rounded-[8px] border border-line px-3 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2">
+            {filteredBursts.map((b) => (
+              <div
+                key={b.hotspot_id}
+                className="rounded-[8px] border border-line px-3 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2"
+              >
                 <div>
                   <span className="font-semibold text-ink">{b.locality}</span>{' '}
                   <span className="text-muted">— {b.explanation}</span>

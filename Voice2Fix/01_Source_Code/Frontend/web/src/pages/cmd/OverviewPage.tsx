@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
@@ -78,28 +78,29 @@ export const OverviewPage: React.FC = () => {
   const queueQuery = useQuery({
     queryKey: ['cmd', 'overview', user?.id, user?.role, previous],
     queryFn: () => fetchOverviewTickets(new Date(previous).toISOString()),
-    staleTime: 20000,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
     retry: 1,
   });
 
   const alertsQuery = useQuery({
     queryKey: ['cmd', 'alerts'],
     queryFn: () => fetchAlerts(),
-    staleTime: 20_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
   const incidentsQuery = useQuery({
     queryKey: ['cmd', 'incidents'],
     queryFn: () => fetchIncidents(),
-    staleTime: 25_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
   const auditQuery = useQuery({
     queryKey: ['cmd', 'audit', 'recent', user?.id, user?.role],
     queryFn: () => fetchAuditLogs({ limit: 12 }),
-    staleTime: 20_000,
+    staleTime: 60_000,
     retry: 1,
   });
 

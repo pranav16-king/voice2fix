@@ -17,11 +17,7 @@ import { useTheme, type ThemeName } from '../../theme/ThemeProvider';
 import { LANGUAGE_OPTIONS, useTr, useTranslator } from '../../i18n/TranslatorProvider';
 import { AccountSecurityModal } from '../../pages/auth/AccountSecurityModal';
 import { StatusChip } from '../ui/Primitives';
-import {
-  COMMAND_CENTRE_GROUPS,
-  formatRoleLabel,
-  SidebarNav,
-} from './SidebarNav';
+import { formatRoleLabel, SidebarNav } from './SidebarNav';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
@@ -36,19 +32,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
-  const toggleGroup = (id: string) =>
-    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
-  const setAllGroups = (expanded: boolean) => {
-    if (!expanded) {
-      setOpenGroups({});
-      return;
-    }
-    setOpenGroups(
-      Object.fromEntries(COMMAND_CENTRE_GROUPS.map((g) => [g.id, true])),
-    );
-  };
 
   const trBrand = useTr('Voice2Fix Command');
   const trSignOut = useTr('Sign out');
@@ -337,9 +321,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             isDepartmentUser={isDepartmentUser}
             collapsed={collapsed}
             currentPath={location.pathname}
-            openGroups={openGroups}
-            onToggleGroup={toggleGroup}
-            onSetAllGroups={setAllGroups}
             user={user}
           />
         </aside>
@@ -359,9 +340,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 isDepartmentUser={isDepartmentUser}
                 collapsed={false}
                 currentPath={location.pathname}
-                openGroups={openGroups}
-                onToggleGroup={toggleGroup}
-                onSetAllGroups={setAllGroups}
                 onNavigate={() => setMobileMenuOpen(false)}
                 user={user}
               />

@@ -4,8 +4,6 @@ import 'package:go_router/go_router.dart';
 
 import 'core/notifications/notification_service.dart';
 import 'core/theme/app_tokens.dart';
-import 'core/i18n/locale_provider.dart';
-import 'core/widgets/whatsapp_fab.dart';
 import 'features/auth/auth_provider.dart';
 import 'features/auth/forgot_password_screen.dart';
 import 'features/auth/login_screen.dart';
@@ -75,12 +73,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/login',
         name: 'login',
-        builder: (context, state) => _withWhatsApp(const LoginScreen()),
+        builder: (context, state) => const LoginScreen(),
       ),
       GoRoute(
         path: '/register',
         name: 'register',
-        builder: (context, state) => _withWhatsApp(const RegisterScreen()),
+        builder: (context, state) => const RegisterScreen(),
       ),
       GoRoute(
         path: '/forgot-password',
@@ -89,7 +87,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final initialEmail = state.extra is String
               ? state.extra as String
               : state.uri.queryParameters['email'];
-          return _withWhatsApp(ForgotPasswordScreen(initialEmail: initialEmail));
+          return ForgotPasswordScreen(initialEmail: initialEmail);
         },
       ),
       GoRoute(
@@ -112,10 +110,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             barrierColor: HealthOsTokens.mauve500.withValues(alpha: 0.44),
             transitionDuration: AppMotion.sheet,
             reverseTransitionDuration: AppMotion.tabFade,
-            child: _withWhatsApp(
-              ComplaintDetailScreen(ticketId: ticketId),
-              bottom: 96, // clear of the confirm / dispute bar
-            ),
+            child: ComplaintDetailScreen(ticketId: ticketId),
             transitionsBuilder:
                 (context, animation, secondaryAnimation, child) {
               final curved = CurvedAnimation(
@@ -150,11 +145,3 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   });
   return router;
 });
-
-Widget _withWhatsApp(Widget screen, {double bottom = 16}) => Consumer(
-      builder: (context, ref, child) => WhatsAppOverlay(
-        language: ref.watch(localeProvider),
-        bottom: bottom,
-        child: screen,
-      ),
-    );

@@ -269,6 +269,27 @@ const SummaryCell: React.FC<{
   );
 };
 
+const LiveSlaChip: React.FC<{ deadline?: string | null; compact?: boolean }> = ({
+  deadline,
+  compact = false,
+}) => {
+  const [tickNow, setTickNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden) setTickNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const sla = formatSlaCountdown(deadline, tickNow);
+  return (
+    <StatusChip
+      label={sla.text}
+      tone={sla.tone}
+      className={compact ? '!h-5 !px-1.5 !text-[10.5px] !gap-1' : undefined}
+    />
+  );
+};
+
 export const ReviewQueuePage: React.FC = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -325,9 +346,11 @@ export const ReviewQueuePage: React.FC = () => {
     setSearchParams(next, { replace: true });
   }, [activeFilter, viewMode, debouncedSearch, facets, setSearchParams]);
 
-  // Live 1-second tick for reverse SLA countdowns across table and card views.
+  // Refresh SLA countdowns every 30s (only when visible) to avoid full-table 1s re-renders.
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 30_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -777,10 +800,9 @@ export const ReviewQueuePage: React.FC = () => {
             if (item.sla_paused) {
               return <StatusChip label="Paused" tone="neutral" />;
             }
-            const sla = formatSlaCountdown(item.sla_deadline, nowMs);
             return (
               <div className="flex flex-col gap-1 items-start whitespace-nowrap tabular-nums">
-                <StatusChip label={sla.text} tone={sla.tone} className="!h-5 !px-1.5 !text-[10.5px] !gap-1" />
+                <LiveSlaChip deadline={item.sla_deadline} compact />
                 {item.alert_level || item.risk_band === 'HIGH' || item.risk_band === 'CRITICAL' ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-medium text-block">
                     <AlertTriangle className="w-2.5 h-2.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
@@ -1150,11 +1172,6 @@ export const ReviewQueuePage: React.FC = () => {
             const item = row.original;
             const locked = item.restricted && !canAccessRestricted;
             const rt = routingLabel(item);
-            const sla = isDone(item)
-              ? { text: 'Completed', tone: 'success' as const }
-              : item.sla_paused
-                ? { text: 'Paused', tone: 'neutral' as const }
-                : formatSlaCountdown(item.sla_deadline, nowMs);
             const val = item.confidence.final;
             const pct =
               !locked && item.has_policy_decision !== false && val != null
@@ -1200,7 +1217,13 @@ export const ReviewQueuePage: React.FC = () => {
                 <SummaryCell item={item} canAccessRestricted={canAccessRestricted} />
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-line tabular-nums">
                   <StatusChip label={rt.shortText} tone={rt.tone} />
-                  <StatusChip label={sla.text} tone={sla.tone} />
+                  {isDone(item) ? (
+                    <StatusChip label="Completed" tone="success" />
+                  ) : item.sla_paused ? (
+                    <StatusChip label="Paused" tone="neutral" />
+                  ) : (
+                    <LiveSlaChip deadline={item.sla_deadline} />
+                  )}
                 </div>
                 <div className="flex items-center justify-end gap-2 text-[10px] text-muted">
                   <span className="tabular-nums">{pct != null ? `${pct}% conf.` : '—'}</span>

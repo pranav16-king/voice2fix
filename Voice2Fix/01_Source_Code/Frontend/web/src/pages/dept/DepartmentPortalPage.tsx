@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -53,16 +53,23 @@ import {
 } from '../../components/ui/Primitives';
 import { formatIstTimestamp, formatSlaCountdown } from '../../utils/formatters';
 import { AccountSecurityModal } from '../auth/AccountSecurityModal';
-import { HumanFollowupSection } from './HumanFollowupSection';
 import { DepartmentOverviewSection } from './DepartmentOverviewSection';
 import { HumanInterventionAlert } from '../../components/escalation/Escalation';
 import { MyTasks } from '../../components/tasks/MyTasks';
-import { DepartmentGeoSection } from './DepartmentGeoSection';
-import { DepartmentAnalyticsSection } from './DepartmentAnalyticsSection';
 import {
   AuthenticatedMediaImage,
   DepartmentCaseSidePanel,
 } from './DepartmentCaseSidePanel';
+
+const HumanFollowupSection = lazy(() =>
+  import('./HumanFollowupSection').then((m) => ({ default: m.HumanFollowupSection })),
+);
+const DepartmentGeoSection = lazy(() =>
+  import('./DepartmentGeoSection').then((m) => ({ default: m.DepartmentGeoSection })),
+);
+const DepartmentAnalyticsSection = lazy(() =>
+  import('./DepartmentAnalyticsSection').then((m) => ({ default: m.DepartmentAnalyticsSection })),
+);
 
 export interface DepartmentPortalPageProps {
   view?: 'workspace' | 'work-orders' | 'geo' | 'analytics' | 'account';
@@ -230,16 +237,21 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
   );
   const trDeptEmailLabel = useTr('Department contact email');
 
-  // Tick SLA countdown every 1 second for live reverse countdowns without reload
+  // Refresh SLA countdowns every 30s only on the work-orders view while visible.
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    if (view !== 'work-orders') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 30_000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [view]);
 
   const departmentsQuery = useQuery({
     queryKey: ['directory', 'departments'],
     queryFn: fetchDepartments,
-    staleTime: 60_000,
+    enabled: view === 'account' || !user?.department_id || !user?.department_name,
+    staleTime: 5 * 60_000,
     retry: 1,
   });
 
@@ -288,7 +300,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     queryKey: ['department', 'context', effectiveDeptId],
     queryFn: () => fetchDepartmentContext(effectiveDeptId || undefined),
     enabled: Boolean(effectiveDeptId),
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
     retry: 1,
   });
 
@@ -296,7 +308,7 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     queryKey: ['department', 'dashboard', effectiveDeptId, dashboardDays],
     queryFn: () => fetchDepartmentDashboard(dashboardDays, effectiveDeptId || undefined),
     enabled: (view === 'workspace' || view === 'analytics') && Boolean(effectiveDeptId),
-    staleTime: 20_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
@@ -304,15 +316,15 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
     queryKey: ['department', 'geo', effectiveDeptId, geoDays],
     queryFn: () => fetchDepartmentGeo(geoDays, effectiveDeptId || undefined),
     enabled: view === 'geo' && Boolean(effectiveDeptId),
-    staleTime: 20_000,
+    staleTime: 60_000,
     retry: 1,
   });
 
   const workOrdersQuery = useQuery({
     queryKey: ['department', 'workorders', effectiveDeptId],
     queryFn: () => fetchDepartmentWorkOrders(effectiveDeptId || undefined),
-    enabled: view !== 'account' && Boolean(effectiveDeptId),
-    staleTime: 15_000,
+    enabled: (view === 'work-orders' || view === 'geo') && Boolean(effectiveDeptId),
+    staleTime: 30_000,
     retry: 1,
   });
 
@@ -794,50 +806,54 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
 
       {/* Page 3: Geo Intelligence & Operations */}
       {view === 'geo' ? (
-        <DepartmentGeoSection
-          geo={geoQuery.data}
-          isLoading={geoQuery.isLoading || (!effectiveDeptId && departmentsQuery.isLoading)}
-          isError={geoQuery.isError}
-          errorText={geoQuery.isError ? getApiErrorMessage(geoQuery.error) : undefined}
-          days={geoDays}
-          onChangeDays={setGeoDays}
-          onRetry={() => void geoQuery.refetch()}
-          workOrders={workOrders}
-          pendingWorkorderId={
-            statusMutation.isPending ? statusMutation.variables?.workorderId : null
-          }
-          onAcceptOrder={(wo) =>
-            statusMutation.mutate({
-              workorderId: wo.workorder_id,
-              status: 'ACCEPTED',
-              reason: 'Accepted by department officer',
-            })
-          }
-          onProgressOrder={(wo) =>
-            statusMutation.mutate({
-              workorderId: wo.workorder_id,
-              status: 'IN_PROGRESS',
-              reason: 'Field crew dispatched',
-            })
-          }
-          onResolveOrder={openResolveModal}
-          onInspectOrder={(wo) => setInspectOrder(wo)}
-        />
+        <Suspense fallback={<SkeletonCard lines={4} />}>
+          <DepartmentGeoSection
+            geo={geoQuery.data}
+            isLoading={geoQuery.isLoading || (!effectiveDeptId && departmentsQuery.isLoading)}
+            isError={geoQuery.isError}
+            errorText={geoQuery.isError ? getApiErrorMessage(geoQuery.error) : undefined}
+            days={geoDays}
+            onChangeDays={setGeoDays}
+            onRetry={() => void geoQuery.refetch()}
+            workOrders={workOrders}
+            pendingWorkorderId={
+              statusMutation.isPending ? statusMutation.variables?.workorderId : null
+            }
+            onAcceptOrder={(wo) =>
+              statusMutation.mutate({
+                workorderId: wo.workorder_id,
+                status: 'ACCEPTED',
+                reason: 'Accepted by department officer',
+              })
+            }
+            onProgressOrder={(wo) =>
+              statusMutation.mutate({
+                workorderId: wo.workorder_id,
+                status: 'IN_PROGRESS',
+                reason: 'Field crew dispatched',
+              })
+            }
+            onResolveOrder={openResolveModal}
+            onInspectOrder={(wo) => setInspectOrder(wo)}
+          />
+        </Suspense>
       ) : null}
 
       {/* Page 4: Analytics, SLA & Reports */}
       {view === 'analytics' ? (
-        <DepartmentAnalyticsSection
-          context={contextQuery.data}
-          dashboard={dashboardQuery.data}
-          isLoading={dashboardQuery.isLoading || (!effectiveDeptId && departmentsQuery.isLoading)}
-          isError={dashboardQuery.isError}
-          errorText={dashboardQuery.isError ? getApiErrorMessage(dashboardQuery.error) : undefined}
-          days={dashboardDays}
-          effectiveDeptId={effectiveDeptId}
-          onChangeDays={setDashboardDays}
-          onRetry={() => void dashboardQuery.refetch()}
-        />
+        <Suspense fallback={<SkeletonCard lines={4} />}>
+          <DepartmentAnalyticsSection
+            context={contextQuery.data}
+            dashboard={dashboardQuery.data}
+            isLoading={dashboardQuery.isLoading || (!effectiveDeptId && departmentsQuery.isLoading)}
+            isError={dashboardQuery.isError}
+            errorText={dashboardQuery.isError ? getApiErrorMessage(dashboardQuery.error) : undefined}
+            days={dashboardDays}
+            effectiveDeptId={effectiveDeptId}
+            onChangeDays={setDashboardDays}
+            onRetry={() => void dashboardQuery.refetch()}
+          />
+        </Suspense>
       ) : null}
 
       {/* Page 2: Grievance Management & Case View (split layout on desktop) */}
@@ -1278,10 +1294,12 @@ export const DepartmentPortalPage: React.FC<DepartmentPortalPageProps> = ({
             </div>
           </div>
 
-          <HumanFollowupSection
-            departmentId={effectiveDeptId}
-            onSelectTicket={handleSelectTicketFromFollowup}
-          />
+          <Suspense fallback={<SkeletonCard lines={2} />}>
+            <HumanFollowupSection
+              departmentId={effectiveDeptId}
+              onSelectTicket={handleSelectTicketFromFollowup}
+            />
+          </Suspense>
         </>
       ) : null}
 

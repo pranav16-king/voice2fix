@@ -41,7 +41,8 @@ const TaskCoordinationPage: React.FC = () => {
     queryKey: ['task-board', user?.id, filter, search],
     queryFn: async () => (await apiClient.get<{ counts: Record<string, number>; tasks: Row[] }>(
       `/tasks/board?filter=${filter}&q=${encodeURIComponent(search)}`)).data,
-    refetchInterval: 15_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     placeholderData: (previous) => previous,
   });
   const rows = data?.tasks ?? [];

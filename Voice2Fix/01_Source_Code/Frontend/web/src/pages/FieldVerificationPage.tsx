@@ -25,7 +25,8 @@ const FieldVerificationPage: React.FC = () => {
   const { data, error } = useQuery({
     queryKey: ['evidence-queue', filter],
     queryFn: async () => (await apiClient.get<{ counts: Record<string, number>; cases: Row[] }>(`/evidence?filter=${filter}`)).data,
-    refetchInterval: 20_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     placeholderData: (previous) => previous,
   });
 

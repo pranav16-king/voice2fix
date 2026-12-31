@@ -59,7 +59,8 @@ const PendingRepliesPage: React.FC = () => {
   const { data, error } = useQuery({
     queryKey: ['replies', user?.id],
     queryFn: async () => (await apiClient.get<{ requests: Request[]; demo_clock: boolean }>('/response-requests')).data,
-    refetchInterval: 20_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
   const act = useMutation({
     mutationFn: async ({ path, body }: { path: string; body?: unknown }) => apiClient.post(path, body ?? {}),

@@ -22,7 +22,8 @@ export const MyTasks: React.FC = () => {
   const { data } = useQuery({
     queryKey: ['my-tasks', user?.id],
     queryFn: async () => (await apiClient.get<{ tasks: MyTask[] }>('/tasks/mine')).data,
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
   if (!Array.isArray(data?.tasks) || data.tasks.length === 0) return null;

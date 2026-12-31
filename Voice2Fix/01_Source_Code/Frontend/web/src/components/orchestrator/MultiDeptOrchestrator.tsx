@@ -285,7 +285,8 @@ export const MultiDeptOrchestrator: React.FC<MultiDeptOrchestratorProps> = ({
   const query = useQuery({
     queryKey: orchKey,
     queryFn: ({ signal }) => getOrchestration(ticketId, signal),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 

@@ -46,6 +46,13 @@ export interface PreventiveInspectionRecord {
   department_ids: string[];
   departments: string[];
   status: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'DISMISSED' | 'COMPLETED';
+  history?: Array<{
+    status: string;
+    by: string;
+    role?: string;
+    note?: string;
+    at?: string;
+  }>;
   proposed_by: string;
   reviewed_by: string | null;
   review_note: string | null;
@@ -115,10 +122,12 @@ export interface RecurringHotspotsResponse {
     single_incident_bursts_excluded: number;
     pending_inspections: number;
     approved_inspections: number;
+    completed_inspections?: number;
   };
   hotspots: RecurringHotspot[];
   single_incident_bursts: SingleIncidentBurst[];
   inspections: PreventiveInspectionRecord[];
+  comparison?: HotspotCompareResponse;
 }
 
 export interface HotspotCompareResponse {

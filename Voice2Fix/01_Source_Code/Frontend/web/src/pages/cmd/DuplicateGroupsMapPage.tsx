@@ -99,14 +99,16 @@ export const DuplicateGroupsMapPage: React.FC = () => {
   const incidentsQuery = useQuery({
     queryKey: ['cmd', 'incidents'],
     queryFn: () => fetchIncidents(),
-    staleTime: 20_000,
+    enabled: activeTab === 'map',
+    staleTime: 60_000,
     retry: 1,
   });
 
   const departmentsQuery = useQuery({
     queryKey: ['cmd', 'directory-departments'],
     queryFn: () => fetchDirectoryDepartments(true),
-    staleTime: 60_000,
+    enabled: activeTab === 'map',
+    staleTime: 5 * 60_000,
     retry: 1,
   });
 
@@ -234,20 +236,42 @@ export const DuplicateGroupsMapPage: React.FC = () => {
       <PageHeader
         title={trTitle}
         subtitle={trSub}
-        actions={<>
-          <select value={days} aria-label="Date range" className="workspace-select" onChange={e=>setDays(Number(e.target.value))}>
-            {[7,14,30,90].map(d=><option key={d} value={d}><Tr text={'Last '+d+' days'}/></option>)}
-          </select>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void queryClient.invalidateQueries({ queryKey: ['cmd'] })}
-            loading={incidentsQuery.isFetching}
-            icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
-          >
-            {trRefresh}
-          </Button>
-        </>}
+        actions={
+          activeTab === 'hotspots' ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void queryClient.invalidateQueries({ queryKey: ['cmd', 'hotspots'] })}
+              icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
+            >
+              {trRefresh}
+            </Button>
+          ) : (
+            <>
+              <select
+                value={days}
+                aria-label="Date range"
+                className="workspace-select"
+                onChange={(e) => setDays(Number(e.target.value))}
+              >
+                {[7, 14, 30, 90].map((d) => (
+                  <option key={d} value={d}>
+                    <Tr text={'Last ' + d + ' days'} />
+                  </option>
+                ))}
+              </select>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void queryClient.invalidateQueries({ queryKey: ['cmd', 'incidents'] })}
+                loading={incidentsQuery.isFetching}
+                icon={<RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
+              >
+                {trRefresh}
+              </Button>
+            </>
+          )
+        }
       />
 
       <div className="flex flex-wrap items-center gap-2 border-b border-line pb-2">

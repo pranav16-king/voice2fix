@@ -7,7 +7,20 @@ import { TranslatorProvider } from '../i18n/TranslatorProvider';
 import { useAuthStore } from '../store/auth';
 import { AppShell } from '../components/layout/AppShell';
 
-function renderShell(route = '/cmd/queue') {
+function renderShell(route = '/cmd/queue', role: 'admin' | 'department' = 'admin') {
+  useAuthStore.setState({
+    token: 'test-token',
+    isAuthenticated: true,
+    user: {
+      id: role === 'department' ? 'USR-DEPT-1' : 'USR-ADMIN-1',
+      email: role === 'department' ? 'water@voice2fix.gov' : 'admin@voice2fix.gov',
+      name: role === 'department' ? 'Water Desk' : 'Pranav Khaire',
+      role,
+      department_id: role === 'department' ? 'D002' : null,
+    },
+    connectSse: vi.fn(),
+    disconnectSse: vi.fn(),
+  });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
@@ -24,13 +37,13 @@ function renderShell(route = '/cmd/queue') {
   );
 }
 
-describe('Modern collapsible AppShell sidebar', () => {
+describe('Flat AppShell sidebar', () => {
   beforeEach(() => {
     window.localStorage.clear();
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1440 });
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes('max-width: 1279px') ? false : false,
-      media: query,
+    window.matchMedia = vi.fn().mockImplementation(() => ({
+      matches: false,
+      media: '',
       onchange: null,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -38,18 +51,6 @@ describe('Modern collapsible AppShell sidebar', () => {
       removeListener: vi.fn(),
       dispatchEvent: vi.fn(),
     }));
-    useAuthStore.setState({
-      token: 'test-token',
-      isAuthenticated: true,
-      user: {
-        id: 'USR-ADMIN-1',
-        email: 'admin@voice2fix.gov',
-        name: 'Pranav Khaire',
-        role: 'admin',
-      },
-      connectSse: vi.fn(),
-      disconnectSse: vi.fn(),
-    });
   });
 
   afterEach(() => {
@@ -57,62 +58,39 @@ describe('Modern collapsible AppShell sidebar', () => {
     vi.restoreAllMocks();
   });
 
-  it('starts all 7 categories collapsed, expands individually and via Expand all / Collapse all', () => {
-    renderShell('/cmd/queue');
+  it('renders all 16 Command Centre links flat with no collapsible category groups', () => {
+    renderShell('/cmd/queue', 'admin');
     const nav = screen.getByRole('navigation');
-    const groupButtons = within(nav).getAllByRole('button');
-    expect(groupButtons.length).toBe(7);
-    groupButtons.forEach((btn) => {
-      expect(btn).toHaveAttribute('aria-expanded', 'false');
-    });
-
-    // Click Overview & Grievances to expand its nested options
-    const overviewGroup = within(nav).getByRole('button', { name: /Overview & Grievances/i });
-    fireEvent.click(overviewGroup);
-    expect(overviewGroup).toHaveAttribute('aria-expanded', 'true');
-    const overviewRegion = document.getElementById('nav-group-overview-grievances')!;
-    expect(overviewRegion).toHaveAttribute('data-open', 'true');
-    expect(within(overviewRegion).getByRole('link', { name: 'Overview' })).toBeInTheDocument();
-    expect(within(overviewRegion).getByRole('link', { name: 'Grievances' })).toHaveAttribute(
+    expect(within(nav).queryAllByRole('button').length).toBe(0);
+    expect(within(nav).getAllByRole('link').length).toBe(16);
+    expect(within(nav).getByRole('link', { name: 'Overview' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Grievances' })).toHaveAttribute(
       'aria-current',
       'page',
     );
-
-    // Re-click collapses it
-    fireEvent.click(overviewGroup);
-    expect(overviewGroup).toHaveAttribute('aria-expanded', 'false');
-    expect(overviewRegion).toHaveAttribute('data-open', 'false');
-
-    // Expand all shows all 7 categories and all 16 links
-    fireEvent.click(screen.getByRole('button', { name: 'Expand all categories' }));
-    groupButtons.forEach((btn) => {
-      expect(btn).toHaveAttribute('aria-expanded', 'true');
-    });
-    expect(within(nav).getAllByRole('link').length).toBe(16);
-
-    // Collapse all closes every category again
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse all categories' }));
-    groupButtons.forEach((btn) => {
-      expect(btn).toHaveAttribute('aria-expanded', 'false');
-    });
+    expect(within(nav).getByRole('link', { name: 'Settings & policy' })).toBeInTheDocument();
   });
 
-  it('shows a flyout with all options inside a category when collapsed to icon rail', () => {
-    renderShell('/cmd/reports');
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
-
-    const deptGroupBtn = screen.getByRole('button', { name: 'Departments & Reports' });
-    fireEvent.click(deptGroupBtn);
-
-    const menu = screen.getByRole('menu', { name: 'Departments & Reports' });
-    expect(within(menu).getByRole('menuitem', { name: 'Departments & Assets' })).toBeInTheDocument();
-    expect(within(menu).getByRole('menuitem', { name: 'Reports' })).toHaveAttribute(
+  it('renders all 11 Department Portal links flat with no collapsible category groups', () => {
+    renderShell('/dept/work-orders', 'department');
+    const nav = screen.getByRole('navigation');
+    expect(within(nav).queryAllByRole('button').length).toBe(0);
+    expect(within(nav).getAllByRole('link').length).toBe(11);
+    expect(within(nav).getByRole('link', { name: 'Grievance Management' })).toHaveAttribute(
       'aria-current',
       'page',
     );
+  });
 
-    // Escape closes the flyout
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('menu', { name: 'Departments & Reports' })).not.toBeInTheDocument();
+  it('shows a tooltip on hover when collapsed to icon rail', () => {
+    renderShell('/cmd/reports', 'admin');
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+
+    const reportsLink = screen.getByRole('link', { name: 'Reports' });
+    fireEvent.mouseEnter(reportsLink);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Reports');
+
+    fireEvent.mouseLeave(reportsLink);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 });

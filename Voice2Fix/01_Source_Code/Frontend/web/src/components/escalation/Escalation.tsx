@@ -56,7 +56,8 @@ export const EscalationPanel: React.FC<{ ticketId: string }> = ({ ticketId }) =>
   const { data } = useQuery({
     queryKey: key,
     queryFn: async () => (await apiClient.get<EscalationSummary>(path)).data,
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
   if (!data?.level_name || !Array.isArray(data.events)) return null;
@@ -212,7 +213,8 @@ export const HumanInterventionAlert: React.FC<{ linkToCase?: boolean }> = ({ lin
     queryFn: async () =>
       (await apiClient.get<{ items: { ticket_id: string; category: string }[] }>('/escalations/human-intervention'))
         .data,
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
   if (!data?.items?.length) return null;

@@ -673,8 +673,9 @@ export function DistrictMap({ days, initialArea, incidents, inspect, resetDays }
   const query = useQuery({
     queryKey: ['cmd', 'district', user?.id, user?.role, start],
     queryFn: () => fetchOverviewTickets(new Date(start).toISOString()),
-    staleTime: 20000,
-    refetchInterval: 60000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
     retry: 1,
   });
 

@@ -161,7 +161,8 @@ export const TaskBoard: React.FC<{ ticketId: string }> = ({ ticketId }) => {
   const { data } = useQuery({
     queryKey: key,
     queryFn: async () => (await apiClient.get<Board>(base)).data,
-    refetchInterval: 15_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
   const empty = Array.isArray(data?.tasks) && data.tasks.length === 0;

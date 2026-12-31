@@ -195,10 +195,6 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
     );
   }
 
-  if (isLoading && !detail) {
-    return <SkeletonCard lines={8} />;
-  }
-
   if (isError) {
     return (
       <Card className="flex flex-col gap-3">
@@ -217,6 +213,8 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
       </Card>
     );
   }
+
+  const loadingDetails = isLoading && !detail;
 
   const t = detail?.ticket;
   const cluster = detail?.incident_cluster;
@@ -299,6 +297,12 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
         </div>
       </div>
 
+      {loadingDetails ? (
+        <div className="p-4">
+          <SkeletonCard lines={6} />
+        </div>
+      ) : (
+        <>
       {/* Summary & Location */}
       <section className="px-4 py-3.5 flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -528,6 +532,8 @@ export const DepartmentCaseSidePanel: React.FC<Props> = ({
           </ol>
         )}
       </section>
+        </>
+      )}
     </Card>
   );
 };
