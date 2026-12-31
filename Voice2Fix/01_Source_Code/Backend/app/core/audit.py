@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+from pymongo.errors import AutoReconnect, ConnectionFailure, NetworkTimeout
 
 from app.core.mongo_orm import Session, desc
 from app.core.redact import redact_text
@@ -185,21 +186,39 @@ def record_audit(
     ts = _storage_timestamp(validated.timestamp)
 
     with _audit_chain_lock:
-        latest = db.query(AuditLog).order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id)).first()
-        if latest is not None and (not latest.entry_hash or not latest.prev_hash):
-            raise RuntimeError("Cannot append to an audit chain with missing hash fields.")
-        if latest is not None and latest.created_at is not None:
-            same_time = db.query(AuditLog).filter(AuditLog.created_at == latest.created_at).all()
-            if len(same_time) > 1:
-                if any(not row.entry_hash or not row.prev_hash for row in same_time):
+        latest: AuditLog | None = None
+        for attempt in range(2):
+            try:
+                top_rows = (
+                    db.query(AuditLog)
+                    .order_by(desc(AuditLog.created_at), desc(AuditLog.audit_id))
+                    .limit(2)
+                    .all()
+                )
+                latest = top_rows[0] if top_rows else None
+                if latest is not None and (not latest.entry_hash or not latest.prev_hash):
                     raise RuntimeError("Cannot append to an audit chain with missing hash fields.")
-                candidate_hashes = {row.entry_hash for row in same_time if row.entry_hash}
-                children = db.query(AuditLog).filter(AuditLog.prev_hash.in_(candidate_hashes)).all()
-                parent_hashes = {row.prev_hash for row in children}
-                chain_heads = [row for row in same_time if row.entry_hash not in parent_hashes]
-                if len(chain_heads) != 1:
-                    raise RuntimeError("Cannot append to an audit chain without one unambiguous head.")
-                latest = chain_heads[0]
+                # Only query same_time/children when the top two entries actually share a timestamp.
+                if (
+                    len(top_rows) == 2
+                    and latest is not None
+                    and latest.created_at is not None
+                    and top_rows[1].created_at == latest.created_at
+                ):
+                    same_time = db.query(AuditLog).filter(AuditLog.created_at == latest.created_at).all()
+                    if any(not row.entry_hash or not row.prev_hash for row in same_time):
+                        raise RuntimeError("Cannot append to an audit chain with missing hash fields.")
+                    candidate_hashes = {row.entry_hash for row in same_time if row.entry_hash}
+                    children = db.query(AuditLog).filter(AuditLog.prev_hash.in_(candidate_hashes)).all()
+                    parent_hashes = {row.prev_hash for row in children}
+                    chain_heads = [row for row in same_time if row.entry_hash not in parent_hashes]
+                    if len(chain_heads) != 1:
+                        raise RuntimeError("Cannot append to an audit chain without one unambiguous head.")
+                    latest = chain_heads[0]
+                break
+            except (AutoReconnect, NetworkTimeout, ConnectionFailure):
+                if attempt == 1:
+                    raise
 
         prev_hash = latest.entry_hash if latest is not None else "GENESIS"
         created_at = _storage_timestamp(datetime.now(timezone.utc))

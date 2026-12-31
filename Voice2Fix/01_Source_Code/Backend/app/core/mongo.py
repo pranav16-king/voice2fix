@@ -77,7 +77,10 @@ def get_mongo_client(*, force_retry: bool = False) -> Any | None:
                 appName="Voice2Fix",
                 serverSelectionTimeoutMS=8000,
                 connectTimeoutMS=8000,
-                socketTimeoutMS=20000,
+                socketTimeoutMS=15000,
+                maxIdleTimeMS=45000,
+                retryReads=True,
+                retryWrites=True,
                 maxPoolSize=50,
                 minPoolSize=1,
             )
@@ -360,6 +363,7 @@ def _ensure_mongo_indexes_locked(db: Any, db_key: str) -> dict[str, list[str]]:
         "audit_log": [
             ([("audit_id", ASCENDING)], {"name": "uq_audit_id", "unique": True}),
             ([("created_at", DESCENDING), ("audit_id", DESCENDING)], {"name": "ix_audit_created_id"}),
+            ([("prev_hash", ASCENDING)], {"name": "ix_audit_prev_hash"}),
             ([("actor", ASCENDING), ("ticket_id", ASCENDING)], {"name": "ix_audit_actor_ticket"}),
             ([("trace_id", ASCENDING)], {"name": "ix_audit_trace"}),
         ],
