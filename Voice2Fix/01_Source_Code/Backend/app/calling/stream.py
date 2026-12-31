@@ -7,7 +7,7 @@ Implements Exotel's documented JSON-over-WebSocket protocol:
 Includes:
   - Token auth on either handshake URL OR `start.custom_parameters.token` (closes 4401 if bad/missing).
   - Both flat and nested `msg["start"]` metadata parsing (`from`, `call_sid`, `media_format`).
-  - Pre-roll buffer (~384 ms) + onset debounce (prevents 32 ms clicks/echo from cutting off TTS).
+  - Pre-roll buffer (~576 ms) + onset debounce (prevents 32 ms clicks/echo from cutting off TTS).
   - Whisper hallucination suppression (stops burning LLM quota on "Thank you for watching." noise).
   - Non-blocking turn processing so Exotel heartbeats and `stop` events stay responsive.
 """
@@ -29,6 +29,7 @@ import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.calling.agent import handle_calling_turn, parse_language_choice, split_language_choice_and_text
+from app.calling.audio import FRAME_SAMPLES, CallAudioProcessor
 from app.calling.config import mask_phone, verify_exotel_token
 from app.calling.formatter import (
     format_language_menu,
@@ -48,12 +49,12 @@ from app.core.database import session_scope
 from app.core.llm import refresh_call_routes
 from app.voice.stt.groq import GroqWhisperSTT
 from app.voice.stt.lexicon import _UNEXPECTED_SCRIPT_RE
-from app.voice.stt.preprocess import SAMPLE_RATE, SileroVADSession, StreamNoiseFilter, resample_to_16k
+from app.voice.stt.preprocess import SAMPLE_RATE, SileroVADSession, resample_to_16k
 
 logger = logging.getLogger("voice2fix.calling.stream")
 
-_FRAME_BYTES_16K = 512 * 2  # 32 ms @ 16 kHz
-_PRE_ROLL_BYTES_16K = int(0.384 * SAMPLE_RATE) * 2
+_FRAME_BYTES_16K = FRAME_SAMPLES * 2  # 32 ms @ 16 kHz
+_PRE_ROLL_BYTES_16K = int(0.576 * SAMPLE_RATE) * 2
 _MIN_FINAL_BYTES_16K = int(0.45 * SAMPLE_RATE) * 2  # ignore sub-450 ms blips
 _MAX_TURN_BYTES_16K = 25 * SAMPLE_RATE * 2
 _PAUSE_FRAMES = 32  # ~1.02 s silence
@@ -62,7 +63,7 @@ _BARGE_IN_ONSET_FRAMES = 14  # ~448 ms sustained strong voice to interrupt bot T
 _IDLE_PROB_THRESHOLD = 0.45
 _SPEECH_HOLD_THRESHOLD = 0.35
 _BARGE_IN_PROB_THRESHOLD = 0.78
-_ECHO_GUARD_S = 0.45
+_ECHO_GUARD_S = 0.096  # reference cancellation handles longer echoes
 _DTMF_DEBOUNCE_S = 0.50
 _LANG_SELECT_DUPLICATE_DEBOUNCE_S = 0.65
 _STT_TIMEOUT_S = 16.0
@@ -208,7 +209,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
     selected_language: str | None = None
     awaiting_language = True
     vad = await asyncio.to_thread(SileroVADSession, sample_rate=SAMPLE_RATE)
-    noise_filter = StreamNoiseFilter(sample_rate=SAMPLE_RATE)
+    audio = CallAudioProcessor(vad)
     pending_16k = bytearray()
     pre_roll: deque[bytes] = deque()
     pre_roll_bytes = 0
@@ -409,6 +410,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                                 "media": {"payload": base64.b64encode(chunk).decode("ascii")},
                             }
                         )
+                        audio.playback.remember(chunk, media_rate, time.monotonic())
                         chunks_sent += 1
                         bytes_sent += len(chunk)
                         # Limit remote buffering so a spoken or keypad interruption
@@ -598,6 +600,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     stt.transcribe_utterance(
                         _pcm16_to_wav(snap, SAMPLE_RATE),
                         filename="exotel_stream.wav",
+                        require_speech=True,
                         language=selected_language or "auto",
                         mode="accuracy",
                         preprocess=True,
@@ -928,14 +931,8 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     fb = bytes(pending_16k[:_FRAME_BYTES_16K])
                     del pending_16k[:_FRAME_BYTES_16K]
                     fs = np.frombuffer(fb, dtype="<i2").astype(np.float32) / 32768.0
-                    # Causal 95 Hz high-pass + 50/100 Hz mains-hum notch before VAD and buffering.
-                    clean_fs = noise_filter.process_frame(fs)
-                    clean_fb = np.round(np.clip(clean_fs, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
-                    use_noise_gate = hasattr(vad, "is_onnx")
-                    vad_input = clean_fs if use_noise_gate else fs
-                    prob = vad.score_frame(vad_input)
-                    frame_rms = noise_filter.update_noise_floor(clean_fs, prob)
                     now_mono = time.monotonic()
+                    clean_fb, prob = audio.process(fs, now_mono, playback_active=tts_active)
 
                     # Ignore tiny echo blips immediately after bot starts/stops speaking.
                     if not in_speech and now_mono < echo_guard_until:
@@ -950,12 +947,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
 
                         thresh = _BARGE_IN_PROB_THRESHOLD if tts_active else _IDLE_PROB_THRESHOLD
                         needed = _BARGE_IN_ONSET_FRAMES if tts_active else _IDLE_ONSET_FRAMES
-                        above_noise = (
-                            noise_filter.is_above_noise_floor(frame_rms, barge_in=tts_active)
-                            if use_noise_gate
-                            else True
-                        )
-                        onset_streak = onset_streak + 1 if (prob >= thresh and above_noise) else 0
+                        onset_streak = onset_streak + 1 if prob >= thresh else 0
                         if onset_streak >= needed:
                             in_speech = True
                             voiced_frames = onset_streak
@@ -968,11 +960,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                                 await stop_playback(clear_remote=tts_active)
                         continue
 
-                    is_voice = prob >= _SPEECH_HOLD_THRESHOLD and (
-                        noise_filter.is_above_noise_floor(frame_rms, barge_in=False)
-                        if use_noise_gate
-                        else True
-                    )
+                    is_voice = prob >= _SPEECH_HOLD_THRESHOLD
                     utterance_16k.extend(clean_fb)
                     if is_voice:
                         voiced_frames += 1

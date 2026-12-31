@@ -203,7 +203,7 @@ def test_health_reports_honest_tts_without_hardcoded_ready_true(voice_app):
         assert "ready" not in tts
 
 
-def test_voice_sessions_ownership_and_503_when_livekit_absent(voice_app):
+def test_voice_sessions_ownership_and_503_when_livekit_absent(voice_app, caplog):
     app, client, mongo_db = voice_app
 
     # Wrong owner gets 403
@@ -219,7 +219,10 @@ def test_voice_sessions_ownership_and_503_when_livekit_absent(voice_app):
     try:
         r_503 = client.post("/api/voice/sessions", json={"chat_session_id": "SES-V-1"})
         assert r_503.status_code == 503
-        assert "livekit" in r_503.json()["detail"].lower() or "voice_realtime_enabled" in r_503.json()["detail"].lower()
+        # The deployment reason belongs in diagnostics, never in a caller-facing message.
+        detail = r_503.json()["detail"].lower()
+        assert "try again" in detail and "livekit" not in detail and "voice_realtime_enabled" not in detail
+        assert "livekit" in caplog.text.lower() or "voice_realtime_enabled" in caplog.text.lower()
 
         # Idempotent DELETE on absent session
         r_del1 = client.delete("/api/voice/sessions/VS-MISSING")

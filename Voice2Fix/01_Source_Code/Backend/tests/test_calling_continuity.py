@@ -125,19 +125,23 @@ def test_speech_during_dtmf_is_drained_in_order(monkeypatch):
     calls = []
     spoken = []
     start = {"event": "start", "stream_sid": "s", "from": "test", "media_format": {"sample_rate": 16000}}
-    audio = base64.b64encode(b"\x00\x40" * 512 * 12 + bytes(1024 * 34)).decode()
+    # A DC step is intentionally removed by the phone high-pass filter.
+    import numpy as np
+    tone = 6000 * np.sin(2 * np.pi * 440 * np.arange(512 * 12) / 16000)
+    audio = base64.b64encode(tone.astype("<i2").tobytes() + bytes(1024 * 34)).decode()
     frames = [
         start, start,
         {"event": "dtmf", "dtmf": {"digit": 3}, "sequence_number": 1},
         {"event": "dtmf", "dtmf": {"digit": 0}, "sequence_number": 2},
         {"event": "media", "media": {"payload": audio}, "sequence_number": 3},
         {"event": "media", "media": {"payload": audio}, "sequence_number": 3},
-        {"event": "dtmf", "dtmf": {"digit": "2"}, "sequence_number": 4},
+        {"event": "media", "media": {"payload": audio}, "sequence_number": 4},
+        {"event": "dtmf", "dtmf": {"digit": "2"}, "sequence_number": 5},
     ]
     completed = threading.Event()
 
     async def receive():
-        if len(frames) == 3:
+        if len(frames) == 4:
             assert await asyncio.to_thread(entered.wait, 2)
         if frames:
             return json.dumps(frames.pop(0))
@@ -166,17 +170,20 @@ def test_speech_during_dtmf_is_drained_in_order(monkeypatch):
         app_env="test", voice_max_turn_seconds=20, exotel_webhook_token=""))
     monkeypatch.setattr(stream, "_ECHO_GUARD_S", 0)
     monkeypatch.setattr(stream, "SileroVADSession", lambda **_: SimpleNamespace(
-        reset=lambda: None, score_frame=lambda f: float(f[0] > 0)))
+        is_onnx=True, reset=lambda: None, score_frame=lambda f: float(np.max(np.abs(f)) > 0.05)))
     monkeypatch.setattr(stream, "session_scope", nullcontext)
     monkeypatch.setattr(stream, "_run_record_sync", lambda _: None)
     monkeypatch.setattr(stream, "_select_language_sync", lambda **_: (None, False))
     monkeypatch.setattr(stream, "_run_turn_sync", turn)
     monkeypatch.setattr(stream, "calling_tts_available", lambda: True)
     monkeypatch.setattr(stream, "iter_pcm16_chunks", chunks)
-    monkeypatch.setattr(stream.GroqWhisperSTT, "transcribe_utterance", AsyncMock(return_value=SimpleNamespace(
-        text="No water supply", language="en", error=None, confidence=.9, speech_ratio=.7, vad_has_speech=True)))
+    transcript = SimpleNamespace(
+        text="No water supply", language="en", error=None, confidence=.9, speech_ratio=.7, vad_has_speech=True)
+    recognize = AsyncMock(side_effect=[asyncio.CancelledError(), transcript])
+    monkeypatch.setattr(stream.GroqWhisperSTT, "transcribe_utterance", recognize)
     ws = SimpleNamespace(query_params={}, headers={}, accept=AsyncMock(), receive_text=receive, send_text=send)
     asyncio.run(stream.handle_exotel_stream(ws))
+    assert recognize.await_count == 2
     assert calls == ["0", "No water supply", "2"]
     assert spoken.count(formatter.format_language_menu()) <= 1
     assert formatter.format_voice_retry_prompt("en") not in spoken

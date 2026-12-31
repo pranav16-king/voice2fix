@@ -704,6 +704,7 @@ class GroqWhisperSTT:
         prompt_override: str | None = None,
         mode: str | None = None,
         preprocess: bool = True,
+        require_speech: bool = False,
         is_final: bool = True,
     ) -> Hypothesis:
         t0 = time.perf_counter()
@@ -742,6 +743,16 @@ class GroqWhisperSTT:
                     wav,
                     denoise=is_final,
                     trim_silence=is_final,
+                )
+            # Exotel can deliver a whole recording of line noise. Avoid sending
+            # it to Whisper or treating a hallucinated phrase as a command.
+            if require_speech and metrics and not metrics.vad_has_speech:
+                return Hypothesis(
+                    text="", language=lang_param or "unknown", is_final=is_final,
+                    confidence=None, language_confidence=None, provider="groq_whisper",
+                    model="skipped_no_speech", latency_ms=round((time.perf_counter() - t0) * 1000),
+                    fallback_used=False, duration_s=duration_s, vad_has_speech=False,
+                    speech_ratio=metrics.speech_ratio, vad_engine=metrics.vad_engine,
                 )
             prompt = prompt_override if prompt_override is not None else build_domain_prompt(
                 self._db, hint_text=hint_text, language=lang_param or "auto")

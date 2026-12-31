@@ -17,7 +17,6 @@ from typing import Any
 
 from app.agents.intake.agent import (
     cancel_draft,
-    confirm_draft_and_run_pipeline,
     patch_draft_by_instruction,
     polish_text_for_draft,
     process_intake_message,
@@ -441,26 +440,20 @@ def handle_calling_turn(
         try:
             _set_pending_action(db, draft, None)
             idem_key = f"call-submit-{draft.draft_id}-v{draft.version}"
-            try:
-                sub_res = idempotent_submit_draft(
-                    db,
-                    user=user,
-                    draft_id=draft.draft_id,
-                    idempotency_key=idem_key,
-                    source="calling",
-                    expected_version=draft.version,
-                    submit_anyway=False,
-                )
-            except RuntimeError:
-                sub_res = confirm_draft_and_run_pipeline(
-                    db,
-                    user=user,
-                    draft=draft,
-                    submit_anyway=False,
-                    expected_version=draft.version,
-                )
+            # Never retry outside the idempotency guard after an ambiguous DB failure.
+            sub_res = idempotent_submit_draft(
+                db,
+                user=user,
+                draft_id=draft.draft_id,
+                idempotency_key=idem_key,
+                source="calling",
+                expected_version=draft.version,
+                submit_anyway=False,
+            )
             tid = str(sub_res.get("ticket_id") or "").strip()
-            if sub_res.get("already_submitted") and tid:
+            if not tid:
+                raise RuntimeError("Submission has no tracking ID")
+            if sub_res.get("already_submitted"):
                 reply_text = {
                     "mr": f"तुमची तक्रार आधीच नोंदवली गेली आहे. तुमचा तक्रार क्रमांक {tid} आहे.",
                     "hi": f"आपकी शिकायत पहले ही दर्ज की जा चुकी है। आपका शिकायत नंबर {tid} है।",
@@ -686,6 +679,7 @@ async def handle_exotel_recording(
         hyp = await stt.transcribe_utterance(
             audio_bytes,
             filename="exotel_call.mp3",
+            require_speech=True,
             language=language_hint or "auto",
             mode="accuracy",
             preprocess=True,
@@ -711,8 +705,8 @@ async def handle_exotel_recording(
             "needs_clarification": bool(hyp.needs_clarification),
             **turn,
         }
-    except (AudioValidationError, ValueError) as exc:
-        return {"handled": False, "reason": "invalid_recording", "detail": str(exc)}
+    except (AudioValidationError, ValueError):
+        return {"handled": False, "reason": "invalid_recording", "reply": format_voice_retry_prompt(language_hint)}
     except (STTUnavailableError, TimeoutError):
         return {
             "handled": True,
