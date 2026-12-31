@@ -48,7 +48,7 @@ from app.core.database import session_scope
 from app.core.llm import refresh_call_routes
 from app.voice.stt.groq import GroqWhisperSTT
 from app.voice.stt.lexicon import _UNEXPECTED_SCRIPT_RE
-from app.voice.stt.preprocess import SAMPLE_RATE, SileroVADSession, resample_to_16k
+from app.voice.stt.preprocess import SAMPLE_RATE, SileroVADSession, StreamNoiseFilter, resample_to_16k
 
 logger = logging.getLogger("voice2fix.calling.stream")
 
@@ -208,6 +208,7 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
     selected_language: str | None = None
     awaiting_language = True
     vad = await asyncio.to_thread(SileroVADSession, sample_rate=SAMPLE_RATE)
+    noise_filter = StreamNoiseFilter(sample_rate=SAMPLE_RATE)
     pending_16k = bytearray()
     pre_roll: deque[bytes] = deque()
     pre_roll_bytes = 0
@@ -623,11 +624,13 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     vad_has_speech=hyp.vad_has_speech,
                 )
                 logger.info(
-                    "Exotel STT call_sid=%s lang=%s conf=%s sr=%s suppressed=%s chars=%d",
+                    "Exotel STT call_sid=%s lang=%s conf=%s sr=%s snr=%s denoised=%s suppressed=%s chars=%d",
                     call_sid,
                     hyp.language,
                     hyp.confidence,
                     hyp.speech_ratio,
+                    getattr(hyp, "snr_db", None),
+                    getattr(hyp, "denoised", False),
                     suppressed,
                     len(hyp.text.strip()),
                 )
@@ -925,7 +928,13 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                     fb = bytes(pending_16k[:_FRAME_BYTES_16K])
                     del pending_16k[:_FRAME_BYTES_16K]
                     fs = np.frombuffer(fb, dtype="<i2").astype(np.float32) / 32768.0
-                    prob = vad.score_frame(fs)
+                    # Causal 95 Hz high-pass + 50/100 Hz mains-hum notch before VAD and buffering.
+                    clean_fs = noise_filter.process_frame(fs)
+                    clean_fb = np.round(np.clip(clean_fs, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                    use_noise_gate = hasattr(vad, "is_onnx")
+                    vad_input = clean_fs if use_noise_gate else fs
+                    prob = vad.score_frame(vad_input)
+                    frame_rms = noise_filter.update_noise_floor(clean_fs, prob)
                     now_mono = time.monotonic()
 
                     # Ignore tiny echo blips immediately after bot starts/stops speaking.
@@ -934,14 +943,19 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                         continue
 
                     if not in_speech:
-                        pre_roll.append(fb)
+                        pre_roll.append(clean_fb)
                         pre_roll_bytes += _FRAME_BYTES_16K
                         while pre_roll_bytes > _PRE_ROLL_BYTES_16K and pre_roll:
                             pre_roll_bytes -= len(pre_roll.popleft())
 
                         thresh = _BARGE_IN_PROB_THRESHOLD if tts_active else _IDLE_PROB_THRESHOLD
                         needed = _BARGE_IN_ONSET_FRAMES if tts_active else _IDLE_ONSET_FRAMES
-                        onset_streak = onset_streak + 1 if prob >= thresh else 0
+                        above_noise = (
+                            noise_filter.is_above_noise_floor(frame_rms, barge_in=tts_active)
+                            if use_noise_gate
+                            else True
+                        )
+                        onset_streak = onset_streak + 1 if (prob >= thresh and above_noise) else 0
                         if onset_streak >= needed:
                             in_speech = True
                             voiced_frames = onset_streak
@@ -954,8 +968,12 @@ async def handle_exotel_stream(websocket: WebSocket) -> None:
                                 await stop_playback(clear_remote=tts_active)
                         continue
 
-                    is_voice = prob >= _SPEECH_HOLD_THRESHOLD
-                    utterance_16k.extend(fb)
+                    is_voice = prob >= _SPEECH_HOLD_THRESHOLD and (
+                        noise_filter.is_above_noise_floor(frame_rms, barge_in=False)
+                        if use_noise_gate
+                        else True
+                    )
+                    utterance_16k.extend(clean_fb)
                     if is_voice:
                         voiced_frames += 1
                         quiet_frames = 0
