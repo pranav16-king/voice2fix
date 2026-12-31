@@ -12,7 +12,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.mongo_orm import Session
 from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, require_department_or_staff, require_sensitive_access, require_staff
-from app.db.models import Ticket, User
+from app.db.models import Attachment, Ticket, User, WorkOrder, WorkOrderEvidence
 from app.services import field_verification as evidence
 from app.services import recurrence
 from app.services import response_requests as requests
@@ -154,6 +154,277 @@ def evidence_queue(filter: str = "all", user: User = Depends(require_department_
     live = [r for r in rows if r["review_status"] != "SUPERSEDED"]
     return {"counts": {name: sum(1 for r in live if test(r)) for name, test in views.items()},
             "cases": [r for r in live if views[filter](r)]}
+
+
+def _is_image_ref(content_type: str | None, uri: str | None) -> bool:
+    if not uri or not str(uri).strip():
+        return False
+    ct = str(content_type or "").lower()
+    if ct.startswith("image/"):
+        return True
+    low = str(uri).lower().split("?", 1)[0]
+    if low.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")):
+        return True
+    return "/api/media/" in low or "/media/" in low or "/uploads/" in low
+
+
+def _append_unique_photo(target: list[dict[str, Any]], seen: set[str], item: dict[str, Any]) -> None:
+    url = str(item.get("url") or "").strip()
+    if not url or url in seen:
+        return
+    seen.add(url)
+    target.append(item)
+
+
+@router.get("/evidence/gallery")
+def evidence_gallery(
+    filter: str = "all",
+    q: str = "",
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return every grievance with at least one real before/after image plus status and analyzer data."""
+    allowed_filters = {"all", "both", "before_only", "after_only", "analyzed", "pending_review"}
+    if filter not in allowed_filters:
+        raise HTTPException(422, "Unknown gallery filter.")
+
+    all_tickets = db.query(Ticket).all()
+    if user.role == "department":
+        all_tickets = [
+            t for t in all_tickets
+            if user.department_id and (
+                t.department_id == user.department_id
+                or tasks.has_department(t.ticket_id, user.department_id)
+            )
+        ]
+
+    # Preload related records once (no N+1 queries).
+    wo_by_ticket: dict[str, list[WorkOrder]] = {}
+    for wo in db.query(WorkOrder).all():
+        wo_by_ticket.setdefault(str(wo.ticket_id), []).append(wo)
+
+    att_by_ticket: dict[str, list[Attachment]] = {}
+    att_by_draft: dict[str, list[Attachment]] = {}
+    for att in db.query(Attachment).all():
+        if att.ticket_id:
+            att_by_ticket.setdefault(str(att.ticket_id), []).append(att)
+        if att.draft_id:
+            att_by_draft.setdefault(str(att.draft_id), []).append(att)
+
+    wo_ev_by_ticket: dict[str, list[WorkOrderEvidence]] = {}
+    for ev in db.query(WorkOrderEvidence).all():
+        if ev.grievance_id:
+            wo_ev_by_ticket.setdefault(str(ev.grievance_id), []).append(ev)
+
+    formal_by_ticket: dict[str, list[dict[str, Any]]] = {}
+    for doc in evidence.all_cases():
+        if doc.get("review_status") == "SUPERSEDED":
+            continue
+        formal_by_ticket.setdefault(str(doc["ticket_id"]), []).append(doc)
+
+    items: list[dict[str, Any]] = []
+    for ticket in all_tickets:
+        if (ticket.sensitive or ticket.restricted or ticket.identity_hiding) and user.role not in SENSITIVE_ROLES:
+            continue
+
+        tid = ticket.ticket_id
+        before_images: list[dict[str, Any]] = []
+        after_images: list[dict[str, Any]] = []
+        seen_before: set[str] = set()
+        seen_after: set[str] = set()
+        vision_notes: list[dict[str, Any]] = []
+
+        # 1. Citizen / ticket / draft attachments
+        ticket_atts: list[Attachment] = list(att_by_ticket.get(tid, []))
+        if ticket.draft_id:
+            known_ids = {a.att_id for a in ticket_atts}
+            ticket_atts += [a for a in att_by_draft.get(str(ticket.draft_id), []) if a.att_id not in known_ids]
+
+        wos = wo_by_ticket.get(tid, [])
+        wo_after_uris = {str(w.after_photo_url or "").strip() for w in wos if w.after_photo_url}
+
+        for att in ticket_atts:
+            if not _is_image_ref(att.content_type, att.file_uri):
+                continue
+            if att.vision_note_json:
+                vision_notes.append({
+                    "att_id": att.att_id,
+                    "source": "attachment",
+                    "note": att.vision_note_json,
+                })
+            entry = {
+                "url": att.file_uri,
+                "thumbnail_url": att.thumbnail_uri,
+                "att_id": att.att_id,
+                "source": "citizen_upload" if att.uploaded_by == ticket.user_id else "officer_upload",
+                "created_at": att.created_at.isoformat() if att.created_at else None,
+            }
+            if str(att.file_uri).strip() in wo_after_uris or (att.work_order_id and att.uploaded_by != ticket.user_id):
+                _append_unique_photo(after_images, seen_after, entry)
+            else:
+                _append_unique_photo(before_images, seen_before, entry)
+
+        # 2. Work-order before/after URLs and analyzer output
+        ai_verifications: list[dict[str, Any]] = []
+        wo_summaries: list[dict[str, Any]] = []
+        for wo in wos:
+            if wo.before_photo_url and _is_image_ref(None, wo.before_photo_url):
+                _append_unique_photo(before_images, seen_before, {
+                    "url": wo.before_photo_url,
+                    "source": "work_order_before",
+                    "work_order_id": wo.work_order_id,
+                    "created_at": wo.created_at.isoformat() if wo.created_at else None,
+                })
+            if wo.after_photo_url and _is_image_ref(None, wo.after_photo_url):
+                _append_unique_photo(after_images, seen_after, {
+                    "url": wo.after_photo_url,
+                    "source": "work_order_after",
+                    "work_order_id": wo.work_order_id,
+                    "created_at": (wo.completed_at or wo.updated_at).isoformat() if (wo.completed_at or wo.updated_at) else None,
+                })
+            if wo.ai_verification_json:
+                ai_verifications.append({
+                    "work_order_id": wo.work_order_id,
+                    "result": wo.ai_verification_json,
+                })
+            wo_summaries.append({
+                "work_order_id": wo.work_order_id,
+                "department": wo.department,
+                "status": wo.status,
+                "notes": wo.notes or "",
+                "completed_at": wo.completed_at.isoformat() if wo.completed_at else None,
+                "verified_at": wo.verified_at.isoformat() if wo.verified_at else None,
+                "has_before": bool(wo.before_photo_url),
+                "has_after": bool(wo.after_photo_url),
+            })
+
+        # 3. WorkOrderEvidence rows
+        for ev in wo_ev_by_ticket.get(tid, []):
+            if str(ev.evidence_type or "").upper() == "IMAGE" or _is_image_ref(None, ev.file_url):
+                _append_unique_photo(after_images, seen_after, {
+                    "url": ev.file_url,
+                    "source": "work_order_evidence",
+                    "work_order_id": ev.work_order_id,
+                    "verification_status": ev.verification_status,
+                    "created_at": ev.created_at.isoformat() if ev.created_at else None,
+                })
+
+        # 4. Formal Extension 04 field_evidence submissions
+        formal_docs = sorted(
+            formal_by_ticket.get(tid, []),
+            key=lambda d: int(d.get("version") or 0),
+        )
+        latest_formal = formal_docs[-1] if formal_docs else None
+        formal_summary: dict[str, Any] | None = None
+        if latest_formal is not None:
+            for ph in latest_formal.get("photos") or []:
+                role = str(ph.get("role") or "").lower()
+                uri = ph.get("file_uri")
+                if not uri:
+                    continue
+                entry = {
+                    "url": uri,
+                    "att_id": ph.get("att_id"),
+                    "source": f"field_evidence_{role or 'photo'}",
+                    "created_at": latest_formal.get("created_at"),
+                }
+                if role == "before":
+                    _append_unique_photo(before_images, seen_before, entry)
+                elif role == "after":
+                    _append_unique_photo(after_images, seen_after, entry)
+                else:
+                    _append_unique_photo(after_images, seen_after, entry)
+            findings = list(latest_formal.get("findings") or [])
+            formal_summary = {
+                "evidence_id": latest_formal.get("evidence_id"),
+                "version": latest_formal.get("version"),
+                "review_status": latest_formal.get("review_status"),
+                "overall": latest_formal.get("overall"),
+                "repair_type": latest_formal.get("repair_type", "PERMANENT"),
+                "officer_name": latest_formal.get("officer_name"),
+                "created_at": latest_formal.get("created_at"),
+                "location_status": (latest_formal.get("location") or {}).get("status"),
+                "distance_m": (latest_formal.get("location") or {}).get("distance_m"),
+                "timestamp_status": (latest_formal.get("timestamps") or {}).get("status"),
+                "ai": latest_formal.get("ai") or {"available": False},
+                "matched_count": sum(1 for f in findings if f.get("category") == "MATCHED"),
+                "suspicious_count": sum(1 for f in findings if f.get("category") == "SUSPICIOUS"),
+                "uncertain_count": sum(1 for f in findings if f.get("category") == "UNCERTAIN"),
+                "findings_count": len(findings),
+                "duplicate_warning": any(
+                    m.get("match_type") in {"EXACT_MATCH", "HIGH_SIMILARITY"}
+                    for m in (latest_formal.get("matches") or [])
+                ),
+            }
+
+        # Strict user requirement: ONLY show grievances with at least ONE real image.
+        if not before_images and not after_images:
+            continue
+
+        has_before = len(before_images) > 0
+        has_after = len(after_images) > 0
+        has_formal_ai = bool(formal_summary and (formal_summary.get("ai") or {}).get("available"))
+        has_analyzer = bool(ai_verifications or vision_notes or has_formal_ai)
+
+        items.append({
+            "ticket_id": tid,
+            "summary_en": ticket.summary_en or ticket.description_scrubbed or "",
+            "category": ticket.category,
+            "subcategory": ticket.subcategory,
+            "department_id": ticket.department_id,
+            "department": ticket.department,
+            "location": ticket.location or ticket.broad_location_locality or "",
+            "status": ticket.status,
+            "priority_band": ticket.priority_band,
+            "priority_score": ticket.priority_score,
+            "created_at": ticket.created_at.isoformat() if ticket.created_at else None,
+            "resolved_at": (ticket.resolved_at or ticket.closed_at).isoformat() if (ticket.resolved_at or ticket.closed_at) else None,
+            "before_images": before_images,
+            "after_images": after_images,
+            "total_images": len(before_images) + len(after_images),
+            "has_before": has_before,
+            "has_after": has_after,
+            "has_pair": has_before and has_after,
+            "has_analyzer": has_analyzer,
+            "work_orders": wo_summaries,
+            "ai_verifications": ai_verifications,
+            "vision_notes": vision_notes,
+            "formal_evidence": formal_summary,
+        })
+
+    items.sort(key=lambda r: r.get("resolved_at") or r.get("created_at") or "", reverse=True)
+
+    search = q.strip().lower()
+    if search:
+        items = [
+            r for r in items
+            if search in " ".join([
+                r["ticket_id"],
+                r["category"] or "",
+                r["subcategory"] or "",
+                r["department"] or "",
+                r["location"] or "",
+                r["status"] or "",
+            ]).lower()
+        ]
+
+    predicates = {
+        "all": lambda r: True,
+        "both": lambda r: r["has_pair"],
+        "before_only": lambda r: r["has_before"] and not r["has_after"],
+        "after_only": lambda r: r["has_after"] and not r["has_before"],
+        "analyzed": lambda r: r["has_analyzer"],
+        "pending_review": lambda r: bool(
+            r["formal_evidence"]
+            and r["formal_evidence"].get("review_status") in {"PENDING_REVIEW", "ESCALATED"}
+        ),
+    }
+
+    counts = {name: sum(1 for r in items if pred(r)) for name, pred in predicates.items()}
+    return {
+        "counts": counts,
+        "items": [r for r in items if predicates[filter](r)],
+    }
 
 
 @router.get("/evidence/{evidence_id}")

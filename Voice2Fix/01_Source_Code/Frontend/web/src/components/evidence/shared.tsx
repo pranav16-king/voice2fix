@@ -7,7 +7,11 @@ export const buttonClass = 'rounded-md border border-line bg-surface px-3 py-2 t
 export const cardClass = 'rounded-[12px] border border-line bg-surface p-4';
 
 /** Evidence files are access controlled, so they are fetched with the sign-in token. */
-export const AuthImage: React.FC<{ uri: string; alt: string }> = ({ uri, alt }) => {
+export const AuthImage: React.FC<{ uri: string; alt: string; imgClassName?: string }> = ({
+  uri,
+  alt,
+  imgClassName,
+}) => {
   const [src, setSrc] = useState('');
   const [failed, setFailed] = useState(false);
 
@@ -37,7 +41,11 @@ export const AuthImage: React.FC<{ uri: string; alt: string }> = ({ uri, alt }) 
   if (!src) return <p className="text-sm opacity-70">Loading photo…</p>;
   return (
     <a href={src} target="_blank" rel="noreferrer">
-      <img src={src} alt={alt} className="w-full rounded-md border border-line object-contain" />
+      <img
+        src={src}
+        alt={alt}
+        className={imgClassName ?? 'w-full rounded-md border border-line object-contain'}
+      />
     </a>
   );
 };
