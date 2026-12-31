@@ -302,3 +302,180 @@ def test_all_four_demo_scenarios(api):
     text = "\n".join(lines)
     for expected in ("LOCATION_MATCH", "SUSPICIOUS", "REPEAT_FAILURE", "ESCALATED", "(late)"):
         assert expected in text
+
+
+def test_citizen_before_auto_link_preserves_attribution_and_scoring(api):
+    citizen_photo = art.jpeg(art.scene(7, shot=2, pothole=True), captured=SENT_AT - timedelta(days=2))
+    demo.complain_photo(api, "GRV-DEMO-001", citizen_photo)
+    after_photo = art.jpeg(art.scene(7, shot=1, patch=True), captured=SENT_AT)
+    form = {
+        "description": "Pothole patched using citizen baseline",
+        "completion_date": date.today().isoformat(),
+        "latitude": "19.1502",
+        "longitude": "77.3201",
+        "capture_session_id": "CAP-SESSION-001",
+    }
+    status, case = api(
+        "POST",
+        "/api/grievances/GRV-DEMO-001/evidence",
+        "road",
+        data=form,
+        files={"after": ("after.jpg", after_photo, "image/jpeg")},
+    )
+    assert status == 201, case
+    assert case["before_is_citizen_baseline"] is True
+    assert case["photos"][0]["role"] == "before"
+    assert case["photos"][0]["evidence_source"] == "CITIZEN_BEFORE"
+    citizen_records = [m for m in case["metadata_records"] if m["evidence_type"] == "CITIZEN"]
+    assert len(citizen_records) == 1
+    assert citizen_records[0]["officer"]["officer_id"] is None
+    assert citizen_records[0]["capture_source"] == "CITIZEN_UPLOAD"
+    assert citizen_records[0]["fingerprints"]["embedding_id"] is None
+    assert citizen_records[0]["provenance"]["device_attestation"] == "UNAVAILABLE"
+    assert not [f for f in case["findings"] if f["check"] == "scene:complaint" and "copy of the citizen" in f["message"]]
+    assert not [f for f in case["findings"] if f["category"] == "SUSPICIOUS"]
+    assert case["scoring"]["auto_close_allowed"] is False
+    assert case["scoring"]["human_review_required"] is True
+    assert case["department_checklist"]["domain"] == "Roads & Public Works"
+    assert "environmental_matching" in case
+    assert case["review_status"] == "PENDING_REVIEW"
+
+
+def test_missing_both_citizen_and_officer_before_photo_returns_422(api):
+    after_photo = art.jpeg(art.scene(7, shot=1, patch=True), captured=SENT_AT)
+    status, data = api(
+        "POST",
+        "/api/grievances/GRV-DEMO-001/evidence",
+        "road",
+        data={"description": "Repair completed", "completion_date": date.today().isoformat()},
+        files={"after": ("after.jpg", after_photo, "image/jpeg")},
+    )
+    assert status == 422
+    assert "before repair photo is required" in data["detail"].lower()
+
+
+def test_idempotency_key_returns_existing_submission_without_new_version(api):
+    first = _send(api, extra={"idempotency_key": "IDEM-KEY-001"})
+    retry = _send(api, extra={"idempotency_key": "IDEM-KEY-001"}, place=11)
+    assert retry["evidence_id"] == first["evidence_id"]
+    assert retry["version"] == first["version"] == 1
+    _, ticket_data = api("GET", "/api/grievances/GRV-DEMO-001/evidence", "officer")
+    assert len(ticket_data["submissions"]) == 1
+
+
+def test_camera_viewpoint_circular_wrap_and_missing_sensor_honesty(api):
+    with_sensors = _send(
+        api,
+        extra={
+            "before_heading_deg": "355",
+            "after_heading_deg": "5",
+            "before_pitch_deg": "10",
+            "after_pitch_deg": "14",
+            "before_roll_deg": "0",
+            "after_roll_deg": "2",
+        },
+    )
+    vp = with_sensors["camera_viewpoint"]
+    assert vp["heading_diff_deg"] == 10.0
+    assert vp["assessment"] == "SIMILAR_VIEWPOINT"
+
+    without_sensors = _send(api, ticket="GRV-DEMO-002", who="power", point=None, captured=None, place=22)
+    vp_missing = without_sensors["camera_viewpoint"]
+    assert vp_missing["heading_diff_deg"] is None
+    assert vp_missing["assessment"] == "UNAVAILABLE"
+
+
+def test_evidence_policy_get_update_rbac_and_safety_lock(api):
+    from app.core.security import hash_password
+    from app.db.models import User
+
+    with session_scope() as db:
+        if db.get(User, "U-ADMIN") is None:
+            db.add(User(
+                user_id="U-ADMIN",
+                full_name="Admin",
+                email="admin@demo.example.com",
+                normalized_email="admin@demo.example.com",
+                mobile_number="9000000099",
+                normalized_mobile="9000000099",
+                pseudonym="P-ADMIN",
+                role="admin",
+                password_hash=hash_password(demo.PASSWORD),
+            ))
+
+    status, initial = api("GET", "/api/evidence/policy", "road")
+    assert status == 200, initial
+    assert initial["auto_close_by_ai"] is False
+    assert initial["require_human_review_for_doubtful"] is True
+
+    assert api("PUT", "/api/evidence/policy", "officer", json={"location_match_m": 150})[0] == 403
+    assert api("PUT", "/api/evidence/policy", "road", json={"location_match_m": 150})[0] == 403
+
+    updated = api.ok(
+        "PUT",
+        "/api/evidence/policy",
+        "admin",
+        json={
+            "location_match_m": 150,
+            "auto_close_by_ai": True,
+            "require_human_review_for_doubtful": False,
+        },
+    )
+    assert updated["location_match_m"] == 150
+    assert updated["auto_close_by_ai"] is False
+    assert updated["require_human_review_for_doubtful"] is True
+    assert updated["policy_version"] == "V2"
+    assert updated["updated_by"] == "U-ADMIN"
+
+    # Second update bumps version and preserves earlier field verification override
+    updated2 = api.ok("PUT", "/api/evidence/policy", "admin", json={"heading_similar_deg": 30})
+    assert updated2["location_match_m"] == 150
+    assert updated2["heading_similar_deg"] == 30.0
+    assert updated2["policy_version"] == "V3"
+
+
+def test_evidence_matches_endpoint_redacts_for_department(api):
+    first = _send(api)
+    second = _send(api, ticket="GRV-DEMO-002", who="power", point=None)
+
+    dept_status, dept_data = api("GET", f"/api/evidence/{second['evidence_id']}/matches", "power")
+    assert dept_status == 200, dept_data
+    assert dept_data["evidence_id"] == second["evidence_id"]
+    assert len(dept_data["matches"]) >= 1
+    assert all("matched_ticket_id" not in m and "matched_evidence_id" not in m for m in dept_data["matches"])
+
+    staff_status, staff_data = api("GET", f"/api/evidence/{second['evidence_id']}/matches", "officer")
+    assert staff_status == 200, staff_data
+    assert staff_data["matches"][0]["matched_ticket_id"] == "GRV-DEMO-001"
+    assert staff_data["matches"][0]["matched_evidence_id"] == first["evidence_id"]
+
+    assert api("GET", f"/api/evidence/{first['evidence_id']}/matches", "power")[0] == 403
+
+
+def test_explainable_scoring_excludes_missing_exif_gps_and_ai_without_suspicion(api):
+    case = _send(api, point=None, captured=None)
+    scoring = case["scoring"]
+    assert scoring["max_available_points"] < 100.0
+    assert scoring["evidence_coverage_pct"] < 100.0
+    assert scoring["auto_close_allowed"] is False
+    assert scoring["human_review_required"] is True
+    by_key = {c["key"]: c for c in scoring["components"]}
+    for key in (
+        "complaint_relevance",
+        "visible_repair_improvement",
+        "environmental_matching",
+        "location_consistency",
+        "timestamp_consistency",
+    ):
+        assert by_key[key]["status"] == "UNAVAILABLE"
+        assert by_key[key]["earned_points"] is None
+    assert scoring["assessment"] == "NEEDS_ADDITIONAL_EVIDENCE"
+    assert not [f for f in case["findings"] if f["category"] == "SUSPICIOUS"]
+
+    _, queue = api("GET", "/api/evidence", "officer")
+    row = next(r for r in queue["cases"] if r["evidence_id"] == case["evidence_id"])
+    assert row["normalized_score"] == scoring["normalized_score"]
+    assert row["evidence_coverage_pct"] == scoring["evidence_coverage_pct"]
+    assert row["assessment"] == scoring["assessment"]
+    assert row["viewpoint_assessment"] == case["camera_viewpoint"]["assessment"]
+    assert row["policy_version"] == scoring["policy_version"]

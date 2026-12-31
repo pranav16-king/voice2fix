@@ -196,7 +196,8 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
         '/api/grievances/${task['ticket_id']}/evidence',
         fields: evidence.fields(task['task_id'].toString()),
         files: <MultipartFileEntry>[
-          MultipartFileEntry(fieldName: 'before', filename: 'before.jpg', bytes: evidence.before),
+          if (evidence.before != null)
+            MultipartFileEntry(fieldName: 'before', filename: 'before.jpg', bytes: evidence.before!),
           MultipartFileEntry(fieldName: 'after', filename: 'after.jpg', bytes: evidence.after),
         ],
       );
@@ -207,9 +208,28 @@ class _OfficerTasksScreenState extends ConsumerState<OfficerTasksScreen> {
   }
 
   Future<void> _capture(Map<String, dynamic> task) async {
+    var hasCitizenBeforePhoto = false;
+    var citizenBeforePhotoCount = 0;
+    final ticketId = task['ticket_id']?.toString() ?? '';
+    if (ticketId.isNotEmpty) {
+      try {
+        final response = await ref
+            .read(apiClientProvider)
+            .get<Map<String, dynamic>>('/api/grievances/$ticketId/evidence');
+        final photos = response.data?['complaint_photos'] as List<dynamic>?;
+        citizenBeforePhotoCount = photos?.length ?? 0;
+        hasCitizenBeforePhoto = citizenBeforePhotoCount > 0;
+      } catch (_) {
+        hasCitizenBeforePhoto = false;
+        citizenBeforePhotoCount = 0;
+      }
+    }
+    if (!mounted) return;
     final sent = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
       builder: (_) => EvidenceCaptureScreen(
         taskTitle: task['title']?.toString() ?? '',
+        hasCitizenBeforePhoto: hasCitizenBeforePhoto,
+        citizenBeforePhotoCount: citizenBeforePhotoCount,
         onSubmit: (evidence) => _upload(task, evidence),
       ),
     ));

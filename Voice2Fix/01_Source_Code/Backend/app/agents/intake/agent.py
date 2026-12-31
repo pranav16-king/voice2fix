@@ -73,37 +73,27 @@ def _preserve_redaction_markers(text: str | None, *sources: str | None) -> str:
     return f"{base} {' '.join(missing)}".strip()
 
 
-def _next_sequence_id(db: Session, model_col: Any, prefix: str) -> str:
-    from app.core.mongo import next_sequence
+def _next_sequence_id(db: Session, collection_name: str, field_name: str, prefix: str) -> str:
+    from app.core.mongo import next_prefixed_sequence_id
 
     mdb = db.mongo_db
-    counter_id = f"id:{prefix}"
-    if mdb["counters"].find_one({"_id": counter_id}, {"_id": 1}) is None:
-        rows = db.query(model_col).filter(model_col.like(f"{prefix}%")).all()
-        max_seq = 0
-        for (val,) in rows:
-            try:
-                max_seq = max(max_seq, int(str(val).split("-")[-1]))
-            except (ValueError, IndexError):
-                pass
-        if max_seq > 0:
-            mdb["counters"].update_one(
-                {"_id": counter_id},
-                {"$setOnInsert": {"name": counter_id, "seq": max_seq}},
-                upsert=True,
-            )
-    seq = next_sequence(mdb, counter_id)
-    return f"{prefix}{seq:04d}"
+    for attempt in range(4):
+        candidate = next_prefixed_sequence_id(
+            mdb, collection_name, field_name, prefix, sync_from_db=(attempt > 0)
+        )
+        if mdb[collection_name].find_one({field_name: candidate}, {"_id": 1}) is None:
+            return candidate
+    return f"{prefix}{uuid.uuid4().hex[:6].upper()}"
 
 
 def _next_draft_id(db: Session) -> str:
     prefix = f"DRF-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    return _next_sequence_id(db, Draft.draft_id, prefix)
+    return _next_sequence_id(db, "drafts", "draft_id", prefix)
 
 
 def _next_ticket_id(db: Session) -> str:
     prefix = f"GRV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    return _next_sequence_id(db, Ticket.ticket_id, prefix)
+    return _next_sequence_id(db, "tickets", "ticket_id", prefix)
 
 
 _EXPLICIT_RESP_LANG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (

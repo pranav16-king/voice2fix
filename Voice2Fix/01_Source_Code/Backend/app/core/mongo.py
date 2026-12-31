@@ -148,6 +148,37 @@ def next_sequence(db: Any, name: str) -> int:
     return int((doc or {}).get("seq", 1))
 
 
+def next_prefixed_sequence_id(
+    db: Any,
+    collection_name: str,
+    field_name: str,
+    prefix: str,
+    *,
+    width: int = 4,
+    sync_from_db: bool = False,
+) -> str:
+    """Allocate a unique monotonic prefixed ID (e.g. WO-20261231-0010), self-healing stale counters."""
+    import re
+
+    counter_id = f"id:{prefix}"
+    if sync_from_db or db["counters"].find_one({"_id": counter_id}, {"_id": 1}) is None:
+        max_seq = 0
+        regex = f"^{re.escape(prefix)}"
+        for doc in db[collection_name].find({field_name: {"$regex": regex}}, {field_name: 1}):
+            raw_val = str(doc.get(field_name) or "")
+            tail = raw_val.rsplit("-", 1)[-1]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+        if max_seq > 0:
+            db["counters"].update_one(
+                {"_id": counter_id},
+                {"$max": {"seq": max_seq}, "$setOnInsert": {"name": counter_id}},
+                upsert=True,
+            )
+    seq = next_sequence(db, counter_id)
+    return f"{prefix}{seq:0{width}d}"
+
+
 def ensure_mongo_indexes(db: Any, *, force: bool = False) -> dict[str, list[str]]:
     """Create all Voice2Fix MongoDB indexes idempotently without failing on pre-existing duplicate legacy data."""
     global _indexes_bootstrapped_for

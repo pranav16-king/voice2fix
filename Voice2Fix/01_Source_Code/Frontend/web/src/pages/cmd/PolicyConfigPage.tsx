@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { PolicySnapshotPreview } from '../../components/PolicySnapshotPreview';
+import { FieldVerificationPolicyCard } from '../../components/evidence/FieldVerificationPolicyCard';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Lock,
@@ -188,6 +189,7 @@ export const PolicyConfigPage: React.FC = () => {
             <a href="#thresholds">{trThresholdsTitle}</a>
             <a href="#safety">{trHardRulesTitle}</a>
             <a href="#simulator">{trSimTitle}</a>
+            <a href="#field-verification">Field Verification</a>
           </nav>
           {/* Left 7 cols: Tunable Policy Thresholds + Kill Switch */}
           <Card id="thresholds" className="xl:col-span-7">
@@ -463,6 +465,10 @@ export const PolicyConfigPage: React.FC = () => {
                 </div>
               ) : null}
             </Card>
+          </div>
+
+          <div id="field-verification" className="xl:col-span-12 scroll-mt-[72px]">
+            <FieldVerificationPolicyCard />
           </div>
         </div>
       )}

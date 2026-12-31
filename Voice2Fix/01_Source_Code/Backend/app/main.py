@@ -92,6 +92,32 @@ logger = logging.getLogger("voice2fix.main")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
+_QUERY_SECRET_RE = re.compile(r"(?i)\b(token|access_token|api_key|key|secret)=[^&\s\"']+")
+
+
+class _RedactQueryTokenFilter(logging.Filter):
+    """Mask query-string tokens (e.g. SSE / WebSocket auth JWTs) in uvicorn access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg_hit = isinstance(record.msg, str) and ("token=" in record.msg.lower() or "key=" in record.msg.lower())
+            arg_hit = bool(record.args) and any(
+                "token=" in str(a).lower() or "key=" in str(a).lower()
+                for a in (record.args if isinstance(record.args, tuple) else (record.args,))
+            )
+            if msg_hit or arg_hit:
+                record.msg = _QUERY_SECRET_RE.sub(r"\1=[REDACTED]", record.getMessage())
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+for _uvicorn_logger_name in ("uvicorn.access", "uvicorn.error"):
+    _uv_logger = logging.getLogger(_uvicorn_logger_name)
+    if not any(isinstance(f, _RedactQueryTokenFilter) for f in _uv_logger.filters):
+        _uv_logger.addFilter(_RedactQueryTokenFilter())
+
 _HOSTED_FRONTEND_ORIGINS = [
     "https://voice2fix.vercel.app",
 ]

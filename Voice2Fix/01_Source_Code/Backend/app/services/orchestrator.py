@@ -336,36 +336,27 @@ def _audit_actor_type(role: str) -> str:
     return "HUMAN"
 
 
-def _next_counter_id(db: Session, model_col: Any, prefix: str) -> str:
+def _next_counter_id(db: Session, coll_name: str, field_name: str, prefix: str, *, sync_from_db: bool = False) -> str:
+    from app.core.mongo import next_prefixed_sequence_id
+
     mdb = db.mongo_db
-    counter_id = f"id:{prefix}"
-    if mdb["counters"].find_one({"_id": counter_id}, {"_id": 1}) is None:
-        rows = db.query(model_col).filter(model_col.like(f"{prefix}%")).all()
-        max_seq = 0
-        for row in rows:
-            val = row[0] if isinstance(row, tuple) else row
-            try:
-                max_seq = max(max_seq, int(str(val).split("-")[-1]))
-            except (ValueError, IndexError):
-                pass
-        if max_seq > 0:
-            mdb["counters"].update_one(
-                {"_id": counter_id},
-                {"$setOnInsert": {"name": counter_id, "seq": max_seq}},
-                upsert=True,
-            )
-    seq = next_sequence(mdb, counter_id)
-    return f"{prefix}{seq:04d}"
+    for attempt in range(4):
+        candidate = next_prefixed_sequence_id(
+            mdb, coll_name, field_name, prefix, sync_from_db=(sync_from_db or attempt > 0)
+        )
+        if mdb[coll_name].find_one({field_name: candidate}, {"_id": 1}) is None:
+            return candidate
+    return f"{prefix}{uuid.uuid4().hex[:6].upper()}"
 
 
-def _next_ticket_id(db: Session) -> str:
+def _next_ticket_id(db: Session, *, sync_from_db: bool = False) -> str:
     prefix = f"GRV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    return _next_counter_id(db, Ticket.ticket_id, prefix)
+    return _next_counter_id(db, "tickets", "ticket_id", prefix, sync_from_db=sync_from_db)
 
 
-def _next_work_order_id(db: Session) -> str:
+def _next_work_order_id(db: Session, *, sync_from_db: bool = False) -> str:
     prefix = f"WO-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    return _next_counter_id(db, WorkOrder.work_order_id, prefix)
+    return _next_counter_id(db, "work_orders", "work_order_id", prefix, sync_from_db=sync_from_db)
 
 
 def _append_timeline(
@@ -1215,37 +1206,40 @@ def _get_or_create_work_order(
     orig_created = coerce_utc_datetime(ticket.created_at) or utc_now()
     clean_ctx, _ = redact_text(source_context)
     clean_notes, _ = redact_text(notes)
-    wo = WorkOrder(
-        work_order_id=_next_work_order_id(db),
-        incident_id=ticket.incident_id or "",
-        ticket_id=ticket.ticket_id,
-        department_id=dept.department_id,
-        department=dept.department_name,
-        assignee_id=None,
-        status=status,
-        notes=clean_notes[:2000],
-        issue_id=issue.issue_id,
-        task_type=task_type,
-        sla_hours=int(sla_hours),
-        due_at=orig_created + timedelta(hours=max(1, int(sla_hours))),
-        policy_version=policy_version,
-        idempotency_key=idem_key,
-        is_mandatory=bool(is_mandatory),
-        routing_approved=bool(routing_approved),
-        source_context=clean_ctx[:400],
-        created_at=utc_now(),
-        updated_at=utc_now(),
-    )
-    try:
-        db.add(wo)
-        db.flush()
-        return wo, True
-    except DuplicateRecordError:
-        db.rollback()
-        reread = db.query(WorkOrder).filter(WorkOrder.idempotency_key == idem_key).first()
-        if reread is None:
-            raise
-        return reread, False
+    for attempt in range(4):
+        wo = WorkOrder(
+            work_order_id=_next_work_order_id(db, sync_from_db=(attempt > 0)),
+            incident_id=ticket.incident_id or "",
+            ticket_id=ticket.ticket_id,
+            department_id=dept.department_id,
+            department=dept.department_name,
+            assignee_id=None,
+            status=status,
+            notes=clean_notes[:2000],
+            issue_id=issue.issue_id,
+            task_type=task_type,
+            sla_hours=int(sla_hours),
+            due_at=orig_created + timedelta(hours=max(1, int(sla_hours))),
+            policy_version=policy_version,
+            idempotency_key=idem_key,
+            is_mandatory=bool(is_mandatory),
+            routing_approved=bool(routing_approved),
+            source_context=clean_ctx[:400],
+            created_at=utc_now(),
+            updated_at=utc_now(),
+        )
+        try:
+            db.add(wo)
+            db.flush()
+            return wo, True
+        except DuplicateRecordError:
+            db.rollback()
+            reread = db.query(WorkOrder).filter(WorkOrder.idempotency_key == idem_key).first()
+            if reread is not None:
+                return reread, False
+            if attempt == 3:
+                raise
+    raise DuplicateRecordError(f"Unable to allocate unique work_order_id for {ticket.ticket_id}")
 
 
 def create_or_get_orchestrated_grievance(

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera, ExternalLink, Search, Sparkles } from 'lucide-react';
@@ -8,7 +8,7 @@ import { useAuthStore } from '../store/auth';
 import { formatIstShort } from '../utils/formatters';
 import { EvidenceDetail } from '../components/evidence/EvidenceDetail';
 import { SubmitEvidenceForm } from '../components/evidence/SubmitEvidenceForm';
-import { Button, StatusChip } from '../components/ui/Primitives';
+import { Button, StatusChip, type StatusTone } from '../components/ui/Primitives';
 import {
   AuthImage,
   buttonClass,
@@ -37,6 +37,11 @@ interface Row {
   duplicate_warning: boolean;
   location_status: string;
   timestamp_status: string;
+  normalized_score?: number | null;
+  evidence_coverage_pct?: number | null;
+  assessment?: string | null;
+  viewpoint_assessment?: string | null;
+  policy_version?: string | null;
 }
 
 interface GalleryPhoto {
@@ -100,6 +105,11 @@ interface GalleryItem {
     uncertain_count: number;
     findings_count: number;
     duplicate_warning: boolean;
+    normalized_score?: number | null;
+    evidence_coverage_pct?: number | null;
+    assessment?: string | null;
+    viewpoint_assessment?: string | null;
+    policy_version?: string | null;
   } | null;
 }
 
@@ -123,6 +133,44 @@ const QUEUE_FILTERS = [
   ['rejected', 'Rejected'],
 ] as const;
 
+function formatScore(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'Unscored';
+  return `${value.toFixed(2)} / 100`;
+}
+
+function formatPct(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'Unavailable';
+  return `${value.toFixed(2)}%`;
+}
+
+function badgeTone(status: string | null | undefined): StatusTone {
+  if (!status) return 'neutral';
+  const s = status.toUpperCase();
+  if (s.includes('PLAUSIBLE') || s === 'SIMILAR' || s === 'MATCHED' || s === 'APPROVED') return 'success';
+  if (s.includes('REQUIRES_HUMAN') || s.includes('DIFFERENT') || s === 'SUSPICIOUS' || s === 'REJECTED') {
+    return 'danger';
+  }
+  if (s.includes('NEEDS_ADDITIONAL') || s.includes('INSUFFICIENT') || s.includes('UNCERTAIN') || s.includes('UNAVAILABLE')) {
+    return 'warning';
+  }
+  return 'neutral';
+}
+
+function toneClasses(tone: StatusTone): string {
+  if (tone === 'success') return 'bg-allow-bg text-allow border-allow/25';
+  if (tone === 'danger') return 'bg-block-bg text-block border-block/25';
+  if (tone === 'warning' || tone === 'info') return 'bg-ask-bg text-ask border-ask/25';
+  return 'bg-raised text-muted border-line';
+}
+
+const QueueBadge: React.FC<{ text: string; tone: StatusTone }> = ({ text, tone }) => (
+  <span
+    className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-[6px] border px-2 text-[11.5px] font-semibold leading-none tabular-nums ${toneClasses(tone)}`}
+  >
+    {text}
+  </span>
+);
+
 const FieldVerificationPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
@@ -133,8 +181,21 @@ const FieldVerificationPage: React.FC = () => {
   const [queueFilter, setQueueFilter] = useState('all');
   const [open, setOpen] = useState<{ ticketId: string; evidenceId?: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [submitDefaultTicketId, setSubmitDefaultTicketId] = useState<string | undefined>(undefined);
   const [lookup, setLookup] = useState('');
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const submitContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (adding && typeof submitContainerRef.current?.scrollIntoView === 'function') {
+      submitContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [adding, submitDefaultTicketId]);
+
+  const openSubmitForm = (ticketId?: string) => {
+    setSubmitDefaultTicketId(ticketId);
+    setAdding(true);
+  };
 
   const galleryQuery = useQuery({
     queryKey: ['evidence-gallery', galleryFilter, gallerySearch.trim()],
@@ -207,18 +268,33 @@ const FieldVerificationPage: React.FC = () => {
             verification against the complaint. Only grievances with at least one photo are shown.
           </p>
         </div>
-        <button type="button" className={buttonClass} onClick={() => setAdding(!adding)}>
+        <button
+          type="button"
+          className={`${buttonClass} cursor-pointer hover:bg-raised`}
+          onClick={() => {
+            if (adding) {
+              setAdding(false);
+              setSubmitDefaultTicketId(undefined);
+            } else {
+              openSubmitForm(undefined);
+            }
+          }}
+        >
           {adding ? 'Close form' : 'Submit field evidence'}
         </button>
       </header>
 
       {adding && (
-        <SubmitEvidenceForm
-          onDone={(ticketId) => {
-            setAdding(false);
-            setOpen({ ticketId });
-          }}
-        />
+        <div ref={submitContainerRef}>
+          <SubmitEvidenceForm
+            defaultTicketId={submitDefaultTicketId}
+            onDone={(ticketId) => {
+              setAdding(false);
+              setSubmitDefaultTicketId(undefined);
+              setOpen({ ticketId });
+            }}
+          />
+        </div>
       )}
 
       <div className="flex flex-col gap-3">
@@ -342,7 +418,7 @@ const FieldVerificationPage: React.FC = () => {
                       {item.location ? ` · ${item.location}` : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0 text-[12px]">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 text-[12px]">
                     <Button
                       size="sm"
                       variant="secondary"
@@ -352,6 +428,13 @@ const FieldVerificationPage: React.FC = () => {
                     >
                       Analyze images
                     </Button>
+                    <button
+                      type="button"
+                      className="underline text-muted hover:text-ink cursor-pointer"
+                      onClick={() => openSubmitForm(item.ticket_id)}
+                    >
+                      Submit field evidence
+                    </button>
                     {isStaff && (
                       <Link
                         to={`/cmd/cases/${encodeURIComponent(item.ticket_id)}`}
@@ -474,7 +557,32 @@ const FieldVerificationPage: React.FC = () => {
                   ) : null}
 
                   {formal ? (
-                    <div className="rounded-[8px] border border-line bg-surface p-2.5 flex flex-col gap-1 text-[12px]">
+                    <div className="rounded-[8px] border border-line bg-surface p-2.5 flex flex-col gap-2 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="tabular-nums font-semibold text-ink">
+                          Score: {formatScore(formal.normalized_score)}
+                        </span>
+                        <span className="tabular-nums text-muted">
+                          Coverage: {formatPct(formal.evidence_coverage_pct)}
+                        </span>
+                        {formal.assessment ? (
+                          <StatusChip
+                            label={label(formal.assessment)}
+                            tone={badgeTone(formal.assessment)}
+                          />
+                        ) : null}
+                        {formal.viewpoint_assessment ? (
+                          <StatusChip
+                            label={`Viewpoint: ${label(formal.viewpoint_assessment)}`}
+                            tone={badgeTone(formal.viewpoint_assessment)}
+                          />
+                        ) : null}
+                        {formal.policy_version ? (
+                          <span className="font-mono text-[11px] text-muted">
+                            {formal.policy_version}
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-ink flex flex-wrap gap-3">
                         <span>
                           Formal checks: <strong>{label(formal.overall)}</strong>
@@ -561,12 +669,34 @@ const FieldVerificationPage: React.FC = () => {
                       <td className="p-3">{formatIstShort(r.created_at)}</td>
                       <td className="p-3">{label(r.review_status)}</td>
                       <td className="p-3">
-                        <strong>{label(r.overall)}</strong>
-                        {r.duplicate_warning && (
-                          <span className="block text-block">Duplicate warning</span>
-                        )}
-                        <span className="block opacity-70">{label(r.location_status)}</span>
-                        <span className="block opacity-70">Time: {label(r.timestamp_status)}</span>
+                        <div className="flex flex-col gap-1">
+                          <strong>{label(r.overall)}</strong>
+                          <span className="text-[12px] tabular-nums text-ink">
+                            Score: {formatScore(r.normalized_score)} · Coverage:{' '}
+                            {formatPct(r.evidence_coverage_pct)}
+                          </span>
+                          {(r.assessment || r.viewpoint_assessment) && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {r.assessment ? (
+                                <QueueBadge
+                                  text={label(r.assessment)}
+                                  tone={badgeTone(r.assessment)}
+                                />
+                              ) : null}
+                              {r.viewpoint_assessment ? (
+                                <QueueBadge
+                                  text={`Viewpoint: ${label(r.viewpoint_assessment)}`}
+                                  tone={badgeTone(r.viewpoint_assessment)}
+                                />
+                              ) : null}
+                            </div>
+                          )}
+                          {r.duplicate_warning && (
+                            <span className="block text-block">Duplicate warning</span>
+                          )}
+                          <span className="block opacity-70">{label(r.location_status)}</span>
+                          <span className="block opacity-70">Time: {label(r.timestamp_status)}</span>
+                        </div>
                       </td>
                       <td className="p-3">{label(r.priority)}</td>
                       <td className="p-3">
@@ -594,6 +724,7 @@ const FieldVerificationPage: React.FC = () => {
           key={`${open.ticketId}-${open.evidenceId ?? ''}`}
           ticketId={open.ticketId}
           evidenceId={open.evidenceId}
+          onRequestSubmit={(ticketId) => openSubmitForm(ticketId)}
         />
       )}
     </main>

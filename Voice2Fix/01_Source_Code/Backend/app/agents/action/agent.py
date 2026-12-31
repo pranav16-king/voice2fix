@@ -109,15 +109,17 @@ def verify_webhook_signature(secret: str, timestamp_str: str, raw_body: str, sig
 
 
 def _next_workorder_id(db: Session) -> str:
+    from app.core.mongo import next_prefixed_sequence_id
+
     prefix = f"WO-{datetime.now(timezone.utc).strftime('%Y%m%d')}-"
-    existing = [r[0] for r in db.query(WorkOrder.work_order_id).filter(WorkOrder.work_order_id.like(f"{prefix}%")).all()]
-    max_seq = 0
-    for wid in existing:
-        try:
-            max_seq = max(max_seq, int(wid.split("-")[-1]))
-        except ValueError:
-            pass
-    return f"{prefix}{max_seq + 1:04d}"
+    mdb = db.mongo_db
+    for attempt in range(4):
+        candidate = next_prefixed_sequence_id(
+            mdb, "work_orders", "work_order_id", prefix, sync_from_db=(attempt > 0)
+        )
+        if mdb["work_orders"].find_one({"work_order_id": candidate}, {"_id": 1}) is None:
+            return candidate
+    return f"{prefix}{uuid.uuid4().hex[:6].upper()}"
 
 
 def _build_redacted_webhook_envelope(

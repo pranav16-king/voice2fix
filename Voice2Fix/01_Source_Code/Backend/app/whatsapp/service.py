@@ -157,9 +157,15 @@ class GreenApiPoller:
                         if receipt_id is not None:
                             client.delete_notification(int(receipt_id))
                 except Exception as exc:
-                    logger.warning("Green API poll tick failed (%s)", type(exc).__name__)
+                    import re as _re
+                    detail = _re.sub(
+                        r"(?i)(token|api[_-]?key|password|secret|authorization)=[^&\s\"']+",
+                        r"\1=[REDACTED]",
+                        str(exc),
+                    )[:180].replace("\n", " ")
+                    logger.warning("Green API poll tick failed (%s: %s)", type(exc).__name__, detail)
                     with self._lock:
-                        self._state["last_error"] = type(exc).__name__
+                        self._state["last_error"] = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
                     has_lease = False
                     self._stop.wait(3.0)
         finally:

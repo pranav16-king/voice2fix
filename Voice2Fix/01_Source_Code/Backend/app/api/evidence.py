@@ -8,15 +8,18 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 
+from app.core.audit import log_human_audit
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.mongo_orm import Session
+from app.core.mongo_orm import Session, desc
 from app.core.rbac import SENSITIVE_ROLES, STAFF_ROLES, require_department_or_staff, require_sensitive_access, require_staff
-from app.db.models import Attachment, Ticket, User, WorkOrder, WorkOrderEvidence
+from app.agents.policy import agent as policy_agent
+from app.db.models import Attachment, PolicyConfig, Ticket, User, WorkOrder, WorkOrderEvidence
 from app.services import field_verification as evidence
 from app.services import recurrence
 from app.services import response_requests as requests
 from app.services import tasks
+from app.services import verification_policy
 
 router = APIRouter(prefix="/api", tags=["field-verification"])
 _ERRORS = (evidence.EvidenceError, requests.RequestError)
@@ -65,10 +68,22 @@ async def _read(upload: UploadFile, role: str) -> dict[str, Any]:
     return {"role": role, "name": upload.filename or f"{role}.jpg", "content_type": upload.content_type, "raw": raw}
 
 
+def _scoring_summary(doc: dict[str, Any]) -> dict[str, Any]:
+    sc = doc.get("scoring") if isinstance(doc.get("scoring"), dict) else None
+    vp_info = doc.get("camera_viewpoint") if isinstance(doc.get("camera_viewpoint"), dict) else None
+    return {
+        "normalized_score": sc.get("normalized_score") if sc else None,
+        "evidence_coverage_pct": sc.get("evidence_coverage_pct") if sc else None,
+        "assessment": sc.get("assessment") if sc else None,
+        "viewpoint_assessment": vp_info.get("assessment") if vp_info else None,
+        "policy_version": sc.get("policy_version") if sc else None,
+    }
+
+
 @router.post("/grievances/{ticket_id}/evidence", status_code=status.HTTP_201_CREATED)
 async def submit_evidence(
     ticket_id: str,
-    before: UploadFile = File(...),
+    before: UploadFile | None = File(default=None),
     after: UploadFile = File(...),
     additional: list[UploadFile] = File(default=[]),
     description: str = Form(..., min_length=5, max_length=1000),
@@ -80,6 +95,28 @@ async def submit_evidence(
     repair_type: str = Form(default="PERMANENT", pattern="^(?i:temporary|permanent)$"),
     remarks: str = Form(default="", max_length=500),
     task_id: str | None = Form(default=None, max_length=64),
+    capture_session_id: str | None = Form(default=None, max_length=64),
+    idempotency_key: str | None = Form(default=None, max_length=128),
+    before_capture_source: str | None = Form(default=None, max_length=32),
+    after_capture_source: str | None = Form(default=None, max_length=32),
+    before_latitude: float | None = Form(default=None),
+    before_longitude: float | None = Form(default=None),
+    before_accuracy_m: float | None = Form(default=None, ge=0),
+    before_altitude_m: float | None = Form(default=None),
+    before_heading_deg: float | None = Form(default=None),
+    before_pitch_deg: float | None = Form(default=None),
+    before_roll_deg: float | None = Form(default=None),
+    before_captured_at: str | None = Form(default=None, max_length=40),
+    before_timezone: str | None = Form(default=None, max_length=32),
+    after_latitude: float | None = Form(default=None),
+    after_longitude: float | None = Form(default=None),
+    after_accuracy_m: float | None = Form(default=None, ge=0),
+    after_altitude_m: float | None = Form(default=None),
+    after_heading_deg: float | None = Form(default=None),
+    after_pitch_deg: float | None = Form(default=None),
+    after_roll_deg: float | None = Form(default=None),
+    after_captured_at: str | None = Form(default=None, max_length=40),
+    after_timezone: str | None = Form(default=None, max_length=32),
     user: User = Depends(require_department_or_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -88,13 +125,55 @@ async def submit_evidence(
         raise HTTPException(status.HTTP_409_CONFLICT, "This grievance is closed.")
     if len(additional) > 4:
         raise HTTPException(422, "At most 4 additional photos.")
-    files = [await _read(before, "before"), await _read(after, "after")]
+    files = ([await _read(before, "before")] if before is not None else [])
+    files.append(await _read(after, "after"))
     files += [await _read(item, "additional") for item in additional]
+    before_metadata = {
+        "latitude": before_latitude,
+        "longitude": before_longitude,
+        "accuracy_m": before_accuracy_m,
+        "altitude_m": before_altitude_m,
+        "heading_deg": before_heading_deg,
+        "pitch_deg": before_pitch_deg,
+        "roll_deg": before_roll_deg,
+        "captured_at": before_captured_at,
+        "timezone": before_timezone,
+        "capture_source": before_capture_source,
+    }
+    after_metadata = {
+        "latitude": after_latitude,
+        "longitude": after_longitude,
+        "accuracy_m": after_accuracy_m,
+        "altitude_m": after_altitude_m,
+        "heading_deg": after_heading_deg,
+        "pitch_deg": after_pitch_deg,
+        "roll_deg": after_roll_deg,
+        "captured_at": after_captured_at,
+        "timezone": after_timezone,
+        "capture_source": after_capture_source,
+    }
     try:
-        doc = evidence.submit(db, ticket, user, files=files, description=description, completion_date=completion_date,
-                              latitude=latitude, longitude=longitude, accuracy_m=accuracy_m,
-                              device_captured_at=device_captured_at, remarks=remarks, task_id=task_id,
-                              repair_type=repair_type)
+        doc = evidence.submit(
+            db,
+            ticket,
+            user,
+            files=files,
+            description=description,
+            completion_date=completion_date,
+            latitude=latitude,
+            longitude=longitude,
+            accuracy_m=accuracy_m,
+            device_captured_at=device_captured_at,
+            remarks=remarks,
+            task_id=task_id,
+            repair_type=repair_type,
+            capture_session_id=capture_session_id,
+            idempotency_key=idempotency_key,
+            before_capture_source=before_capture_source,
+            after_capture_source=after_capture_source,
+            before_metadata=before_metadata,
+            after_metadata=after_metadata,
+        )
     except _ERRORS as exc:
         db.rollback()
         raise _http(exc) from exc
@@ -138,7 +217,8 @@ def evidence_queue(filter: str = "all", user: User = Depends(require_department_
                                          "priority")}
                     | {"task_id": doc.get("task_id"), "repair_type": doc.get("repair_type", "PERMANENT")}
                     | {"duplicate_warning": reuse, "location_status": doc["location"]["status"],
-                       "timestamp_status": doc["timestamps"]["status"]})
+                       "timestamp_status": doc["timestamps"]["status"]}
+                    | _scoring_summary(doc))
     views = {
         "all": lambda r: True,
         "pending": lambda r: r["review_status"] in {"PENDING_REVIEW", "ESCALATED"},
@@ -355,6 +435,7 @@ def evidence_gallery(
                     m.get("match_type") in {"EXACT_MATCH", "HIGH_SIMILARITY"}
                     for m in (latest_formal.get("matches") or [])
                 ),
+                **_scoring_summary(latest_formal),
             }
 
         # Strict user requirement: ONLY show grievances with at least ONE real image.
@@ -562,6 +643,113 @@ def analyze_gallery_images(
             or (comparison_report and comparison_report.get("model") == "pillow-inspection-fallback")
         ),
     }
+
+
+class FieldVerificationPolicyUpdate(BaseModel):
+    require_before_after_photos: bool | None = None
+    enable_duplicate_detection: bool | None = None
+    enable_crop_detection: bool | None = None
+    enable_location_verification: bool | None = None
+    enable_timestamp_verification: bool | None = None
+    enable_ai_visual_assessment: bool | None = None
+    require_human_review_for_doubtful: bool | None = None
+    auto_close_by_ai: bool | None = None
+    location_match_m: int | None = None
+    location_tolerance_m: int | None = None
+    plausible_score_threshold: float | None = None
+    heading_similar_deg: float | None = None
+    pitch_similar_deg: float | None = None
+    roll_similar_deg: float | None = None
+    phash_max_distance: int | None = None
+    copy_correlation_min: float | None = None
+
+
+@router.get("/evidence/policy")
+def get_evidence_policy(
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    pol = verification_policy.load_field_verification_policy(db)
+    cfg = db.query(PolicyConfig).order_by(desc(PolicyConfig.version)).first()
+    return {
+        **pol,
+        "updated_at": cfg.created_at.isoformat() if (cfg is not None and cfg.created_at) else None,
+        "updated_by": cfg.updated_by if cfg is not None else None,
+    }
+
+
+@router.put("/evidence/policy")
+def update_evidence_policy(
+    body: FieldVerificationPolicyUpdate,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if user.role != "admin":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Only administrators can update the field verification policy.",
+        )
+    cur = policy_agent.get_active_policy_config(db)
+    extra = dict(cur.config_json or {})
+    existing_fv = extra.get("field_verification") if isinstance(extra.get("field_verification"), dict) else {}
+    incoming = body.model_dump(exclude_unset=True)
+    merged = {**existing_fv, **incoming}
+    sanitized = verification_policy.sanitize_policy_update(merged)
+    if (
+        "location_match_m" in sanitized
+        and "location_tolerance_m" in sanitized
+        and sanitized["location_tolerance_m"] < sanitized["location_match_m"]
+    ):
+        sanitized["location_tolerance_m"] = sanitized["location_match_m"]
+    extra["field_verification"] = sanitized
+
+    new_cfg = PolicyConfig(
+        version=cur.version + 1,
+        auto_resolve_confidence_min=cur.auto_resolve_confidence_min,
+        human_review_confidence_below=cur.human_review_confidence_below,
+        rag_min_top_similarity=cur.rag_min_top_similarity,
+        rag_min_supporting_cases=cur.rag_min_supporting_cases,
+        rag_min_resolution_rate=cur.rag_min_resolution_rate,
+        max_urgency_for_auto_resolve=cur.max_urgency_for_auto_resolve,
+        auto_resolve_enabled=cur.auto_resolve_enabled,
+        reopen_sla_days=cur.reopen_sla_days,
+        config_json=extra,
+        updated_by=user.user_id,
+    )
+    db.add(new_cfg)
+    db.flush()
+    log_human_audit(
+        db,
+        actor="HUMAN",
+        actor_id=user.user_id,
+        action="FIELD_VERIFICATION_POLICY_UPDATED",
+        reasoning=f"Admin updated field verification policy to V{new_cfg.version}.",
+        output_ref=f"policy_config/v{new_cfg.version}",
+        commit=True,
+    )
+    pol = verification_policy.load_field_verification_policy(db)
+    return {
+        **pol,
+        "policy_version": f"V{new_cfg.version}",
+        "updated_at": new_cfg.created_at.isoformat() if new_cfg.created_at else None,
+        "updated_by": new_cfg.updated_by,
+    }
+
+
+@router.get("/evidence/{evidence_id}/matches")
+def evidence_matches(
+    evidence_id: str,
+    user: User = Depends(require_department_or_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        doc = evidence.get(evidence_id)
+    except _ERRORS as exc:
+        raise _http(exc) from exc
+    _ticket(db, doc["ticket_id"], user)
+    if user.role == "department" and doc["department_id"] != user.department_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This evidence belongs to another department.")
+    return {"evidence_id": evidence_id, "matches": _view(doc, user)["matches"]}
 
 
 @router.get("/evidence/{evidence_id}")
