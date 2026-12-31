@@ -130,7 +130,7 @@ def _format_created_reply(bundle: dict[str, Any], lang: str) -> str:
 
 def _format_missing_prompt(dept_names: list[str], questions: list[str], lang: str) -> str:
     dept_line = ", ".join(dept_names) if dept_names else "multiple departments"
-    shown = questions[:6]
+    shown = questions[:1]
     q_lines = "\n".join(f"{idx}. {q}" for idx, q in enumerate(shown, start=1))
     if lang == "mr":
         return (
