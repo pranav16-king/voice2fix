@@ -302,12 +302,40 @@ def _check_reuse(
     if policy and policy.get("enable_duplicate_detection") is False:
         _finding(findings, UNCERTAIN, "reuse", "Duplicate detection is disabled by active policy (DISABLED_BY_POLICY).")
         return []
+    images = _images()
+    meta_projection = {
+        "_id": 1,
+        "evidence_id": 1,
+        "ticket_id": 1,
+        "att_id": 1,
+        "thumbnail_uri": 1,
+        "sha256": 1,
+        "created_at": 1,
+        "print.sha256": 1,
+        "print.phash": 1,
+        "print.dhash": 1,
+    }
+    stored_meta = list(images.find({"ticket_id": {"$ne": ticket_id}}, meta_projection))
+    crop_enabled = not (policy and policy.get("enable_crop_detection") is False)
+    full_prints: dict[Any, dict[str, Any] | None] = {}
     matches: list[dict] = []
-    stored = [r for r in _images().find({"ticket_id": {"$ne": ticket_id}})]
     for photo in photos:
         best: dict[str, Any] | None = None
-        for other in stored:
-            result = _compare(photo["print"], other["print"], policy=policy)
+        photo_sha = photo["print"]["sha256"]
+        for other in stored_meta:
+            other_meta_print = other.get("print") or {}
+            other_sha = other_meta_print.get("sha256") or other.get("sha256")
+            if not crop_enabled or (other_sha and photo_sha == other_sha):
+                other_print = {"sha256": other_sha}
+            else:
+                oid = other["_id"]
+                if oid not in full_prints:
+                    full_doc = images.find_one({"_id": oid}, {"print": 1})
+                    full_prints[oid] = (full_doc or {}).get("print")
+                other_print = full_prints[oid]
+                if not other_print:
+                    continue
+            result = _compare(photo["print"], other_print, policy=policy)
             if result["match_type"] not in {forensics.EXACT, forensics.HIGH, forensics.POSSIBLE}:
                 continue
             found = {"role": photo["role"], "photo_id": photo["photo_id"], "matched_photo_id": other["_id"],
